@@ -1,0 +1,109 @@
+import { DashboardService } from './dashboard.service';
+import { CommonStatus, DatasetStatus } from '../../database';
+
+type EntityRecord = Record<string, any>;
+
+class MemoryRepository<T extends EntityRecord> {
+  public rows: T[] = [];
+  private nextId = 1;
+
+  create(payload: Partial<T>): T {
+    return payload as T;
+  }
+
+  async save(entity: T): Promise<T> {
+    if (!entity.id) {
+      entity.id = String(this.nextId++);
+      entity.createdAt = entity.createdAt ?? new Date();
+      entity.updatedAt = entity.updatedAt ?? new Date();
+    }
+    const index = this.rows.findIndex((item) => item.id === entity.id);
+    if (index >= 0) this.rows[index] = entity;
+    else this.rows.push(entity);
+    return entity;
+  }
+
+  async findOne(options: { where: Partial<T> }): Promise<T | null> {
+    return this.rows.find((row) => this.matches(row, options.where)) ?? null;
+  }
+
+  async find(options?: { where?: Partial<T> | Partial<T>[] }): Promise<T[]> {
+    const where = options?.where ?? {};
+    return Array.isArray(where)
+      ? this.rows.filter((row) => where.some((item) => this.matches(row, item)))
+      : this.rows.filter((row) => this.matches(row, where));
+  }
+
+  async findAndCount(): Promise<[T[], number]> {
+    return [this.rows, this.rows.length];
+  }
+
+  async delete(where: Partial<T>): Promise<void> {
+    this.rows = this.rows.filter((row) => !this.matches(row, where));
+  }
+
+  async remove(entity: T): Promise<T> {
+    this.rows = this.rows.filter((row) => row.id !== entity.id);
+    return entity;
+  }
+
+  private matches(row: T, where: Partial<T>): boolean {
+    return Object.entries(where).every(([key, value]) => row[key] === value);
+  }
+}
+
+function createService() {
+  const dashboards = new MemoryRepository<any>();
+  const versions = new MemoryRepository<any>();
+  const datasets = new MemoryRepository<any>();
+  const dataSources = new MemoryRepository<any>();
+  const empty = () => new MemoryRepository<any>();
+  const service = new DashboardService(
+    dashboards as any,
+    versions as any,
+    datasets as any,
+    dataSources as any,
+    empty() as any,
+    empty() as any,
+    empty() as any,
+    empty() as any,
+    empty() as any,
+    empty() as any,
+    empty() as any,
+  );
+  return { service, dashboards, versions, datasets, dataSources };
+}
+
+describe('DashboardService dataset validation', () => {
+  it('rejects creating a dashboard with an inactive dataset', async () => {
+    const { service, datasets, dataSources } = createService();
+    const source = await dataSources.save({ sourceName: 'Source', status: CommonStatus.ACTIVE });
+    const dataset = await datasets.save({
+      datasetName: 'Inactive Dataset',
+      sourceId: source.id,
+      status: DatasetStatus.INACTIVE,
+    });
+
+    await expect(service.createDashboard({
+      dashboardCode: 'invalid_dashboard',
+      dashboardName: 'Invalid Dashboard',
+      datasetId: dataset.id,
+    })).rejects.toThrow('可用数据集');
+  });
+
+  it('rejects creating a dashboard when the dataset source is inactive', async () => {
+    const { service, datasets, dataSources } = createService();
+    const source = await dataSources.save({ sourceName: 'Source', status: CommonStatus.INACTIVE });
+    const dataset = await datasets.save({
+      datasetName: 'Dataset',
+      sourceId: source.id,
+      status: DatasetStatus.ACTIVE,
+    });
+
+    await expect(service.createDashboard({
+      dashboardCode: 'invalid_source_dashboard',
+      dashboardName: 'Invalid Source Dashboard',
+      datasetId: dataset.id,
+    })).rejects.toThrow('数据源已停用');
+  });
+});

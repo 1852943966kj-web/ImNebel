@@ -1,0 +1,466 @@
+<template>
+  <div class="data-sources-view">
+    <PageHeader title="数据源管理" description="管理所有数据连接，支持数据库和文件导入" />
+
+    <a-card :bordered="false">
+      <div class="toolbar">
+        <a-input-search
+          v-model:value="searchKeyword"
+          placeholder="请输入"
+          style="width: 300px"
+          @search="handleSearch"
+        />
+        <a-button type="primary" @click="showAddModal">
+          <template #icon><PlusOutlined /></template>
+          新增数据源
+        </a-button>
+      </div>
+
+      <a-table
+        :data-source="dataSourceList"
+        :columns="columns"
+        :loading="loading"
+        :pagination="pagination"
+        row-key="id"
+        @change="handleTableChange"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'sourceType'">
+            <a-tag>{{ record.sourceType }}</a-tag>
+          </template>
+          <template v-if="column.key === 'status'">
+            <a-tag :color="record.status === 'active' ? 'green' : 'red'">
+              {{ record.status === 'active' ? '正常' : '停用' }}
+            </a-tag>
+          </template>
+          <template v-if="column.key === 'action'">
+            <a-space>
+              <a-button type="link" size="small" @click="handleTest(record)">测试连接</a-button>
+              <a-button type="link" size="small" @click="handleSync(record)">手动同步</a-button>
+              <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
+              <a-popconfirm
+                :title="record.status === 'active' ? '确定停用该数据源?' : '确定启用该数据源?'"
+                @confirm="handleToggleStatus(record)"
+              >
+                <a-button type="link" size="small">{{ record.status === 'active' ? '停用' : '启用' }}</a-button>
+              </a-popconfirm>
+              <a-popconfirm title="确定删除该数据源? 此操作不可恢复" @confirm="handleDelete(record)">
+                <a-button type="link" size="small" danger>删除</a-button>
+              </a-popconfirm>
+            </a-space>
+          </template>
+        </template>
+        <template #emptyText>
+          <a-empty description="管理所有数据连接，支持数据库和文件导入" />
+        </template>
+      </a-table>
+    </a-card>
+
+    <a-modal
+      v-model:visible="modalVisible"
+      :title="isEditing ? '编辑数据源' : '新增数据源'"
+      :confirm-loading="modalLoading"
+      @ok="handleModalOk"
+      @cancel="handleModalCancel"
+    >
+      <a-form :model="formState" :rules="formRules" layout="vertical" ref="formRef">
+        <a-form-item label="数据源编码" name="sourceCode">
+          <a-input v-model:value="formState.sourceCode" placeholder="搜索" :disabled="isEditing" />
+        </a-form-item>
+        <a-form-item label="数据源名称" name="sourceName">
+          <a-input v-model:value="formState.sourceName" placeholder="搜索" />
+        </a-form-item>
+        <a-form-item label="数据源类型" name="sourceType">
+          <a-select v-model:value="formState.sourceType" placeholder="搜索">
+            <a-select-option value="PostgreSQL">PostgreSQL</a-select-option>
+            <a-select-option value="MySQL">MySQL</a-select-option>
+            <a-select-option value="Excel">Excel</a-select-option>
+            <a-select-option value="API">API</a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item v-if="formState.sourceType !== 'Excel' && formState.sourceType !== 'API'" label="连接方式" name="connectionMode">
+          <a-select v-model:value="formState.connectionMode" placeholder="搜索">
+            <a-select-option value="JDBC">JDBC</a-select-option>
+            <a-select-option value="ODBC">ODBC</a-select-option>
+            <a-select-option value="RESTful">RESTful</a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item v-if="formState.sourceType !== 'Excel'" label="同步模式" name="syncMode">
+          <a-select v-model:value="formState.syncMode" placeholder="搜索">
+            <a-select-option value="实时">实时</a-select-option>
+            <a-select-option value="定时同步">定时同步</a-select-option>
+            <a-select-option value="手动同步">手动同步</a-select-option>
+          </a-select>
+        </a-form-item>
+        <!-- 数据库连接参数（PostgreSQL/MySQL时显示） -->
+        <template v-if="(formState.sourceType === 'PostgreSQL' || formState.sourceType === 'MySQL')">
+          <a-divider style="font-size:12px;color:#999;">连接参数</a-divider>
+          <a-form-item label="主机地址" name="host">
+            <a-input v-model:value="formState.host" placeholder="如 localhost 或 192.168.1.100" />
+          </a-form-item>
+          <a-form-item label="端口" name="port">
+            <a-input-number v-model:value="formState.port" :min="1" :max="65535" placeholder="5432" style="width:100%" />
+          </a-form-item>
+          <a-form-item label="数据库名" name="database">
+            <a-input v-model:value="formState.database" placeholder="如 sanqingqi_bi" />
+          </a-form-item>
+          <a-form-item label="用户名" name="username">
+            <a-input v-model:value="formState.username" placeholder="如 postgres" />
+          </a-form-item>
+          <a-form-item label="密码" name="password">
+            <a-input-password v-model:value="formState.password" placeholder="搜索" />
+          </a-form-item>
+        </template>
+      
+        <!-- Excel文件上传 -->
+        <template v-if="formState.sourceType === 'Excel'">
+          <a-divider style="font-size:12px;color:#999;">文件上传</a-divider>
+          <a-form-item label="上传文件">
+            <a-upload
+              :before-upload="handleBeforeUpload"
+              :max-count="1"
+              accept=".xlsx,.xls,.csv"
+            >
+              <a-button>
+                <upload-outlined />
+                选择文件
+              </a-button>
+            </a-upload>
+          </a-form-item>
+          <a-form-item v-if="uploadedFileName" label="已选文件">
+            <a-tag color="blue">{{ uploadedFileName }}</a-tag>
+          </a-form-item>
+        </template>
+      </a-form>
+    </a-modal>
+  
+    <!-- Table Selection Sync Modal -->
+    <a-modal
+      v-model:visible="syncModalVisible"
+      title="Select Tables to Sync"
+      @ok="confirmSync"
+      :confirm-loading="syncSubmitting"
+      :ok-text="syncSubmitting ? 'Syncing...' : 'Start Sync'"
+      width="500px"
+    >
+      <a-spin :spinning="syncConnecting" tip="Testing connection...">
+        <a-checkbox-group v-model:value="selectedTables" style="width: 100%">
+          <div v-for="tbl in syncTables" :key="tbl" style="margin-bottom: 8px;">
+            <a-checkbox :value="tbl">{{ tbl }}</a-checkbox>
+          </div>
+        </a-checkbox-group>
+        <div style="margin-top: 12px; color: #999; font-size: 12px;">
+          {{ selectedTables.length }} / {{ syncTables.length }} tables selected
+        </div>
+        <a-progress
+          v-if="syncSubmitting"
+          :percent="syncProgress"
+          :status="syncProgress === 100 ? 'success' : 'active'"
+          style="margin-top: 12px;"
+        />
+      </a-spin>
+    </a-modal>
+
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, reactive, onMounted } from 'vue';
+import type { UploadProps } from 'ant-design-vue';
+import { PlusOutlined } from '@ant-design/icons-vue';
+import { message } from 'ant-design-vue';
+import { UploadOutlined } from '@ant-design/icons-vue';
+import type { DataSource, DataSourceForm } from '@/types/data-center';
+import { listDataSources, createDataSource, updateDataSource, toggleDataSourceStatus, testDataSourceConnection, syncDataSource, getSyncTask, deleteDataSource, uploadDataSourceFile } from '@/services/dataCenter';
+import PageHeader from '../components/PageHeader.vue';
+
+const loading = ref(false);
+const searchKeyword = ref('');
+
+const dataSourceList = ref<DataSource[]>([]);
+const pagination = reactive({
+  current: 1,
+  pageSize: 20,
+  total: 0,
+  showSizeChanger: true,
+  showTotal: (total: number) => `共 ${total} 条`,
+});
+
+const columns = [
+  { title: '编码', dataIndex: 'sourceCode', key: 'sourceCode' },
+  { title: '名称', dataIndex: 'sourceName', key: 'sourceName' },
+  { title: '类型', dataIndex: 'sourceType', key: 'sourceType' },
+  { title: '连接方式', dataIndex: 'connectionMode', key: 'connectionMode' },
+  { title: '同步模式', dataIndex: 'syncMode', key: 'syncMode' },
+  { title: '状态', dataIndex: 'status', key: 'status' },
+  { title: '最后同步', dataIndex: 'lastSyncAt', key: 'lastSyncAt' },
+  { title: '操作', key: 'action' },
+];
+
+const modalVisible = ref(false);
+const modalLoading = ref(false);
+const isEditing = ref(false);
+const editingId = ref<string | null>(null);
+const formRef = ref();
+
+interface FormState {
+  sourceCode: string;
+  sourceName: string;
+  sourceType: string;
+  connectionMode: string;
+  syncMode: string;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+}
+
+const formState = reactive<FormState>({
+  sourceCode: '',
+  sourceName: '',
+  sourceType: undefined as unknown as string,
+  connectionMode: undefined as unknown as string,
+  syncMode: undefined as unknown as string,
+  host: 'localhost',
+  port: 5432,
+  database: '',
+  username: 'postgres',
+  password: '',
+});
+
+const formRules: Record<string, any> = {
+  sourceCode: [{ required: true, message: '请输入编码', trigger: 'blur' }],
+  sourceName: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+  sourceType: [{ required: true, message: '请选择类型', trigger: 'change' }],
+};
+
+async function fetchData() {
+  loading.value = true;
+  try {
+    const result = await listDataSources(searchKeyword.value || undefined, pagination.current, pagination.pageSize);
+    dataSourceList.value = result.list;
+    pagination.total = result.total;
+  } catch (error: any) {
+    message.error(error?.message || '加载数据源列表失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function handleSearch() {
+  pagination.current = 1;
+  fetchData();
+}
+
+function handleTableChange(pag: { current: number; pageSize: number }) {
+  pagination.current = pag.current;
+  pagination.pageSize = pag.pageSize;
+  fetchData();
+}
+
+function showAddModal() {
+  isEditing.value = false;
+  editingId.value = null;
+  formState.sourceCode = '';
+  formState.sourceName = '';
+  formState.sourceType = undefined as unknown as string;
+  formState.connectionMode = undefined as unknown as string;
+  formState.syncMode = undefined as unknown as string;
+  formState.host = 'localhost';
+  formState.port = 5432;
+  formState.database = '';
+  formState.username = 'postgres';
+  formState.password = '';
+  modalVisible.value = true;
+}
+
+function handleEdit(record: DataSource) {
+  isEditing.value = true;
+  editingId.value = record.id;
+  formState.sourceCode = record.sourceCode;
+  formState.sourceName = record.sourceName;
+  formState.sourceType = record.sourceType;
+  formState.connectionMode = record.connectionMode;
+  formState.syncMode = record.syncMode;
+  const cfg = record.configJson || {};
+  formState.host = (cfg.host as string) || 'localhost';
+  formState.port = Number(cfg.port) || 5432;
+  formState.database = (cfg.database as string) || '';
+  formState.username = (cfg.username as string) || 'postgres';
+  formState.password = (cfg.password as string) || '';
+  modalVisible.value = true;
+}
+
+async function handleModalOk() {
+  try {
+    await formRef.value?.validate();
+    // Excel 类型必须上传文件
+    if (formState.sourceType === 'Excel' && !uploadedFile.value) {
+      message.error('请选择要上传的 Excel 文件');
+      return;
+    }
+    modalLoading.value = true;
+    // Excel 类型：使用 FormData 上传文件
+    if (formState.sourceType === 'Excel' && uploadedFile.value) {
+      const fd = new FormData();
+      fd.append('file', uploadedFile.value);
+      fd.append('sourceCode', formState.sourceCode);
+      fd.append('sourceName', formState.sourceName);
+      fd.append('sourceType', formState.sourceType);
+      fd.append('connectionMode', formState.connectionMode);
+      fd.append('syncMode', formState.syncMode);
+      await uploadDataSourceFile(fd);
+      uploadedFile.value = null;
+    } else {
+      const form: DataSourceForm = {
+        sourceCode: formState.sourceCode,
+        sourceName: formState.sourceName,
+        sourceType: formState.sourceType,
+        connectionMode: formState.connectionMode,
+        syncMode: formState.syncMode,
+        config: (formState.sourceType === 'PostgreSQL' || formState.sourceType === 'MySQL')
+          ? { host: formState.host, port: formState.port, database: formState.database, username: formState.username, password: formState.password }
+          : {},
+      };
+      if (isEditing.value && editingId.value) {
+        await updateDataSource(editingId.value, form);
+      } else {
+        await createDataSource(form);
+      }
+    }
+    message.success(isEditing.value ? '更新成功' : '创建成功');
+    modalVisible.value = false;
+    fetchData();
+  } catch (error: any) {
+    if (error && (error as Record<string, unknown>).errorFields) return;
+    message.error(error?.message || '保存数据源失败');
+  } finally {
+    modalLoading.value = false;
+  }
+}
+
+function handleModalCancel() {
+  modalVisible.value = false;
+}
+
+async function handleTest(record: DataSource) {
+  try {
+    message.loading({ content: '正在测试连接...', key: 'test' });
+    const result = await testDataSourceConnection(record.id);
+    if (result.success) {
+      const tableInfo = result.tableCount !== undefined
+        ? `数据库 ${result.database || ''} 中有 ${result.tableCount} 张表`
+        : '';
+      message.success({ content: `连接成功！${tableInfo}`, key: 'test', duration: 5 });
+    } else {
+      message.error({ content: result.message || '---', key: 'test', duration: 5 });
+    }
+  } catch (error: unknown) {
+    const err = error as { response?: { data?: { message?: string } }; message?: string };
+    message.error({ content: err?.response?.data?.message || err?.message || '---', key: 'test' });
+  }
+}
+
+async function handleDelete(record: DataSource) {
+  try {
+    await deleteDataSource(record.id);
+    message.success('操作成功');
+    fetchData();
+  } catch (error: any) {
+    message.error(error?.message || '删除数据源失败');
+  }
+}
+
+const syncModalVisible = ref(false);
+const syncTables = ref<string[]>([]);
+const selectedTables = ref<string[]>([]);
+const syncConnecting = ref(false);
+const syncSubmitting = ref(false);
+const syncProgress = ref(0);
+const syncingSourceId = ref('');
+
+async function handleSync(record: DataSource) {
+  syncConnecting.value = true;
+  try {
+    const result = await testDataSourceConnection(record.id);
+    if (result.success && result.tables && result.tables.length > 0) {
+      syncTables.value = result.tables;
+      selectedTables.value = [...result.tables];
+      syncingSourceId.value = record.id;
+      syncModalVisible.value = true;
+    } else {
+      message.error(result.message || 'No tables found');
+    }
+  } catch (error: any) {
+    message.error(error?.response?.data?.message || error?.message || 'Connection failed');
+  } finally {
+    syncConnecting.value = false;
+  }
+}
+
+async function confirmSync() {
+  if (selectedTables.value.length === 0) {
+    message.warning('Please select at least one table');
+    return;
+  }
+  syncSubmitting.value = true;
+  syncProgress.value = 0;
+  // Simulate progress during sync
+  const progressTimer = setInterval(() => {
+    if (syncProgress.value < 90) syncProgress.value += 10;
+  }, 300);
+  try {
+    const result = await syncDataSource(syncingSourceId.value, selectedTables.value);
+    clearInterval(progressTimer);
+    syncProgress.value = 100;
+    if (result.status === 'success') {
+      message.success('Sync complete: ' + selectedTables.value.length + ' table(s)');
+    } else {
+      message.warning('Sync task running: ' + result.id);
+    }
+    setTimeout(() => {
+      syncModalVisible.value = false;
+      fetchData();
+    }, 800);
+  } catch (error: any) {
+    clearInterval(progressTimer);
+    syncProgress.value = 0;
+    message.error(error?.response?.data?.message || error?.message || 'Sync failed');
+  } finally {
+    syncSubmitting.value = false;
+  }
+}
+
+async function handleToggleStatus(record: DataSource) {
+  try {
+    await toggleDataSourceStatus(record.id);
+    message.success(record.status === 'active' ? '已停用' : '已启用');
+    fetchData();
+  } catch (error: any) {
+    message.error(error?.message || '切换状态失败');
+  }
+}
+
+
+const uploadedFileName = ref('');
+const uploadedFile = ref<File | null>(null);
+
+function handleBeforeUpload(file: any) {
+  uploadedFileName.value = file.name;
+  uploadedFile.value = file;
+  return false; // 阻止默认上传行为，由手动提交时一并上传
+}
+
+onMounted(() => {
+  fetchData();
+});
+</script>
+
+<style scoped>
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+</style>

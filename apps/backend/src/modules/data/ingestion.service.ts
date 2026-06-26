@@ -1,0 +1,312 @@
+import { Injectable, Logger } from "@nestjs/common";
+import { Client } from "pg";
+
+interface ColumnDef {
+  name: string;
+  type: string;
+  rawType?: string;
+}
+
+interface MySqlConfig {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+}
+
+interface PgConfig {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+}
+
+@Injectable()
+export class IngestionService {
+  private readonly logger = new Logger(IngestionService.name);
+  private readonly BATCH_SIZE = 1000;
+
+  /** Excel/CSV: write parsed rows to PG table */
+  async ingestRows(
+    datasetId: string,
+    tableName: string,
+    columns: ColumnDef[],
+    rows: Record<string, unknown>[],
+  ): Promise<{ table: string; rowCount: number }> {
+    const pgTable = this.getIngestedTableName(datasetId, tableName);
+    this.logger.log("Ingesting " + rows.length + " rows into " + pgTable);
+    const safeCols = columns.map((c) => ({
+      name: this.safeColumnName(c.name),
+      type: this.excelTypeToPg(c.type),
+    }));
+    const client = await this.createTable(pgTable, safeCols);
+    await this.batchInsert(pgTable, safeCols, rows, client);
+    await client.end();
+    this.logger.log("Ingested " + rows.length + " rows into " + pgTable);
+    return { table: pgTable, rowCount: rows.length };
+  }
+
+  /** MySQL: connect to external MySQL, read all rows, write to local PG */
+  async ingestFromMySql(
+    datasetId: string,
+    tableName: string,
+    mysqlConfig: MySqlConfig,
+    sourceTable: string,
+  ): Promise<{ table: string; rowCount: number }> {
+    const pgTable = this.getIngestedTableName(datasetId, tableName);
+    this.logger.log("Ingesting from MySQL " + mysqlConfig.database + "." + sourceTable + " -> " + pgTable);
+    const mysql = require("mysql2/promise");
+    const conn = await mysql.createConnection({
+      host: mysqlConfig.host, port: mysqlConfig.port,
+      user: mysqlConfig.user, password: mysqlConfig.password,
+      database: mysqlConfig.database, connectTimeout: 30000,
+    });
+    try {
+      const [colRows] = await conn.query(
+        "SELECT COLUMN_NAME AS column_name, DATA_TYPE AS data_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+        [sourceTable],
+      );
+      const columns: ColumnDef[] = colRows.map((c: any) => ({
+        name: c.column_name, type: this.mySqlTypeToPg(c.data_type), rawType: c.data_type,
+      }));
+      if (columns.length === 0) throw new Error("Table " + sourceTable + " has no columns");
+      const safeCols = columns.map((c) => ({ name: this.safeColumnName(c.name), type: c.type }));
+      const pgClient = await this.createTable(pgTable, safeCols);
+      this.logger.log("Ingesting MySQL table " + sourceTable + " using cursor pagination...");
+      // Use primary key cursor for O(n) performance; fall back to OFFSET if no PK
+      const pkResult = await conn.query("SHOW KEYS FROM `" + sourceTable + "` WHERE Key_name = 'PRIMARY'");
+      const pkRows = pkResult[0] as Array<{ Column_name: string }>;
+      let hasValidPk = false;
+      let pkCol = "";
+      if (pkRows.length > 0) {
+        pkCol = pkRows[0].Column_name;
+        hasValidPk = safeCols.some(c => c.name === this.safeColumnName(pkCol));
+      }
+      let ingested = 0;
+      if (hasValidPk) {
+        let lastPk: unknown = null;
+        while (true) {
+          let query: string;
+          let params: unknown[];
+          if (lastPk === null) {
+            query = "SELECT * FROM `" + sourceTable + "` ORDER BY `" + pkCol + "` LIMIT " + this.BATCH_SIZE;
+            params = [];
+          } else {
+            query = "SELECT * FROM `" + sourceTable + "` WHERE `" + pkCol + "` > ? ORDER BY `" + pkCol + "` LIMIT " + this.BATCH_SIZE;
+            params = [lastPk];
+          }
+          const [dataRows] = await conn.query(query, params);
+          const rows = (dataRows as Array<Record<string, unknown>>);
+          if (rows.length === 0) break;
+          const batch = rows.map((r) => ({ ...r }));
+          await this.batchInsert(pgTable, safeCols, batch, pgClient);
+          ingested += batch.length;
+          lastPk = batch[batch.length - 1][pkCol];
+        }
+      } else {
+        this.logger.warn("No primary key on " + sourceTable + ", using streaming (O(n) instead of OFFSET)");
+        const streamConn = require("mysql2").createConnection({
+          host: mysqlConfig.host, port: mysqlConfig.port,
+          user: mysqlConfig.user, password: mysqlConfig.password,
+          database: mysqlConfig.database, connectTimeout: 30000,
+        });
+        const streamQuery = streamConn.query("SELECT * FROM `" + sourceTable + "`");
+        const stream = streamQuery.stream();
+        let batch: Record<string, unknown>[] = [];
+        let lastLog = Date.now();
+        for await (const row of stream) {
+          batch.push(row);
+          if (batch.length >= this.BATCH_SIZE) {
+            await this.batchInsert(pgTable, safeCols, batch, pgClient);
+            ingested += batch.length;
+            if (Date.now() - lastLog > 5000) {
+              this.logger.log("Streamed " + ingested + " rows from " + sourceTable + "...");
+              lastLog = Date.now();
+            }
+            batch = [];
+          }
+        }
+        if (batch.length > 0) {
+          await this.batchInsert(pgTable, safeCols, batch, pgClient);
+          ingested += batch.length;
+        }
+        streamConn.end();
+      }
+      this.logger.log("Ingested " + ingested + " rows from " + sourceTable);
+      await pgClient.end();
+      return { table: pgTable, rowCount: ingested };
+    } finally { await conn.end(); }
+  }
+
+  /** External PG: connect, read all rows, write to local PG */
+  async ingestFromExternalPg(
+    datasetId: string, tableName: string,
+    pgConfig: PgConfig, sourceTable: string,
+  ): Promise<{ table: string; rowCount: number }> {
+    const pgTable = this.getIngestedTableName(datasetId, tableName);
+    const extClient = new Client({ host: pgConfig.host, port: pgConfig.port, user: pgConfig.user, password: pgConfig.password, database: pgConfig.database, connectionTimeoutMillis: 30000 });
+    await extClient.connect();
+    try {
+      const colResult = await extClient.query("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position", [sourceTable]);
+      const columns: ColumnDef[] = colResult.rows.map((r: any) => ({ name: r.column_name, type: this.pgTypeNormalize(r.data_type), rawType: r.data_type }));
+      if (columns.length === 0) throw new Error("Table has no columns");
+      const safeCols = columns.map((c) => ({ name: this.safeColumnName(c.name), type: c.type }));
+      const pgClient = await this.createTable(pgTable, safeCols);
+      this.logger.log("Ingesting PG table " + sourceTable + " using cursor pagination...");
+      const pkResult = await extClient.query("SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) WHERE i.indrelid = $1::regclass AND i.indisprimary LIMIT 1", [sourceTable]);
+      let hasValidPk = false;
+      let pkCol = "";
+      if (pkResult.rows.length > 0) {
+        pkCol = pkResult.rows[0].attname;
+        hasValidPk = safeCols.some(c => c.name === this.safeColumnName(pkCol));
+      }
+      let ingested = 0;
+      if (hasValidPk) {
+        let lastPk: unknown = null;
+        while (true) {
+          let query: string;
+          let params: unknown[];
+          if (lastPk === null) {
+            query = "SELECT * FROM \"" + sourceTable + "\" ORDER BY \"" + pkCol + "\" LIMIT " + this.BATCH_SIZE;
+            params = [];
+          } else {
+            query = "SELECT * FROM \"" + sourceTable + "\" WHERE \"" + pkCol + "\" > $1 ORDER BY \"" + pkCol + "\" LIMIT " + this.BATCH_SIZE;
+            params = [lastPk];
+          }
+          const dataResult = await extClient.query(query, params);
+          const rows = dataResult.rows;
+          if (rows.length === 0) break;
+          await this.batchInsert(pgTable, safeCols, rows, pgClient);
+          ingested += rows.length;
+          lastPk = rows[rows.length - 1][pkCol];
+        }
+      } else {
+        this.logger.warn("No valid primary key on " + sourceTable + ", using server-side cursor (O(n) instead of OFFSET)");
+        await extClient.query("BEGIN");
+        await extClient.query("DECLARE ingest_cursor CURSOR FOR SELECT * FROM \"" + sourceTable + "\"");
+        let lastLog = Date.now();
+        while (true) {
+          const dataResult = await extClient.query("FETCH " + this.BATCH_SIZE + " FROM ingest_cursor");
+          if (dataResult.rows.length === 0) break;
+          await this.batchInsert(pgTable, safeCols, dataResult.rows, pgClient);
+          ingested += dataResult.rows.length;
+          if (Date.now() - lastLog > 5000) {
+            this.logger.log("Cursored " + ingested + " rows from " + sourceTable + "...");
+            lastLog = Date.now();
+          }
+        }
+        await extClient.query("CLOSE ingest_cursor");
+        await extClient.query("COMMIT");
+      }
+      this.logger.log("Ingested " + ingested + " rows from " + sourceTable);
+      await pgClient.end();
+      return { table: pgTable, rowCount: ingested };
+    } finally { await extClient.end(); }
+  }
+
+  async dropIngestedTables(datasetId: string): Promise<void> {
+    const client = new Client({ connectionString: process.env["DATABASE_URL"] });
+    await client.connect();
+    try {
+      const pattern = "ds_" + datasetId + "__%";
+      const result = await client.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE $1", [pattern]);
+      for (const t of result.rows) {
+        await client.query("DROP TABLE IF EXISTS \"" + t.tablename + "\"");
+        this.logger.log("Dropped table: " + t.tablename);
+      }
+    } finally { await client.end(); }
+  }
+
+  async getRowCount(datasetId: string, tableName: string): Promise<number> {
+    const pgTable = this.getIngestedTableName(datasetId, tableName);
+    const client = new Client({ connectionString: process.env["DATABASE_URL"] });
+    await client.connect();
+    try {
+      const r = await client.query("SELECT COUNT(*) AS cnt FROM \"" + pgTable + "\"");
+      return parseInt(r.rows[0]?.cnt ?? "0", 10);
+    } catch { return 0; }
+    finally { await client.end(); }
+  }
+
+  async tableExists(datasetId: string, tableName: string): Promise<boolean> {
+    const pgTable = this.getIngestedTableName(datasetId, tableName);
+    const client = new Client({ connectionString: process.env["DATABASE_URL"] });
+    await client.connect();
+    try {
+      const r = await client.query("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='public' AND tablename=$1)", [pgTable]);
+      return r.rows[0]?.exists ?? false;
+    } catch { return false; }
+    finally { await client.end(); }
+  }
+
+  getIngestedTableName(datasetId: string, tableName: string): string {
+    const safe = tableName.replace(/[^a-zA-Z0-9_\u4e00-\u9fff]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").toLowerCase() || "default";
+    return "ds_" + datasetId + "__" + safe;
+  }
+
+  safeColumnName(raw: string): string {
+    return raw.replace(/[^a-zA-Z0-9_\u4e00-\u9fff]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || "col";
+  }
+
+  private excelTypeToPg(t: string): string {
+    var n = t.toLowerCase();
+    if (n === "integer") return "NUMERIC";
+    if (n === "number") return "NUMERIC";
+    if (n === "boolean") return "BOOLEAN";
+    if (n === "date") return "TIMESTAMP";
+    return "TEXT";
+  }
+
+  private mySqlTypeToPg(t: string): string {
+    var n = t.toLowerCase();
+    if (n.includes("int")) return "NUMERIC";
+    if (n.includes("decimal") || n.includes("numeric") || n.includes("float") || n.includes("double") || n.includes("real")) return "NUMERIC";
+    if (n.includes("bool") || n === "tinyint(1)") return "BOOLEAN";
+    if (n.includes("date") || n.includes("time") || n.includes("timestamp")) return "TIMESTAMP";
+    return "TEXT";
+  }
+
+  private pgTypeNormalize(t: string): string {
+    var n = t.toLowerCase();
+    if (n.includes("int") || n.includes("serial")) return "NUMERIC";
+    if (n.includes("numeric") || n.includes("decimal") || n.includes("float") || n.includes("double") || n.includes("real") || n.includes("money")) return "NUMERIC";
+    if (n.includes("bool")) return "BOOLEAN";
+    if (n.includes("date") || n.includes("time") || n.includes("timestamp")) return "TIMESTAMP";
+    return "TEXT";
+  }
+
+  private async createTable(pgTable: string, columns: Array<{ name: string; type: string }>, existingClient?: Client): Promise<Client> {
+    var client = existingClient || new Client({ connectionString: process.env["DATABASE_URL"] });
+    if (!existingClient) await client.connect();
+    var colDefs = columns.map((c) => "\"" + c.name + "\" " + c.type).join(",\n  ");
+    var sql = "CREATE TABLE IF NOT EXISTS \"" + pgTable + "\" (\n  " + colDefs + "\n)";
+    await client.query(sql);
+    return client;
+  }
+
+  private async batchInsert(pgTable: string, columns: Array<{ name: string; type: string }>, rows: Record<string, unknown>[], existingClient?: Client): Promise<void> {
+    if (rows.length === 0) return;
+    var client = existingClient || new Client({ connectionString: process.env["DATABASE_URL"] });
+    if (!existingClient) await client.connect();
+    var colNames = columns.map((c) => "\"" + c.name + "\"");
+    // PG has a 65535 parameter limit per query; compute safe batch size
+    var maxBatch = columns.length > 0 ? Math.floor(65535 / columns.length) : 1000;
+    var effectiveBatch = Math.min(this.BATCH_SIZE, maxBatch);
+    if (effectiveBatch < this.BATCH_SIZE) this.logger.warn("Reducing batch size to " + effectiveBatch + " for " + pgTable + " (" + columns.length + " columns)");
+    for (var i = 0; i < rows.length; i += effectiveBatch) {
+      var batch = rows.slice(i, i + effectiveBatch);
+      var valuePlaceholders: string[] = [];
+      var params: unknown[] = [];
+      var paramIdx = 1;
+      for (var r of batch) {
+        var placeholders = columns.map(function(col) { params.push(r[col.name] ?? null); return "$" + (paramIdx++); });
+        valuePlaceholders.push("(" + placeholders.join(", ") + ")");
+      }
+      var sql = "INSERT INTO \"" + pgTable + "\" (" + colNames.join(", ") + ") VALUES " + valuePlaceholders.join(", ");
+      await client.query(sql, params);
+    }
+    if (!existingClient) await client.end();
+  }
+}

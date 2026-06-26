@@ -1,0 +1,25 @@
+{
+  "name": "sanqingqi-bi",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:admin": "npm --workspace @sanqingqi/admin run dev",
+    "dev:portal": "npm --workspace @sanqingqi/portal run dev",
+    "dev:backend": "npm --workspace @sanqingqi/backend run start:dev",
+    "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check:encoding": "node tools/check-encoding.cjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "mysql2": "^3.22.5",
+    "playwright": "^1.60.0"
+  }
+}

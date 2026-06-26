@@ -1,0 +1,42 @@
+# 所有文本文件统一使用 UTF-8 编码，LF 换行
+* text=auto eol=lf
+
+# 源码文件
+*.ts text eol=lf charset=utf-8
+*.tsx text eol=lf charset=utf-8
+*.js text eol=lf charset=utf-8
+*.vue text eol=lf charset=utf-8
+*.css text eol=lf charset=utf-8
+*.scss text eol=lf charset=utf-8
+*.json text eol=lf charset=utf-8
+*.html text eol=lf charset=utf-8
+*.xml text eol=lf charset=utf-8
+
+# Markdown 文档
+*.md text eol=lf charset=utf-8
+
+# 配置文件
+.env text eol=lf charset=utf-8
+.env.* text eol=lf charset=utf-8
+*.yml text eol=lf charset=utf-8
+*.yaml text eol=lf charset=utf-8
+*.toml text eol=lf charset=utf-8
+
+# Shell 脚本
+*.sh text eol=lf
+*.ps1 text eol=lf
+
+# 二进制文件不转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.svg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.zip binary
+*.tar binary
+*.gz binary

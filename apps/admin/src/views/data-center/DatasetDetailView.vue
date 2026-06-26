@@ -1,0 +1,406 @@
+<template>
+  <div class="dataset-detail">
+    <!-- Header -->
+    <div class="detail-header">
+      <a-button type="text" @click="goBack"><ArrowLeftOutlined /> 返回数据中心</a-button>
+      <a-divider type="vertical" />
+      <DatabaseOutlined class="header-icon" />
+      <span class="header-title">{{ dataset?.datasetName || '加载中...' }}</span>
+      <a-tag v-if="dataset" :color="dataset.status === 'active' ? 'green' : 'default'">
+        {{ dataset.status === 'active' ? '正常' : '草稿' }}
+      </a-tag>
+    </div>
+
+    <!-- Tab bar -->
+    <a-card :bordered="false" class="detail-card">
+      <a-tabs v-model:activeKey="activeTab" size="large">
+        <!-- Tab 1: 数据概览 -->
+        <a-tab-pane key="overview" tab="数据概览">
+          <a-spin :spinning="statsLoading">
+            <div class="overview-grid">
+              <!-- 基础统计 -->
+              <a-row :gutter="16">
+                <a-col :span="6">
+                  <a-statistic title="数据表数" :value="stats.tableCount" prefix="TableOutlined" />
+                </a-col>
+                <a-col :span="6">
+                  <a-statistic title="总行数" :value="stats.totalRows" prefix="FileTextOutlined" />
+                </a-col>
+                <a-col :span="6">
+                  <a-statistic title="字段数" :value="stats.fieldCount" prefix="ApartmentOutlined" />
+                </a-col>
+                <a-col :span="6">
+                  <a-statistic title="数据覆盖" :value="stats.rowCount" suffix="行" />
+                </a-col>
+              </a-row>
+
+              <!-- 时间范围 -->
+              <a-card v-if="stats.dateRange" title="数据时间范围" size="small" style="margin-top:16px">
+                <a-tag v-for="(range, idx) in stats.dateRange" :key="idx" color="blue" style="margin:4px">
+                  {{ range.field }}: {{ range.min }} ~ {{ range.max }}
+                </a-tag>
+              </a-card>
+
+              <!-- 表清单 -->
+              <a-card title="数据表清单" size="small" style="margin-top:16px">
+                <a-table :data-source="stats.tables" :columns="tableColumns" :pagination="false" row-key="name" size="small">
+                  <template #bodyCell="{ column, record }">
+                    <template v-if="column.key === 'name'">
+                      <TableOutlined style="color:#1677ff;margin-right:6px" />
+                      <a @click="activeTab='browse';selectedTableName=record.name">{{ record.name }}</a>
+                    </template>
+                  </template>
+                </a-table>
+              </a-card>
+            </div>
+          </a-spin>
+        </a-tab-pane>
+
+        <!-- Tab 2: 数据浏览 -->
+        <a-tab-pane key="browse" tab="数据浏览">
+          <div class="browse-toolbar">
+            <a-select v-model:value="selectedTableName" style="width:280px" placeholder="选择数据表" @change="loadBrowseData">
+              <a-select-option v-for="t in browseTables" :key="t" :value="t">{{ t }}</a-select-option>
+            </a-select>
+            <a-input-search v-model:value="browseFilter" placeholder="搜索表格内容" style="width:240px;margin-left:12px" allow-clear @search="loadBrowseData" />
+            <span class="browse-count">共 {{ browseTotal }} 行</span>
+            <a-button size="small" @click="loadBrowseData" :loading="browseLoading" style="margin-left:8px">刷新</a-button>
+          </div>
+          <a-table
+            :data-source="browseRows"
+            :columns="browseColumns"
+            :loading="browseLoading"
+            :pagination="{ current: browsePage, pageSize: browsePageSize, total: browseTotal, showSizeChanger: true, showTotal: (t:number) => '共 ' + t + ' 行' }"
+            :scroll="{ x: 'max-content', y: 500 }"
+            row-key="__row_idx"
+            size="small"
+            @change="handleBrowsePageChange"
+          />
+        </a-tab-pane>
+
+        <!-- Tab 3: 字段目录 -->
+        <a-tab-pane key="fields" tab="字段目录">
+          <a-spin :spinning="fieldsLoading">
+            <a-table :data-source="fieldList" :columns="fieldColumns" :pagination="false" row-key="physicalFieldName" size="small">
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'type'">
+                  <a-tag :color="getFieldTypeColor(record.fieldType)">{{ record.fieldType }}</a-tag>
+                </template>
+                <template v-if="column.key === 'sample'">
+                  <span class="sample-text">{{ record.sampleValue ?? '-' }}</span>
+                </template>
+                <template v-if="column.key === 'stats'">
+                  <span v-if="record.nullCount !== undefined" class="stat-text">空:{{ record.nullCount }}</span>
+                  <span v-if="record.uniqueCount !== undefined" class="stat-text">唯一:{{ record.uniqueCount }}</span>
+                </template>
+              </template>
+            </a-table>
+          </a-spin>
+        </a-tab-pane>
+
+        <!-- Tab 4: 数据质量 -->
+        <a-tab-pane key="quality" tab="数据质量">
+          <a-spin :spinning="qualityLoading">
+            <a-empty v-if="qualityChecks.length === 0" description="暂无数据质量报告" />
+            <div v-else>
+              <a-card v-for="check in qualityChecks" :key="check.table" size="small" style="margin-bottom:12px" :title="check.table">
+                <a-row :gutter="12">
+                  <a-col :span="8" v-for="item in check.checks" :key="item.label">
+                    <a-statistic :title="item.label" :value="item.value" :suffix="item.suffix" :value-style="{ color: item.status === 'warn' ? '#faad14' : item.status === 'error' ? '#ff4d4f' : '#52c41a' }" />
+                  </a-col>
+                </a-row>
+              </a-card>
+            </div>
+          </a-spin>
+        </a-tab-pane>
+      </a-tabs>
+    </a-card>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
+import {
+  ArrowLeftOutlined, DatabaseOutlined, TableOutlined, FileTextOutlined, ApartmentOutlined
+} from '@ant-design/icons-vue'
+import { getDataset, getDatasetPreview, getDatasetFields, queryDataset } from '@/services/dataCenter'
+import type { Dataset, DatasetField, DatasetPreview } from '@/types/data-center'
+import dayjs from 'dayjs'
+
+const route = useRoute()
+const router = useRouter()
+const datasetId = computed(() => route.params.id as string)
+const activeTab = ref('overview')
+const dataset = ref<Dataset | null>(null)
+
+// ---- Overview stats ----
+const statsLoading = ref(false)
+const stats = ref<{
+  tableCount: number; totalRows: number; fieldCount: number; rowCount: number
+  dateRange: { field: string; min: string; max: string }[]
+  tables: { name: string; rowCount: number; fieldCount: number }[]
+}>({ tableCount: 0, totalRows: 0, fieldCount: 0, rowCount: 0, dateRange: [], tables: [] })
+
+const tableColumns = [
+  { title: '表名', key: 'name', dataIndex: 'name' },
+  { title: '行数', key: 'rowCount', dataIndex: 'rowCount', width: 120 },
+  { title: '字段数', key: 'fieldCount', dataIndex: 'fieldCount', width: 100 },
+]
+
+// ---- Browse ----
+const selectedTableName = ref('')
+const browseTables = ref<string[]>([])
+const browseRows = ref<Record<string,unknown>[]>([])
+const browseColumns = ref<{ title: string; dataIndex: string; key: string; width?: number; ellipsis?: boolean }[]>([])
+const browseTotal = ref(0)
+const browsePage = ref(1)
+const browsePageSize = ref(50)
+const browseLoading = ref(false)
+const browseFilter = ref('')
+const allBrowseRows = ref<Record<string,unknown>[]>([])
+
+// ---- Fields ----
+const fieldsLoading = ref(false)
+const fieldList = ref<(DatasetField & { sampleValue?: string; nullCount?: number; uniqueCount?: number })[]>([])
+
+const fieldColumns = [
+  { title: '业务字段名', key: 'businessFieldName', dataIndex: 'businessFieldName', width: 150 },
+  { title: '业务字段码', key: 'businessFieldCode', dataIndex: 'businessFieldCode', width: 150 },
+  { title: '物理字段名', key: 'physicalFieldName', dataIndex: 'physicalFieldName', width: 150 },
+  { title: '类型', key: 'type', dataIndex: 'fieldType', width: 90 },
+  { title: '所属表', key: 'sourceTableName', dataIndex: 'sourceTableName', width: 180, ellipsis: true },
+  { title: '样例值', key: 'sample', width: 150, ellipsis: true },
+  { title: '统计', key: 'stats', width: 150 },
+]
+
+// ---- Quality ----
+const qualityLoading = ref(false)
+const qualityChecks = ref<{ table: string; checks: { label: string; value: number; suffix?: string; status: string }[] }[]>([])
+
+function goBack() { router.push('/data-center') }
+
+function getFieldTypeColor(type: string) {
+  const t = (type || '').toLowerCase()
+  if (['number','int','float','double','decimal','bigint','integer','numeric'].includes(t)) return 'blue'
+  if (['date','datetime','timestamp'].includes(t)) return 'purple'
+  if (t === 'boolean') return 'orange'
+  return 'default'
+}
+
+async function loadStats() {
+  statsLoading.value = true
+  try {
+    const preview = await getDatasetPreview(datasetId.value)
+    const fields = await getDatasetFields(datasetId.value)
+    const tables = preview.tables || []
+    
+    // Per-table row counts
+    const tableStats = []
+    let totalRows = 0
+    const dateFields: DatasetField[] = fields.filter(f => {
+      const t = (f.fieldType || '').toLowerCase()
+      return ['date','datetime','timestamp'].includes(t)
+    })
+    const dateRange: { field: string; min: string; max: string }[] = []
+    
+    for (const tableName of tables) {
+      const tableFields = fields.filter(f => f.sourceTableName === tableName)
+      // Get row count from preview
+      let rowCount = 0
+      try {
+        const tp = tableName ? await getDatasetPreview(datasetId.value, tableName) : preview
+        rowCount = tp.rows?.length || 0
+      } catch { /* use 0 */ }
+      totalRows += rowCount
+      tableStats.push({ name: tableName, rowCount, fieldCount: tableFields.length })
+    }
+    
+    // Check date ranges for date fields
+    for (const df of dateFields.slice(0, 3)) {
+      try {
+        const qr = await queryDataset(datasetId.value, {
+          tableName: df.sourceTableName || undefined,
+          dimensions: [df.businessFieldCode || df.physicalFieldName],
+          measures: [],
+          limit: 10000,
+        })
+        const vals = (qr.rows || []).map((r: any) => r[df.businessFieldCode || df.physicalFieldName]).filter(Boolean).sort()
+        if (vals.length > 0) {
+          dateRange.push({
+            field: df.businessFieldName || df.businessFieldCode || df.physicalFieldName,
+            min: dayjs(vals[0]).format('YYYY-MM-DD'),
+            max: dayjs(vals[vals.length - 1]).format('YYYY-MM-DD'),
+          })
+        }
+      } catch { /* skip */ }
+    }
+    
+    stats.value = {
+      tableCount: tables.length,
+      totalRows,
+      fieldCount: fields.length,
+      rowCount: totalRows,
+      dateRange,
+      tables: tableStats,
+    }
+  } catch (e: any) {
+    message.error(e?.message || '加载统计失败')
+  } finally {
+    statsLoading.value = false
+  }
+}
+
+async function loadBrowseData() {
+  if (!selectedTableName.value) {
+    browseRows.value = []
+    browseTotal.value = 0
+    browseColumns.value = []
+    return
+  }
+  browseLoading.value = true
+  try {
+    const qr = await queryDataset(datasetId.value, {
+      tableName: selectedTableName.value,
+      dimensions: [],
+      measures: [],
+      limit: 10000,
+    })
+    allBrowseRows.value = qr.rows || []
+    browseTotal.value = qr.total || allBrowseRows.value.length
+    
+    // Build columns from first row
+    if (allBrowseRows.value.length > 0) {
+      const firstRow = allBrowseRows.value[0]
+      browseColumns.value = Object.keys(firstRow).map(k => ({
+        title: k, dataIndex: k, key: k, width: 140, ellipsis: true
+      }))
+    }
+    
+    applyBrowseFilter()
+  } catch (e: any) {
+    message.error(e?.message || '加载数据失败')
+  } finally {
+    browseLoading.value = false
+  }
+}
+
+function applyBrowseFilter() {
+  let rows = allBrowseRows.value
+  if (browseFilter.value) {
+    const kw = browseFilter.value.toLowerCase()
+    rows = rows.filter(r => Object.values(r).some(v => String(v || '').toLowerCase().includes(kw)))
+    browseTotal.value = rows.length
+  } else {
+    browseTotal.value = allBrowseRows.value.length
+  }
+  // Paginate
+  const start = (browsePage.value - 1) * browsePageSize.value
+  browseRows.value = rows.slice(start, start + browsePageSize.value)
+}
+
+function handleBrowsePageChange(pag: { current: number; pageSize: number }) {
+  browsePage.value = pag.current
+  browsePageSize.value = pag.pageSize
+  applyBrowseFilter()
+}
+
+async function loadFields() {
+  fieldsLoading.value = true
+  try {
+    const fields = await getDatasetFields(datasetId.value)
+    fieldList.value = fields.map(f => ({ ...f, sampleValue: undefined, nullCount: undefined, uniqueCount: undefined }))
+  } catch { /* ignore */ }
+  finally { fieldsLoading.value = false }
+}
+
+async function loadQuality() {
+  qualityLoading.value = true
+  try {
+    const preview = await getDatasetPreview(datasetId.value)
+    const tables = preview.tables || []
+    const checks: typeof qualityChecks.value = []
+    
+    for (const tableName of tables.slice(0, 5)) {
+      const qr = await queryDataset(datasetId.value, {
+        tableName,
+        dimensions: [],
+        measures: [],
+        limit: 10000,
+      })
+      const rows = qr.rows || []
+      const cols = rows.length > 0 ? Object.keys(rows[0]) : []
+      
+      // Null check per column
+      let totalNulls = 0
+      let totalCells = rows.length * cols.length
+      for (const row of rows) {
+        for (const col of cols) {
+          if (row[col] === null || row[col] === undefined || row[col] === '') totalNulls++
+        }
+      }
+      const nullPct = totalCells > 0 ? Math.round(totalNulls / totalCells * 100) : 0
+      
+      // Duplicate check
+      const seen = new Set<string>()
+      let dupCount = 0
+      for (const row of rows) {
+        const key = JSON.stringify(row)
+        if (seen.has(key)) dupCount++
+        else seen.add(key)
+      }
+      
+      checks.push({
+        table: tableName,
+        checks: [
+          { label: '总行数', value: rows.length, suffix: '行', status: 'ok' },
+          { label: '空值率', value: nullPct, suffix: '%', status: nullPct > 10 ? 'warn' : 'ok' },
+          { label: '重复行', value: dupCount, suffix: '行', status: dupCount > 0 ? 'warn' : 'ok' },
+        ]
+      })
+    }
+    qualityChecks.value = checks
+  } catch { /* ignore */ }
+  finally { qualityLoading.value = false }
+}
+
+// Init
+onMounted(async () => {
+  try {
+    dataset.value = await getDataset(datasetId.value)
+  } catch { /* ignore */ }
+  
+  await loadStats()
+  await loadFields()
+  
+  // Also set up browse tables
+  try {
+    const preview = await getDatasetPreview(datasetId.value)
+    browseTables.value = preview.tables || []
+    if (browseTables.value.length > 0 && !selectedTableName.value) {
+      selectedTableName.value = browseTables.value[0]
+      await loadBrowseData()
+    }
+  } catch { /* ignore */ }
+})
+
+// Watch filter changes
+watch(browseFilter, () => {
+  browsePage.value = 1
+  applyBrowseFilter()
+})
+</script>
+
+<style scoped>
+.dataset-detail { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+.detail-header { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
+.header-icon { font-size: 20px; color: #1677ff; }
+.header-title { font-size: 16px; font-weight: 600; }
+.detail-card { border-radius: 8px; }
+.overview-grid { padding: 4px 0; }
+.browse-toolbar { display: flex; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
+.browse-count { color: #8c8c8c; font-size: 13px; margin-left: auto; }
+.sample-text { color: #8c8c8c; font-size: 12px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.stat-text { display: inline-block; margin-right: 12px; font-size: 12px; color: #8c8c8c; }
+</style>

@@ -1,0 +1,33 @@
+{
+  "name": "@sanqingqi/admin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc -b && vite build",
+    "preview": "vite preview",
+    "lint": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@ant-design/icons-vue": "^7.0.1",
+    "@antv/data-set": "^0.11.8",
+    "@antv/g2": "^5.4.8",
+    "@antv/s2": "^2.7.1",
+    "ant-design-vue": "^4.2.6",
+    "axios": "^1.17.0",
+    "dayjs": "^1.11.21",
+    "echarts": "^6.1.0",
+    "interactjs": "^1.10.27",
+    "pinia": "^3.0.3",
+    "vue": "^3.5.13",
+    "vue-echarts": "^8.0.1",
+    "vue-router": "^4.5.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.5",
+    "vue-tsc": "^2.2.0"
+  }
+}

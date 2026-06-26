@@ -1,0 +1,718 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, nextTick, watch } from 'vue';
+import { useRouter, useRoute } from 'vue-router';
+import { PlusOutlined, FilterOutlined, ApartmentOutlined, FieldNumberOutlined, FunctionOutlined, BarChartOutlined, DeleteOutlined, CaretRightOutlined, LinkOutlined, EditOutlined, SearchOutlined, ArrowLeftOutlined } from '@ant-design/icons-vue';
+import { message } from 'ant-design-vue';
+import { get, put, post } from '@/utils/request';
+import { getDatasetFields } from '@/services/dataCenter';
+import ComputedFieldModal from './ComputedFieldModal.vue';
+import VChart from 'vue-echarts';
+import 'echarts';
+
+const router = useRouter();
+const route = useRoute();
+
+const tableId = computed(() => route.params.id as string);
+const tableName = ref('');
+const datasetId = ref('');
+const saving = ref(false);
+const previewLoading = ref(false);
+
+// ===== 数据预览状态 =====
+const previewRows = ref<any[]>([]);
+const previewTotal = ref(0);
+const previewSql = ref('');
+const previewColumns = ref<any[]>([]);
+const chartDataRows = ref<any[]>([]);  // 图表全量聚合数据
+const chartDataLoading = ref(false);
+const chartFilterField = ref('');
+const chartFilterOp = ref('eq');
+const chartFilterValue = ref('');
+const chartReady = computed(() => chartDataRows.value && chartDataRows.value.length > 0);
+
+const previewVisibleCols = ref<string[]>([]);
+const sqlExpanded = ref(false);
+
+// Persist preview column selection to localStorage
+const PREVIEW_COLS_KEY = 'analysis_preview_cols_';
+function loadPreviewCols() {
+  try {
+    const saved = localStorage.getItem(PREVIEW_COLS_KEY + tableId.value);
+    if (saved) previewVisibleCols.value = JSON.parse(saved);
+  } catch { /* ignore */ }
+}
+function savePreviewCols() {
+  if (tableId.value) {
+    localStorage.setItem(PREVIEW_COLS_KEY + tableId.value, JSON.stringify(previewVisibleCols.value));
+  }
+}
+watch(previewVisibleCols, savePreviewCols, { deep: true });
+const filteredPreviewColumns = computed(() => {
+  if (previewVisibleCols.value.length === 0) return previewColumns.value;
+  return previewColumns.value.filter((c: any) => previewVisibleCols.value.includes(c.key));
+});
+const selectedTable = ref('');
+const tableList = ref<string[]>([]);
+const tableListLoading = ref(false);
+
+interface FieldOption { code: string; name: string; }
+const availableFields = ref<FieldOption[]>([]);
+
+const fieldAliases = ref<Record<string, string>>({});
+function getDisplayName(code: string): string {
+  return fieldAliases.value[code] || code;
+}
+
+async function loadFields(dsId: string, tableName?: string) {
+  try {
+    const fields = await getDatasetFields(dsId);
+    let filtered = fields.filter((f: any) => f.physicalFieldName);
+    if (tableName) {
+      filtered = filtered.filter((f: any) => !f.sourceTableName || f.sourceTableName === tableName);
+    }
+    availableFields.value = filtered.map((f: any) => ({ code: f.physicalFieldName, name: f.businessFieldName || f.physicalFieldName }));
+  } catch { /* fields unavailable */ }
+}
+
+interface StepConfig {
+  filter: { field: string; operator: string; value: string };
+  groupBy: { groupFields: string[]; aggregations: Array<{ field: string; method: string }> };
+  fieldSetting: { visibleFields: string[]; fieldAliases?: Record<string, string> };
+  computedField: { fieldName: string; expression: string };
+  dataMerge: { relations: Array<{ rightTableName: string; rightDatasetId: string; joinType: string; conditions: Array<{ leftField: string; rightField: string; operator: string }>; cardinality: string }> };
+  chart: { chartType: string; title: string; xField: string; yFields: Array<{ field: string; aggregation: string; color?: string; unit?: string; unitSuffix?: string; decimalPlaces?: number }>; sortOrder: string; lineSmooth: boolean; showLabel: boolean };
+}
+
+interface ProcessingStep {
+  stepId: string;
+  stepType: 'filter' | 'groupBy' | 'fieldSetting' | 'computedField' | 'dataMerge' | 'chart';
+  config: StepConfig[keyof StepConfig];
+}
+
+const steps = ref<ProcessingStep[]>([]);
+const currentStepIndex = ref(0);
+let stepIdCounter = 0;
+
+// Sync computed fields from steps into availableFields
+function syncComputedFields() {
+  // Remove previously synced computed fields
+  availableFields.value = availableFields.value.filter((f: any) => f.origin !== 'computed');
+  // Add current computed fields from pipeline steps
+  for (const step of steps.value) {
+    if (step.stepType === 'computedField') {
+      const cfg = step.config as any;
+      if (cfg.fieldName) {
+        availableFields.value.push({
+          code: cfg.fieldName,
+          name: cfg.fieldName,
+          type: 'number',
+          origin: 'computed',
+        } as any);
+      }
+    }
+  }
+}
+
+const currentStep = computed(() => {
+  if (currentStepIndex.value < 0 || currentStepIndex.value >= steps.value.length) return null;
+  return steps.value[currentStepIndex.value];
+});
+
+const stepConfig = computed(() => {
+  const defaultConfig: StepConfig = {
+    filter: { field: '', operator: 'eq', value: '' },
+    groupBy: { groupFields: [], aggregations: [] },
+    fieldSetting: { visibleFields: [], fieldAliases: {} },
+    computedField: { fieldName: '', expression: '' },
+    dataMerge: { relations: [] },
+          chart: { chartType: 'bar', title: '', xField: '', yFields: [], sortOrder: 'none', lineSmooth: true, showLabel: false },
+  };
+  if (!currentStep.value) return defaultConfig;
+  const s = currentStep.value;
+  const config = s.config as any;
+  return {
+    filter: s.stepType === 'filter' ? config : defaultConfig.filter,
+    groupBy: s.stepType === 'groupBy' ? config : defaultConfig.groupBy,
+    fieldSetting: s.stepType === 'fieldSetting' ? config : defaultConfig.fieldSetting,
+    computedField: s.stepType === 'computedField' ? config : defaultConfig.computedField,
+    dataMerge: s.stepType === 'dataMerge' ? config : defaultConfig.dataMerge,
+    chart: s.stepType === 'chart' ? config : defaultConfig.chart,
+  } as StepConfig;
+});
+
+function stepTypeLabel(type: string): string {
+  const map: Record<string, string> = { filter: '筛选', groupBy: '分类汇总', fieldSetting: '字段设置', computedField: '计算字段', dataMerge: '数据合并', chart: '图表' };
+  return map[type] || type;
+}
+
+function stepSummary(step: ProcessingStep): string {
+  switch (step.stepType) {
+    case 'filter': {
+      const cfg = step.config as StepConfig['filter'];
+      return cfg.field ? cfg.field + ' ' + cfg.operator + ' ' + cfg.value : '未配置';
+    }
+    case 'groupBy': {
+      const cfg = step.config as StepConfig['groupBy'];
+      const parts: string[] = [];
+      if (cfg.groupFields.length) parts.push('分组: ' + cfg.groupFields.join(','));
+      if (cfg.aggregations.length) parts.push('聚合: ' + cfg.aggregations.length + '项');
+      return parts.join(' | ') || '未配置';
+    }
+    case 'fieldSetting': {
+      const cfg = step.config as StepConfig['fieldSetting'];
+      return cfg.visibleFields.length ? '显示 ' + cfg.visibleFields.length + ' 个字段' : '未配置';
+    }
+    case 'computedField': {
+      const cfg = step.config as StepConfig['computedField'];
+      return cfg.fieldName ? cfg.fieldName + ' = ' + cfg.expression : '未配置';
+    }
+    default: return '未配置';
+  }
+}
+
+function resolveUnit(unit?: string, unitSuffix?: string): { factor: number; name: string } {
+  const name = unitSuffix || unit || '';
+  const u = (unit || '').trim();
+  if (!u || u === 'none') return { factor: 1, name };
+  if (u === 'auto') return { factor: 1, name };
+  if (u === '万') return { factor: 10000, name: name || '万' };
+  if (u === '亿') return { factor: 100000000, name: name || '亿' };
+  if (u === '千') return { factor: 1000, name: name || '千' };
+  if (u === '%') return { factor: 0.01, name: name || '%' };
+  if (u.includes('万')) return { factor: 10000, name: u };
+  if (u.includes('亿')) return { factor: 100000000, name: u };
+  const num = parseFloat(u);
+  return isNaN(num) ? { factor: 1, name: u } : { factor: num, name: u };
+}
+function formatChartValue(val: number, decimalPlaces?: number): number {
+  const dp = decimalPlaces ?? 2;
+  const m = Math.pow(10, dp);
+  return Math.round(val * m) / m;
+}
+
+// ===== WYSIWYG 画布状态 =====
+const canvasShowFilter = ref(false);
+const hasChartConfig = computed(() => {
+  const cfg = stepConfig.value.chart;
+  return !!(cfg && (cfg.xField || (cfg.yFields && cfg.yFields.length > 0)));
+});
+
+// 配色预设
+const colorPresets = [
+  { name: '默认', colors: ['#1677ff','#52c41a','#fa8c16','#722ed1'] },
+  { name: '暖色', colors: ['#f5222d','#fa8c16','#fadb14','#eb2f96'] },
+  { name: '冷色', colors: ['#1677ff','#13c2c2','#52c41a','#2f54eb'] },
+  { name: '柔和', colors: ['#5b8ff9','#5ad8a6','#f6bd16','#e8684a'] },
+  { name: '暗色', colors: ['#434343','#595959','#8c8c8c','#bfbfbf'] },
+];
+function applyColorPreset(preset: typeof colorPresets[0]) {
+  const cfg = stepConfig.value.chart;
+  if (!cfg.yFields) return;
+  cfg.yFields.forEach((yf: any, i: number) => {
+    yf.color = preset.colors[i % preset.colors.length];
+  });
+}
+const configTab = ref('data');
+const labelPosition = ref('top');
+
+// 字段分组（按类型）
+type FieldGroup = { type: string; label: string; fields: FieldOption[] };
+const groupedFields = computed<FieldGroup[]>(() => {
+  if (!chartFieldSearch.value) {
+    const numeric = availableFields.value.filter(f => f.code.match(/(amount|price|qty|num|count|total|sum|avg|max|min|rate|ratio|percent)/i) || f.name.match(/(金额|价格|数量|总计|平均|最大|最小|比例|百分比|率)/));
+    const date = availableFields.value.filter(f => f.code.match(/(date|time|day|month|year|created|updated)/i) || f.name.match(/(日期|时间|创建|更新)/));
+    const text = availableFields.value.filter(f => !numeric.includes(f) && !date.includes(f));
+    const groups: FieldGroup[] = [];
+    if (numeric.length) groups.push({ type: 'number', label: '# 数值', fields: numeric });
+    if (date.length) groups.push({ type: 'date', label: '📅 日期', fields: date });
+    if (text.length) groups.push({ type: 'string', label: 'T 文本', fields: text });
+    return groups;
+  }
+  const kw = chartFieldSearch.value.toLowerCase();
+  const filtered = availableFields.value.filter(f => f.code.toLowerCase().includes(kw) || f.name.toLowerCase().includes(kw));
+  return filtered.length ? [{ type: 'search', label: '搜索结果', fields: filtered }] : [];
+});
+
+function getFieldTypeIcon(f: FieldOption): string {
+  if (f.code.match(/(amount|price|qty|num|count|total|sum|avg|max|min|rate|ratio|percent)/i) || f.name.match(/(金额|价格|数量|总计|平均|最大|最小|比例|百分比|率)/)) return '#';
+  if (f.code.match(/(date|time|day|month|year|created|updated)/i) || f.name.match(/(日期|时间|创建|更新)/)) return '📅';
+  return 'T';
+}
+
+function isFieldBound(code: string): boolean {
+  const cfg = (currentStep.value?.config as any) || {};
+  if (cfg.xField === code) return true;
+  if (cfg.yFields && cfg.yFields.some((y: any) => (typeof y === 'string' ? y : y.field) === code)) return true;
+  return false;
+}
+
+function onFieldClick(code: string) {
+  const cfg = stepConfig.value.chart as any;
+  if (!cfg.xField) {
+    cfg.xField = code;
+  } else if (!cfg.yFields || cfg.yFields.length === 0) {
+    if (!cfg.yFields) cfg.yFields = [];
+    cfg.yFields.push({ field: code, aggregation: 'SUM' });
+  }
+  fetchChartData();
+}
+
+function onFieldDragStart(e: DragEvent, code: string) {
+  e.dataTransfer!.setData('fieldCode', code);
+}
+
+function onCanvasDrop(e: DragEvent) {
+  const code = e.dataTransfer!.getData('fieldCode');
+  if (!code) return;
+  onFieldClick(code);
+}
+
+// 画布图表类型快捷切换（双向同步 stepConfig）
+const canvasChartType = computed({
+  get: () => stepConfig.value.chart?.chartType || 'bar',
+  set: (val: string) => {
+    const cfg = stepConfig.value.chart as any;
+    if (cfg) cfg.chartType = val;
+  }
+});
+
+function onCanvasChartTypeChange() { /* 双向绑定自动触发重绘 */ }
+function onConfigChartTypeChange() { fetchChartData(); }
+
+const currentChartTitle = computed(() => stepConfig.value.chart?.title || '');
+
+function clearChartFilter() {
+  chartFilterField.value = '';
+  chartFilterValue.value = '';
+  fetchChartData();
+}
+
+// Chart preview option for chart step
+const chartPreviewOption = computed(() => {
+  if (!currentStep.value || currentStep.value.stepType !== 'chart') return {};
+  const cfg = (currentStep.value.config as any) || {};
+  const xField = cfg.xField || '';
+  const yFields: Array<{ field: string; aggregation: string; color?: string; unit?: string; unitSuffix?: string; decimalPlaces?: number }> = (cfg.yFields || []) as any[];
+  const sortOrder = cfg.sortOrder || 'none';
+  // 图表始终使用全量查询数据，不回退到200行预览数据
+  const rows = chartDataRows.value;
+
+  if (!xField || yFields.length === 0 || rows.length === 0) return {};
+
+  const chartType = cfg.chartType || 'bar';
+  const title = cfg.title || '';
+
+  // Helper: aggregate values
+  function aggregate(values: number[], method: string): number {
+    if (values.length === 0) return 0;
+    switch (method) {
+      case 'SUM': return values.reduce((a, b) => a + b, 0);
+      case 'AVG': return values.reduce((a, b) => a + b, 0) / values.length;
+      case 'MAX': return Math.max(...values);
+      case 'MIN': return Math.min(...values);
+      case 'COUNT': return values.length;
+      default: return values.reduce((a, b) => a + b, 0);
+    }
+  }
+
+  // Group rows by xField and collect yField values
+  const groups = new Map<string, Record<string, number[]>>();
+  for (const r of rows) {
+    const xVal = String(r[xField] ?? '');
+    if (!groups.has(xVal)) groups.set(xVal, {});
+    const entry = groups.get(xVal)!;
+    for (const yf of yFields) {
+      if (!entry[yf.field]) entry[yf.field] = [];
+      entry[yf.field].push(Number(r[yf.field]) || 0);
+    }
+  }
+
+  // Build aggregated data
+  const aggData = Array.from(groups.entries()).map(([xVal, vals]) => {
+    const item: any = { _x: xVal };
+    for (const yf of yFields) {
+      item[yf.field] = aggregate(vals[yf.field] || [], yf.aggregation || 'SUM');
+    }
+    return item;
+  });
+
+  // Apply sorting by first yField value
+  if (sortOrder !== 'none' && yFields.length > 0) {
+    const firstY = yFields[0].field;
+    aggData.sort((a, b) => sortOrder === 'asc' ? a[firstY] - b[firstY] : b[firstY] - a[firstY]);
+  }
+
+  const categories = aggData.map(d => d._x);
+  const yLabels = yFields.map(yf => yf.field + '(' + yf.aggregation + ')');
+
+  if (chartType === 'pie') {
+    return {
+      title: { text: title, left: 'center', textStyle: { fontSize: 13 } },
+      tooltip: { trigger: 'item' },
+      legend: { bottom: 0, textStyle: { fontSize: 11 } },
+      series: [{
+        type: 'pie',
+        radius: ['35%', '60%'],
+        data: aggData.map((d: any) => ({ name: d._x, value: Number(d[yFields[0].field]) || 0 })),
+        label: { fontSize: 10 },
+      }],
+    };
+  }
+
+  return {
+    title: { text: title, left: 'center', textStyle: { fontSize: 13 } },
+    tooltip: { trigger: 'axis' },
+    legend: { bottom: 0, textStyle: { fontSize: 11 }, data: yLabels },
+    grid: { left: 60, right: 20, top: 40, bottom: 40 },
+    xAxis: {
+      type: 'category',
+      data: categories,
+      axisLabel: { fontSize: 10, rotate: categories.length > 6 ? 30 : 0 },
+    },
+    yAxis: { type: 'value', axisLabel: { fontSize: 10 } },
+    series: yFields.map((yf) => ({
+      name: yf.field + '(' + yf.aggregation + ')',
+      type: chartType,
+      data: aggData.map((d: any) => Number(d[yf.field]) || 0),
+    })),
+  };
+});
+
+function handleAddStep(e: any) {
+  const type = e.key as string;
+  const newStep: ProcessingStep = {
+    stepId: 'step_' + (++stepIdCounter),
+    stepType: type as ProcessingStep['stepType'],
+    config: type === 'filter' ? { field: '', operator: 'eq', value: '' }
+      : type === 'groupBy' ? { groupFields: [], aggregations: [] }
+      : type === 'fieldSetting' ? { visibleFields: [] }
+      : type === 'dataMerge' ? { relations: [] as any[] }
+      : type === 'chart' ? { chartType: 'bar', title: '', xField: '', yFields: [], sortOrder: 'none', lineSmooth: true, showLabel: false }
+      : { fieldName: '', expression: '' },
+  };
+  steps.value.push(newStep);
+  currentStepIndex.value = steps.value.length - 1;
+}
+
+function removeStep(index: number) {
+  steps.value.splice(index, 1);
+  if (currentStepIndex.value >= steps.value.length) currentStepIndex.value = Math.max(0, steps.value.length - 1);
+}
+
+function selectStep(index: number) { currentStepIndex.value = index; }
+
+function addYField() {
+  if (!currentStep.value || currentStep.value.stepType !== 'chart') return;
+  const cfg = currentStep.value.config as any;
+  if (!cfg.yFields) cfg.yFields = [];
+  cfg.yFields.push({ field: '', aggregation: 'SUM' });
+}
+
+function addAggregation() {
+  const cfg = stepConfig.value.groupBy as StepConfig['groupBy'];
+  if (!cfg.aggregations) cfg.aggregations = [];
+  cfg.aggregations.push({ field: '', method: 'SUM' });
+}
+
+function removeAggregation(index: number) {
+  const cfg = stepConfig.value.groupBy as StepConfig['groupBy'];
+  cfg.aggregations.splice(index, 1);
+}
+
+// ===== 计算字段 SQL 编辑器增强 =====
+const validateLoading = ref(false);
+const validateResult = ref<{ valid: boolean; sampleValue: any; error: string | null } | null>(null);
+
+const sqlFunctions = [
+  { name: 'SUM()', template: 'SUM()' },
+  { name: 'AVG()', template: 'AVG()' },
+  { name: 'COUNT()', template: 'COUNT()' },
+  { name: 'COALESCE(…,0)', template: 'COALESCE(, 0)' },
+  { name: 'CAST(… AS …)', template: 'CAST( AS )' },
+  { name: 'CASE WHEN', template: 'CASE WHEN  THEN  ELSE  END' },
+  { name: 'ROUND(…,2)', template: 'ROUND(, 2)' },
+];
+
+const exprTextareaRef = ref<any>(null);
+
+function getTextareaCursor(): { start: number; end: number } {
+  const el = exprTextareaRef.value?.$el?.querySelector?.('textarea')
+    || exprTextareaRef.value?.resizableTextArea?.textArea
+    || exprTextareaRef.value?.$el;
+  if (el) {
+    return { start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 };
+  }
+  return { start: 0, end: 0 };
+}
+
+function insertSqlFn(template: string) {
+  if (!currentStep.value || currentStep.value.stepType !== 'computedField') return;
+  const cfg = currentStep.value.config as StepConfig['computedField'];
+  const pos = getTextareaCursor();
+  const expr = cfg.expression || '';
+  cfg.expression = expr.substring(0, pos.start) + ' ' + template + ' ' + expr.substring(pos.end);
+}
+
+function insertAtCursor(op: string) {
+  if (!currentStep.value || currentStep.value.stepType !== 'computedField') return;
+  const cfg = currentStep.value.config as StepConfig['computedField'];
+  const pos = getTextareaCursor();
+  const expr = cfg.expression || '';
+  cfg.expression = expr.substring(0, pos.start) + ' ' + op + ' ' + expr.substring(pos.end);
+}
+
+function insertField(fieldCode: string) {
+  if (!currentStep.value || currentStep.value.stepType !== 'computedField') return;
+  if (!fieldCode) return;
+  const cfg = currentStep.value.config as StepConfig['computedField'];
+  const pos = getTextareaCursor();
+  const expr = cfg.expression || '';
+  cfg.expression = expr.substring(0, pos.start) + '"' + fieldCode + '"' + expr.substring(pos.end);
+}
+
+// ===== 图表步骤字段列表面板 =====
+const chartFieldSearch = ref('');
+const filteredChartFields = computed(() => {
+  if (!chartFieldSearch.value) return availableFields.value;
+  const kw = chartFieldSearch.value.toLowerCase();
+  return availableFields.value.filter((f: any) =>
+    f.code.toLowerCase().includes(kw) || f.name.toLowerCase().includes(kw)
+  );
+});
+
+function insertFieldToChart(fieldCode: string) {
+  const cfg = stepConfig.value.chart as any;
+  if (!cfg.xField) {
+    cfg.xField = fieldCode;
+  } else if (!cfg.yFields || cfg.yFields.length === 0) {
+    if (!cfg.yFields) cfg.yFields = [];
+    cfg.yFields.push({ field: fieldCode, aggregation: 'SUM' });
+  }
+}
+
+async function validateComputedExpression() {
+  if (!currentStep.value || currentStep.value.stepType !== 'computedField') return;
+  const cfg = currentStep.value.config as StepConfig['computedField'];
+  if (!cfg.expression || !cfg.expression.trim()) { validateResult.value = { valid: false, error: '表达式为空', sampleValue: null }; return; }
+  if (cfg.expression.includes('""')) { validateResult.value = { valid: false, error: '表达式中存在空字段名(“”)，请检查并替换为实际字段', sampleValue: null }; return; }
+  validateLoading.value = true;
+  validateResult.value = null;
+  try {
+    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/validate-expression', { expression: cfg.expression });
+    validateResult.value = result;
+  } catch (e: any) {
+    validateResult.value = { valid: false, error: e?.message || '验证失败', sampleValue: null };
+  } finally {
+    validateLoading.value = false;
+  }
+}
+
+const addMergeRelation = () => {
+  if (!currentStep.value || currentStep.value.stepType !== 'dataMerge') return;
+  const cfg = currentStep.value.config as StepConfig['dataMerge'];
+  if (!cfg.relations) cfg.relations = [];
+  cfg.relations.push({ rightTableName: '', rightDatasetId: '', joinType: 'LEFT', conditions: [{ leftField: '', rightField: '', operator: '=' }], cardinality: 'many_to_one' });
+  // Ensure table list is loaded
+  if (tableList.value.length === 0) loadTableList();
+};
+const loadTableList = async () => {
+  tableListLoading.value = true;
+  try {
+    const resp = await get<any>('/api/admin/analysis-tables/' + tableId.value + '/fields');
+    tableList.value = resp.tables || [];
+  } catch { tableList.value = []; }
+  finally { tableListLoading.value = false; }
+};
+const onTableChange = () => {
+  if (!selectedTable.value) return;
+  // Reload fields filtered by the selected table
+  if (datasetId.value) loadFields(datasetId.value, selectedTable.value);
+  // Trigger preview refresh
+  nextTick(() => { setTimeout(refreshPreview, 300); });
+};
+
+// ===== 计算字段弹窗 =====
+const computedFieldModalVisible = ref(false);
+
+function openComputedFieldModal() {
+  computedFieldModalVisible.value = true;
+}
+
+function handleComputedFieldConfirm(payload: { fieldName: string; expression: string }) {
+  // Update the current step's config
+  if (!currentStep.value || currentStep.value.stepType !== 'computedField') return;
+  const cfg = currentStep.value.config as any;
+  cfg.fieldName = payload.fieldName;
+  cfg.expression = payload.expression;
+  computedFieldModalVisible.value = false;
+  syncComputedFields();
+  message.success('计算字段已保存：' + payload.fieldName);
+}
+
+// ===== 数据预览刷新 =====
+async function refreshPreview() {
+  if (!tableId.value || !selectedTable.value) return;
+  previewLoading.value = true;
+  try {
+    const body: any = { selectedTable: selectedTable.value };
+    if (steps.value.length > 0) {
+      body.flowConfig = steps.value;
+    }
+    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/preview', body);
+    previewRows.value = result.rows || [];
+    previewTotal.value = result.total || 0;
+    previewSql.value = result.generatedSql || '';
+    if (result.columns && result.columns.length > 0) {
+      previewColumns.value = result.columns;
+    } else if (previewRows.value.length > 0) {
+      previewColumns.value = Object.keys(previewRows.value[0]).map(k => ({ key: k, title: k }));
+    }
+  } catch (e: any) {
+    message.error(e?.message || '预览失败');
+    previewRows.value = [];
+    previewColumns.value = [];
+  } finally {
+    previewLoading.value = false;
+    // 预览刷新后联动刷新图表数据
+    fetchChartData();
+  }
+}
+
+// ===== 图表数据查询（全量聚合） =====
+async function fetchChartData() {
+  if (!tableId.value || !currentStep.value || currentStep.value.stepType !== 'chart') return;
+  const cfg = currentStep.value.config as any;
+  if (!cfg.xField || !cfg.yFields || cfg.yFields.length === 0) {
+    message.warning('????X????????Y???');
+    return;
+  }
+  chartDataLoading.value = true;
+  try {
+    const payload: any = {
+      tableName: selectedTable.value || undefined,
+      dimensions: [cfg.xField],
+      measures: cfg.yFields.map((y: any) => ({ field: y.field, aggregation: y.aggregation || 'SUM' })),
+      limit: 5000,
+    };
+    if (chartFilterField.value) {
+      payload.filters = [{ field: chartFilterField.value, operator: chartFilterOp.value, value: chartFilterValue.value }];
+    }
+    if (cfg.sortOrder && cfg.sortOrder !== 'none') {
+      payload.orderBy = [{ field: cfg.yFields[0].field, direction: cfg.sortOrder }];
+    }
+    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/query', payload);
+    chartDataRows.value = result.rows || [];
+  } catch (e: any) {
+    console.error('图表数据查询失败:', e);
+    chartDataRows.value = [];
+  } finally {
+    chartDataLoading.value = false;
+  }
+}
+
+// ===== 复制 SQL =====
+function copySql() {
+  if (!previewSql.value) return;
+  navigator.clipboard.writeText(previewSql.value).then(() => {
+    message.success('SQL 已复制到剪贴板');
+  }).catch(() => {
+    message.error('复制失败');
+  });
+}
+
+// ===== 保存分析表 =====
+async function handleSave() {
+  if (!tableId.value) return;
+  saving.value = true;
+  try {
+  // Persist field aliases to fieldSetting step
+  const fsIdx = steps.value.findIndex(s => s.stepType === 'fieldSetting');
+  if (fsIdx >= 0) {
+    steps.value[fsIdx].config = { ...steps.value[fsIdx].config, fieldAliases: { ...fieldAliases.value } };
+  }
+    await put('/api/admin/analysis-tables/' + tableId.value, {
+      flowConfig: steps.value,
+      selectedTable: selectedTable.value,
+    });
+    message.success('保存成功');
+    refreshPreview();
+  } catch (e: any) {
+    message.error(e?.message || '保存失败');
+  } finally {
+    saving.value = false;
+  }
+}
+
+// ===== 表格单元格格式化 =====
+function formatCell(record: any, key: string): string {
+  const val = record[key];
+  if (val === null || val === undefined) return '-';
+  if (typeof val === 'number') return String(val);
+  return String(val);
+}
+
+
+
+
+onMounted(async () => {
+  if (!tableId.value) return;
+  try {
+    saving.value = true;
+    const detail = await get<any>('/api/admin/analysis-tables/' + tableId.value);
+    tableName.value = detail.tableName;
+    datasetId.value = detail.datasetId;
+    selectedTable.value = detail.selectedTable || '';
+    if (detail.datasetId) {
+      await loadTableList();
+      // 恢复上次选中的表，若没有则默认选第一个
+      if (!selectedTable.value && tableList.value.length > 0) {
+        selectedTable.value = tableList.value[0];
+      }
+      // 按选中的表加载字段
+      if (selectedTable.value) {
+        await loadFields(detail.datasetId, selectedTable.value);
+      } else {
+        await loadFields(detail.datasetId);
+      }
+      loadPreviewCols();
+    }
+    if (detail.flowConfig) {
+      let parsed: any[] = [];
+      if (Array.isArray(detail.flowConfig)) parsed = detail.flowConfig;
+      else if (typeof detail.flowConfig === 'string') { try { parsed = JSON.parse(detail.flowConfig); } catch { } }
+      steps.value = parsed;
+      if (parsed.length > 0) stepIdCounter = parsed.length;
+      // Migrate old chart yFields: string[] -> { field, aggregation }[]
+      for (const step of steps.value) {
+        if (step.stepType === 'chart') {
+          const cfg = step.config as any;
+          if (cfg.yFields && cfg.yFields.length > 0) {
+            cfg.yFields = cfg.yFields.map((y: any) =>
+              typeof y === 'string' ? { field: y, aggregation: 'SUM' } : y
+            );
+          }
+          if (!cfg.sortOrder) cfg.sortOrder = 'none';
+        }
+      }
+      syncComputedFields();
+      // Restore field aliases from saved config
+      const fsStep = steps.value.find(s => s.stepType === 'fieldSetting');
+      if (fsStep && (fsStep.config as any).fieldAliases) {
+        fieldAliases.value = { ...(fsStep.config as any).fieldAliases };
+      }
+    }
+
+  } catch (e: any) { message.error(e?.message || '加载分析表失败'); }
+  finally { saving.value = false; }
+});
+
+
+
+
+// 图表步骤配置变更时自动刷新图表数据
+watch([currentStep, () => currentStep.value?.config], () => {
+  if (currentStep.value?.stepType === 'chart') {
+    fetchChartData();
+  }
+}, { deep: true });
+</script>

@@ -1,0 +1,14 @@
+﻿<template>
+  <a-layout class="app-layout" v-if="!isLoginPage">
+    <a-layout-sider
+      v-model:collapsed="collapsed"
+      :trigger="null"
+      collapsible
+      theme="dark"
+      :width="240"
+      class="app-sider"
+    >
+      <div class="sider-logo">
+        <span v-if="!collapsed" class="sider-logo-text">SANQINGJINGBI</span>
+        <span v-else class="sider-logo-text sider-logo-text--collapsed">BI</span>
+      </div>
