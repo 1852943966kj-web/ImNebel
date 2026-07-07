@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   DashboardAccessRuleEntity,
   DataRuleEntity,
+  DepartmentEntity,
   FieldRuleEntity,
   PermissionChangeLogEntity,
   PermissionEntity,
@@ -12,6 +13,7 @@ import {
   UserRoleRelEntity,
 } from '../../database';
 import { PermissionController } from './permission.controller';
+import { PermissionResolverService } from './permission-resolver.service';
 import { PermissionService } from './permission.service';
 
 @Module({
@@ -21,6 +23,7 @@ import { PermissionService } from './permission.service';
       RolePermissionRelEntity,
       DashboardAccessRuleEntity,
       DataRuleEntity,
+      DepartmentEntity,
       FieldRuleEntity,
       UserEntity,
       UserRoleRelEntity,
@@ -29,7 +32,7 @@ import { PermissionService } from './permission.service';
     ]),
   ],
   controllers: [PermissionController],
-  providers: [PermissionService],
-  exports: [PermissionService],
+  providers: [PermissionService, PermissionResolverService],
+  exports: [PermissionService, PermissionResolverService],
 })
 export class PermissionModule {}

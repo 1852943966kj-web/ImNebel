@@ -55,6 +55,10 @@ export async function syncDataSource(sourceId: string, tableNames?: string[]): P
   return await post<{ id: string; status: string }>(`/api/admin/data-sources/${sourceId}/sync`, { tableNames });
 }
 
+export async function getSyncTask(taskId: string): Promise<Record<string, unknown>> {
+  return await get<Record<string, unknown>>(`/api/admin/data-sync-tasks/${taskId}`);
+}
+
 export async function updateDataSource(id: string, payload: DataSourceForm) {
   return put<DataSource>(`/api/admin/data-sources/${id}`, { ...payload, config: payload.config });
 }
@@ -105,8 +109,17 @@ export async function getDataset(datasetId: string): Promise<Dataset> {
   return await get<Dataset>('/api/admin/datasets/' + datasetId);
 }
 
-export async function getDatasetPreview(datasetId: string, tableName?: string): Promise<DatasetPreview> {
-  const query = tableName ? `?tableName=${encodeURIComponent(tableName)}` : '';
+export async function getDatasetPreview(
+  datasetId: string,
+  tableName?: string,
+  options: { previewMode?: 'latestDate'; pageNo?: number; pageSize?: number } = {},
+): Promise<DatasetPreview> {
+  const params = new URLSearchParams();
+  if (tableName) params.set('tableName', tableName);
+  if (options.previewMode) params.set('previewMode', options.previewMode);
+  if (options.pageNo) params.set('pageNo', String(options.pageNo));
+  if (options.pageSize) params.set('pageSize', String(options.pageSize));
+  const query = params.toString() ? `?${params.toString()}` : '';
   return get<DatasetPreview>(`/api/admin/datasets/${datasetId}/preview${query}`);
 }
 
@@ -167,7 +180,7 @@ export async function updateDatasetFields(
   datasetId: string,
   payloads: DatasetFieldUpdatePayload[],
 ): Promise<DatasetField[]> {
-  return await put<DatasetField[]>(`/api/admin/datasets/${datasetId}/fields`, payloads);
+  return await put<DatasetField[]>(`/api/admin/datasets/${datasetId}/fields`, { fields: payloads });
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +195,7 @@ export async function updateFieldMappings(
   datasetId: string,
   payloads: FieldMappingUpdatePayload[],
 ): Promise<FieldMapping[]> {
-  return await put<FieldMapping[]>(`/api/admin/datasets/${datasetId}/field-mappings`, payloads);
+  return await put<FieldMapping[]>(`/api/admin/datasets/${datasetId}/field-mappings`, { fields: payloads });
 }
 
 // ---------------------------------------------------------------------------

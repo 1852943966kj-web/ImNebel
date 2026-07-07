@@ -1,12 +1,12 @@
 <template>
   <div class="user-owner-relations-view">
-    <PageHeader title="用户归属关系" description="管理用户与区域、门店、经销商的归属关系" />
+    <PageHeader title="用户归属关系" description="维护用户与区域、门店、经销商、客户、渠道的业务归属" />
 
     <a-card :bordered="false">
       <div class="toolbar">
         <a-button type="primary" @click="showAddModal">
           <template #icon><PlusOutlined /></template>
-          新增褰掑睘鍏崇郴
+          新增归属关系
         </a-button>
       </div>
 
@@ -19,8 +19,17 @@
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'action'">
-            <a-popconfirm title="确定删除该归属关系?" @confirm="handleDelete(record)">
+          <template v-if="column.key === 'ownerType'">
+            <a-tag>{{ ownerTypeLabel(record.ownerType) }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'effectiveFrom'">
+            {{ formatDate(record.effectiveFrom) || '-' }}
+          </template>
+          <template v-else-if="column.key === 'effectiveTo'">
+            {{ formatDate(record.effectiveTo) || '-' }}
+          </template>
+          <template v-else-if="column.key === 'action'">
+            <a-popconfirm title="确定删除该归属关系？" @confirm="handleDelete(record)">
               <a-button type="link" size="small" danger>删除</a-button>
             </a-popconfirm>
           </template>
@@ -33,17 +42,27 @@
 
     <a-modal
       v-model:visible="modalVisible"
-      title="新增褰掑睘鍏崇郴"
+      title="新增归属关系"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
       @cancel="handleModalCancel"
     >
-      <a-form :model="formState" layout="vertical" ref="formRef">
+      <a-form ref="formRef" :model="formState" :rules="formRules" layout="vertical">
         <a-form-item label="选择用户" name="userId">
-          <a-select v-model:value="formState.userId" placeholder="请选择用户">
-            <a-select-option value="u-1">寮犱笁</a-select-option>
-            <a-select-option value="u-2">鏉庡洓</a-select-option>
-            <a-select-option value="u-3">鐜嬩簲</a-select-option>
+          <a-select
+            v-model:value="formState.userId"
+            placeholder="请选择用户"
+            show-search
+            option-filter-prop="label"
+          >
+            <a-select-option
+              v-for="user in userOptions"
+              :key="user.id"
+              :value="user.id"
+              :label="user.username"
+            >
+              {{ user.username }}（{{ user.userCode }}）
+            </a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item label="归属类型" name="ownerType">
@@ -51,15 +70,17 @@
             <a-select-option value="region">区域</a-select-option>
             <a-select-option value="store">门店</a-select-option>
             <a-select-option value="dealer">经销商</a-select-option>
+            <a-select-option value="customer">客户</a-select-option>
+            <a-select-option value="channel">渠道</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item label="描述">
-          <a-input v-model:value="formState.ownerCode" placeholder="请输入编码" />
+        <a-form-item label="归属编码" name="ownerObjectCode">
+          <a-input v-model:value="formState.ownerObjectCode" placeholder="请输入区域、门店或经销商编码" />
         </a-form-item>
-        <a-form-item label="褰掑睘瀵硅薄名称">
-          <a-input v-model:value="formState.ownerName" placeholder="请输入名称" />
+        <a-form-item label="归属名称" name="ownerObjectName">
+          <a-input v-model:value="formState.ownerObjectName" placeholder="请输入归属对象名称" />
         </a-form-item>
-        <a-form-item label="鏈夋晥鏈">
+        <a-form-item label="生效时间">
           <a-range-picker v-model:value="formState.validDateRange" style="width: 100%" />
         </a-form-item>
       </a-form>
@@ -68,35 +89,55 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { get, post, del } from '@/utils/request';
+import { del, get, post } from '@/utils/request';
 import PageHeader from '../components/PageHeader.vue';
 
 interface RelationItem {
   id: string;
-  userName: string;
+  userId: string;
+  userName?: string;
+  username?: string;
   ownerType: string;
-  ownerCode: string;
-  ownerName: string;
-  validFrom: string;
-  validTo: string;
+  ownerObjectCode: string;
+  ownerObjectName: string;
+  effectiveFrom: string | null;
+  effectiveTo: string | null;
+}
+
+interface UserOption {
+  id: string;
+  userCode: string;
+  username: string;
+}
+
+interface FormState {
+  userId: string | undefined;
+  ownerType: string | undefined;
+  ownerObjectCode: string;
+  ownerObjectName: string;
+  validDateRange: [Dayjs, Dayjs] | null;
 }
 
 const loading = ref(false);
 const relationList = ref<RelationItem[]>([]);
+const userOptions = ref<UserOption[]>([]);
+const modalVisible = ref(false);
+const modalLoading = ref(false);
+const formRef = ref();
 
 const columns = [
-  { title: '用户名', dataIndex: 'userName', key: 'userName' },
+  { title: '用户', dataIndex: 'username', key: 'username' },
   { title: '归属类型', dataIndex: 'ownerType', key: 'ownerType' },
-  { title: '归属编码', dataIndex: 'ownerCode', key: 'ownerCode' },
-  { title: '归属名称', dataIndex: 'ownerName', key: 'ownerName' },
-  { title: '生效时间', dataIndex: 'validFrom', key: 'validFrom' },
-  { title: '失效时间', dataIndex: 'validTo', key: 'validTo' },
-  { title: '操作', key: 'action' },
+  { title: '归属编码', dataIndex: 'ownerObjectCode', key: 'ownerObjectCode' },
+  { title: '归属名称', dataIndex: 'ownerObjectName', key: 'ownerObjectName' },
+  { title: '生效时间', dataIndex: 'effectiveFrom', key: 'effectiveFrom' },
+  { title: '失效时间', dataIndex: 'effectiveTo', key: 'effectiveTo' },
+  { title: '操作', key: 'action', width: 90 },
 ];
 
 const pagination = reactive({
@@ -107,39 +148,43 @@ const pagination = reactive({
   showTotal: (total: number) => `共 ${total} 条`,
 });
 
-const modalVisible = ref(false);
-const modalLoading = ref(false);
-const formRef = ref();
-
-interface FormState {
-  userId: string;
-  ownerType: string;
-  ownerCode: string;
-  ownerName: string;
-  validDateRange: [Dayjs, Dayjs] | null;
-}
-
 const formState = reactive<FormState>({
-  userId: undefined as unknown as string,
-  ownerType: undefined as unknown as string,
-  ownerCode: '',
-  ownerName: '',
+  userId: undefined,
+  ownerType: undefined,
+  ownerObjectCode: '',
+  ownerObjectName: '',
   validDateRange: null,
 });
+
+const formRules = {
+  userId: [{ required: true, message: '请选择用户', trigger: 'change' }],
+  ownerType: [{ required: true, message: '请选择归属类型', trigger: 'change' }],
+  ownerObjectCode: [{ required: true, message: '请输入归属编码', trigger: 'blur' }],
+  ownerObjectName: [{ required: true, message: '请输入归属名称', trigger: 'blur' }],
+};
+
+async function fetchUsers() {
+  try {
+    const result = await get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=500');
+    userOptions.value = result.list;
+  } catch (error) {
+    userOptions.value = [];
+    message.error(errorMessage(error, '加载用户列表失败，归属关系仍会展示用户 ID'));
+  }
+}
 
 async function fetchData() {
   loading.value = true;
   try {
-    const result = await get<{ list: RelationItem[]; total: number }>('/api/admin/user-owner-relations?pageNo=' + pagination.current + '&pageSize=' + pagination.pageSize);
-    if (Array.isArray(result)) {
-      relationList.value = result;
-      pagination.total = result.length;
-    } else {
-      relationList.value = result.list;
-      pagination.total = result.total;
-    }
+    const result = await get<RelationItem[] | { list: RelationItem[]; total: number }>('/api/admin/user-owner-relations');
+    const list = Array.isArray(result) ? result : result.list;
+    relationList.value = list.map((item) => ({
+      ...item,
+      username: item.username || item.userName || userOptions.value.find((user) => user.id === item.userId)?.username || item.userId,
+    }));
+    pagination.total = Array.isArray(result) ? result.length : result.total;
   } catch (error) {
-    message.error('操作失败');
+    message.error(errorMessage(error, '加载归属关系失败'));
   } finally {
     loading.value = false;
   }
@@ -152,10 +197,10 @@ function handleTableChange(pag: { current: number; pageSize: number }) {
 }
 
 function showAddModal() {
-  formState.userId = undefined as unknown as string;
-  formState.ownerType = undefined as unknown as string;
-  formState.ownerCode = '';
-  formState.ownerName = '';
+  formState.userId = undefined;
+  formState.ownerType = undefined;
+  formState.ownerObjectCode = '';
+  formState.ownerObjectName = '';
   formState.validDateRange = null;
   modalVisible.value = true;
 }
@@ -164,22 +209,20 @@ async function handleModalOk() {
   try {
     await formRef.value?.validate();
     modalLoading.value = true;
-    const validFrom = formState.validDateRange ? dayjs(formState.validDateRange[0]).format('YYYY-MM-DD') : '';
-    const validTo = formState.validDateRange ? dayjs(formState.validDateRange[1]).format('YYYY-MM-DD') : '';
     await post('/api/admin/user-owner-relations', {
       userId: formState.userId,
       ownerType: formState.ownerType,
-      ownerCode: formState.ownerCode,
-      ownerName: formState.ownerName,
-      validFrom,
-      validTo,
+      ownerObjectCode: formState.ownerObjectCode,
+      ownerObjectName: formState.ownerObjectName,
+      effectiveFrom: formState.validDateRange ? dayjs(formState.validDateRange[0]).format('YYYY-MM-DD') : undefined,
+      effectiveTo: formState.validDateRange ? dayjs(formState.validDateRange[1]).format('YYYY-MM-DD') : undefined,
     });
-    message.success('操作成功');
+    message.success('归属关系已保存');
     modalVisible.value = false;
-    fetchData();
+    await fetchData();
   } catch (error) {
     if (error && (error as Record<string, unknown>).errorFields) return;
-    message.error('操作失败');
+    message.error(errorMessage(error, '保存归属关系失败'));
   } finally {
     modalLoading.value = false;
   }
@@ -193,14 +236,35 @@ async function handleDelete(record: RelationItem) {
   try {
     await del('/api/admin/user-owner-relations/' + record.id);
     message.success('归属关系已删除');
-    fetchData();
+    await fetchData();
   } catch (error) {
-    message.error('操作失败');
+    message.error(errorMessage(error, '删除归属关系失败'));
   }
 }
 
-onMounted(() => {
-  fetchData();
+function ownerTypeLabel(type: string) {
+  const map: Record<string, string> = {
+    region: '区域',
+    store: '门店',
+    dealer: '经销商',
+    customer: '客户',
+    channel: '渠道',
+  };
+  return map[type] || type;
+}
+
+function formatDate(value?: string | null) {
+  return value ? dayjs(value).format('YYYY-MM-DD') : '';
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+onMounted(async () => {
+  await fetchUsers();
+  await fetchData();
 });
 </script>
 

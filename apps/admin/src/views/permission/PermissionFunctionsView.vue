@@ -66,11 +66,13 @@ const loadingTree = ref(false);
 const saving = ref(false);
 
 function buildPermissionTree(permissions: Permission[]): PermissionNode[] {
-  const sorted = [...permissions].sort((a, b) => a.sortNo - b.sortNo);
+  const sorted = [...permissions].sort((a, b) =>
+    a.moduleCode.localeCompare(b.moduleCode) || a.permissionName.localeCompare(b.permissionName)
+  );
   const map = new Map<string, PermissionNode>();
   const roots: PermissionNode[] = [];
   sorted.forEach((p) => {
-    map.set(p.id, { title: p.permName, key: p.id, children: [] });
+    map.set(p.id, { title: p.permissionName, key: p.permissionCode, children: [] });
   });
   sorted.forEach((p) => {
     const node = map.get(p.id)!;
@@ -111,7 +113,7 @@ async function handleRoleChange() {
 async function handleSave() {
   saving.value = true;
   try {
-    await saveRolePermissions({ roleId: Number(selectedRole.value), permissionIds: checkedKeys.value.map(Number) });
+    await saveRolePermissions({ roleId: selectedRole.value, permissionCodes: checkedKeys.value });
     message.success('操作成功');
   } catch (error) {
     message.error('操作失败');

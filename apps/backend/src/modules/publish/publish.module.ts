@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   CatalogEntity,
   CategoryEntity,
+  DashboardAccessRuleEntity,
   DashboardEntity,
   DashboardPublishEntity,
   DashboardPublishLogEntity,
@@ -16,6 +17,7 @@ import { PublishService } from './publish.service';
     TypeOrmModule.forFeature([
       CatalogEntity,
       CategoryEntity,
+      DashboardAccessRuleEntity,
       DashboardEntity,
       DashboardPublishEntity,
       DashboardScopeRuleEntity,

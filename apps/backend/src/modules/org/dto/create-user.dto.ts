@@ -22,4 +22,8 @@ export class CreateUserDto {
   @IsOptional()
   @IsString()
   adminLevel?: string;
+
+  @IsOptional()
+  @IsString()
+  password?: string;
 }

@@ -1,7 +1,10 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import {
+  DashboardAccessRuleEntity,
+  CategoryEntity,
+  CommonStatus,
   DashboardEntity,
   DashboardFavoriteEntity,
   DashboardPublishEntity,
@@ -14,6 +17,7 @@ import {
   UserEntity,
   UserRoleRelEntity,
 } from '../../database';
+import { DashboardService } from '../dashboard/dashboard.service';
 
 @Injectable()
 export class PortalService {
@@ -24,6 +28,8 @@ export class PortalService {
     private readonly dashboardPublishRepository: Repository<DashboardPublishEntity>,
     @InjectRepository(DashboardScopeRuleEntity)
     private readonly dashboardScopeRuleRepository: Repository<DashboardScopeRuleEntity>,
+    @InjectRepository(DashboardAccessRuleEntity)
+    private readonly dashboardAccessRuleRepository: Repository<DashboardAccessRuleEntity>,
     @InjectRepository(DashboardVersionEntity)
     private readonly dashboardVersionRepository: Repository<DashboardVersionEntity>,
     @InjectRepository(DashboardFavoriteEntity)
@@ -38,6 +44,9 @@ export class PortalService {
     private readonly userRoleRelRepository: Repository<UserRoleRelEntity>,
     @InjectRepository(DepartmentEntity)
     private readonly departmentRepository: Repository<DepartmentEntity>,
+    @InjectRepository(CategoryEntity)
+    private readonly categoryRepository: Repository<CategoryEntity>,
+    private readonly dashboardService: DashboardService,
   ) {}
 
   async getPortalDashboards(userId?: string) {
@@ -55,6 +64,7 @@ export class PortalService {
           where: { dashboardId: In(visibleDashboardIds) },
         })
       : [];
+    const categoryMap = await this.getCategoryNameMap(publishes.map((item) => item.categoryId));
     const favorites = await this.dashboardFavoriteRepository.find({
       where: { userId: currentUser.id },
     });
@@ -70,7 +80,7 @@ export class PortalService {
           dashboardName: dashboard.dashboardName,
           dashboardCode: dashboard.dashboardCode,
           description: dashboard.description,
-          categoryName: this.getMockCategoryName(publish?.categoryId),
+          categoryName: this.resolveCategoryName(publish?.categoryId, categoryMap),
           isFavorite: favoriteSet.has(dashboard.id),
           updatedAt: dashboard.updatedAt,
           publishStatus: publish?.publishStatus ?? dashboard.status,
@@ -91,6 +101,7 @@ export class PortalService {
     if (!dashboard) throw new NotFoundException('看板不存在');
 
     const publish = await this.dashboardPublishRepository.findOne({ where: { dashboardId: id } });
+    const categoryMap = await this.getCategoryNameMap([publish?.categoryId]);
     const version = await this.dashboardVersionRepository.findOne({
       where: { dashboardId: id, isCurrent: true },
     });
@@ -103,10 +114,15 @@ export class PortalService {
       dashboardName: dashboard.dashboardName,
       dashboardCode: dashboard.dashboardCode,
       description: dashboard.description,
-      categoryName: this.getMockCategoryName(publish?.categoryId),
+      categoryName: this.resolveCategoryName(publish?.categoryId, categoryMap),
       isFavorite: Boolean(favorite),
       updatedAt: dashboard.updatedAt,
       dataUpdatedAt: dashboard.updatedAt,
+      canvasStyle: (version?.configJson?.canvasStyle as Record<string, unknown>) ?? null,
+      pages: (version?.configJson?.pages as Array<Record<string, unknown>>) ?? [
+        { id: 'page_1', name: '页面1', order: 1 },
+      ],
+      currentPageId: (version?.configJson?.currentPageId as string) ?? 'page_1',
       filters: (version?.configJson?.filters as Array<Record<string, unknown>>) ?? [],
       components: (version?.configJson?.components as Array<Record<string, unknown>>) ?? [],
       allowExport: publish?.allowExport ?? dashboard.allowExport,
@@ -136,37 +152,38 @@ export class PortalService {
       };
     }
 
-    const components = (version.configJson?.components ?? []) as Array<
-      Record<string, unknown>
-    >;
+    const preview = await this.getDashboardService().previewDashboard(id, {
+      ...(payload ?? {}),
+      userId: currentUser.id,
+    } as any);
 
     return {
       dashboardId: id,
-      filters: payload?.filters ?? {},
+      filters: preview.filters ?? payload?.filters ?? {},
+      canvasStyle: (version.configJson?.canvasStyle as Record<string, unknown>) ?? null,
+      pages: (version.configJson?.pages as Array<Record<string, unknown>>) ?? [
+        { id: 'page_1', name: '页面1', order: 1 },
+      ],
+      currentPageId: (version.configJson?.currentPageId as string) ?? 'page_1',
       rowRuleHint:
         currentUser.adminLevel === 'user'
           ? '仅展示当前用户权限范围内的数据'
           : '',
-      components: components.map((comp: Record<string, unknown>) => ({
-        componentCode: comp.componentCode,
-        componentType: comp.componentType,
-        chartType: comp.chartType,
-        title: comp.title || '图表',
-        series: [{ name: '演示数据', data: [120, 132, 150, 145, 168, 155] }],
-        categories: ['1月', '2月', '3月', '4月', '5月', '6月'],
-      })),
+      components: preview.components ?? [],
       tableData: {
-        columns: [
-          { title: '区域', dataIndex: 'region' },
-          { title: '销售额', dataIndex: 'sales' },
-        ],
-        rows: [
-          { region: '华东', sales: '586.5万' },
-          { region: '华南', sales: '423.8万' },
-          { region: '华北', sales: '352.1万' },
-        ],
+        columns: [],
+        rows: [],
       },
     };
+  }
+
+  async getPortalDashboardFilterOptions(id: string, filterId: string, userId?: string) {
+    const currentUser = await this.resolveCurrentUser(userId);
+    await this.ensureDashboardVisible(id, currentUser.id);
+
+    return this.getDashboardService().getDashboardFilterOptions(id, filterId, {
+      userId: currentUser.id,
+    } as any);
   }
 
   async toggleFavorite(id: string, userId?: string) {
@@ -295,11 +312,14 @@ export class PortalService {
     if (!publishIds.length) return [];
 
     const scopeRules = await this.dashboardScopeRuleRepository.find({
-      where: { dashboardId: In(publishIds) },
+      where: { dashboardId: In(publishIds), status: CommonStatus.ACTIVE },
+    });
+    const accessRules = await this.dashboardAccessRuleRepository.find({
+      where: { dashboardId: In(publishIds), status: CommonStatus.ACTIVE },
     });
 
     const matchedDashboardIds = new Set<string>();
-    for (const rule of scopeRules) {
+    for (const rule of [...scopeRules, ...accessRules]) {
       if (
         (rule.subjectType === 'user' && subjectIds.has(rule.subjectId)) ||
         (rule.subjectType === 'dept' && subjectIds.has(rule.subjectId)) ||
@@ -335,8 +355,25 @@ export class PortalService {
     return [];
   }
 
-  private getMockCategoryName(categoryId?: string | null) {
-    if (categoryId === 'category-expense') return '费用分析';
-    return '未分类';
+  private async getCategoryNameMap(categoryIds: Array<string | null | undefined>) {
+    const ids = [...new Set(categoryIds.filter(Boolean).map((item) => String(item)))];
+    if (!ids.length) return new Map<string, string>();
+
+    const categories = await this.categoryRepository.find({
+      where: { id: In(ids), status: CommonStatus.ACTIVE },
+    });
+    return new Map(categories.map((item) => [item.id, item.categoryName]));
+  }
+
+  private resolveCategoryName(categoryId: string | null | undefined, categoryMap: Map<string, string>) {
+    if (!categoryId) return '未分类';
+    return categoryMap.get(categoryId) || '未分类';
+  }
+
+  private getDashboardService() {
+    if (!this.dashboardService) {
+      throw new InternalServerErrorException('看板数据服务未初始化，已拒绝返回不完整门户数据');
+    }
+    return this.dashboardService;
   }
 }

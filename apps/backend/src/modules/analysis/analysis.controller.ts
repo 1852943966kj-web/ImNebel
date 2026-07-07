@@ -1,6 +1,7 @@
 ﻿import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { AdminGuard } from "../../common/guards/admin.guard";
+import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { AnalysisService } from "./analysis.service";
 import { CreateAnalysisTableDto } from "./dto/create-analysis-table.dto";
 import { QueryAnalysisTablesDto } from "./dto/query-analysis-tables.dto";
@@ -42,9 +43,10 @@ export class AnalysisController {
   @Post(":id/preview")
   previewAnalysisTable(
     @Param("id") id: string,
-    @Body() body: any
+    @Body() body: any,
+    @CurrentUser("userId") userId: string
   ) {
-    return this.analysisService.previewAnalysisTable(id, body);
+    return this.analysisService.previewAnalysisTable(id, { ...(body || {}), userId, accessContext: "adminDesign" });
   }
 
   @Get(":id/fields")
@@ -55,16 +57,18 @@ export class AnalysisController {
   @Post(":id/query")
   queryAnalysisData(
     @Param("id") id: string,
-    @Body() payload: any
+    @Body() payload: any,
+    @CurrentUser("userId") userId: string
   ) {
-    return this.analysisService.queryAnalysisData(id, payload);
+    return this.analysisService.queryAnalysisData(id, { ...(payload || {}), userId, accessContext: "adminDesign" });
   }
 
   @Post(":id/validate-expression")
   validateExpression(
     @Param("id") id: string,
-    @Body() payload: { expression: string; tableName?: string; datasetId?: string }
+    @Body() payload: { expression: string; tableName?: string; datasetId?: string; inputNodeId?: string },
+    @CurrentUser("userId") userId: string
   ) {
-    return this.analysisService.validateExpression(id, payload);
+    return this.analysisService.validateExpression(id, { ...(payload || {}), userId, accessContext: "adminDesign" });
   }
 }

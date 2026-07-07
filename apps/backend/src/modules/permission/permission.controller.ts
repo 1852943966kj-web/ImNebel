@@ -59,6 +59,41 @@ export class PermissionController {
     return this.permissionService.getDataRules(datasetId);
   }
 
+  @Get('row-permission-rules')
+  getRowPermissionRules(
+    @Query('datasetId') datasetId?: string,
+    @Query('analysisTableId') analysisTableId?: string,
+    @Query('dashboardId') dashboardId?: string,
+    @Query('chartId') chartId?: string,
+  ) {
+    return this.permissionService.getRowPermissionRules({
+      datasetId,
+      analysisTableId,
+      dashboardId,
+      chartId,
+    });
+  }
+
+  @Post('row-permission-rules')
+  createRowPermissionRule(@Body() payload: any) {
+    return this.permissionService.createRowPermissionRule(payload);
+  }
+
+  @Put('row-permission-rules/:id')
+  updateRowPermissionRule(@Param('id') id: string, @Body() payload: any) {
+    return this.permissionService.updateRowPermissionRule(id, payload);
+  }
+
+  @Delete('row-permission-rules/:id')
+  deleteRowPermissionRule(@Param('id') id: string) {
+    return this.permissionService.deleteRowPermissionRule(id);
+  }
+
+  @Post('row-permission-rules/preview')
+  previewRowPermission(@Body() payload: any) {
+    return this.permissionService.previewRowPermission(payload);
+  }
+
   @Get('datasets/:datasetId/data-rules')
   getDatasetDataRules(@Param('datasetId') datasetId: string) {
     return this.permissionService.getDataRules(datasetId);

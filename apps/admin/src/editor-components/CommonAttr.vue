@@ -12,7 +12,7 @@
       </a-collapse-panel>
 
       <!-- 样式 -->
-      <a-collapse-panel key="style" header="样式">
+      <a-collapse-panel key="style" header="容器样式">
         <a-form layout="vertical" size="small">
           <a-form-item label="透明度">
             <a-slider v-model:value="element.style.opacity" :min="0" :max="1" :step="0.1" @change="onStyleChange" />

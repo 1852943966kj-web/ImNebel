@@ -11,19 +11,19 @@
           <a-row :gutter="24">
             <a-col :span="12">
               <a-form-item label="所属目录">
-                <a-select v-model:value="formState.catalogId" placeholder="请选择">
-                  <a-select-option value="catalog-1">销售分析</a-select-option>
-                  <a-select-option value="catalog-2">财务分析</a-select-option>
-                  <a-select-option value="catalog-3">运营分析</a-select-option>
+                <a-select v-model:value="formState.catalogId" placeholder="请选择" allow-clear>
+                  <a-select-option v-for="item in catalogs" :key="item.id" :value="item.id">
+                    {{ getOptionName(item, 'catalog') }}
+                  </a-select-option>
                 </a-select>
               </a-form-item>
             </a-col>
             <a-col :span="12">
               <a-form-item label="分类">
-                <a-select v-model:value="formState.categoryId" placeholder="请选择">
-                  <a-select-option value="cat-1">月度报表</a-select-option>
-                  <a-select-option value="cat-2">季度报表</a-select-option>
-                  <a-select-option value="cat-3">年度报表</a-select-option>
+                <a-select v-model:value="formState.categoryId" placeholder="请选择" allow-clear>
+                  <a-select-option v-for="item in categories" :key="item.id" :value="item.id">
+                    {{ getOptionName(item, 'category') }}
+                  </a-select-option>
                 </a-select>
               </a-form-item>
             </a-col>
@@ -53,10 +53,9 @@
               mode="multiple"
               placeholder="请选择"
             >
-              <a-select-option value="role-1">超级管理员</a-select-option>
-              <a-select-option value="role-2">管理员</a-select-option>
-              <a-select-option value="role-3">部门经理</a-select-option>
-              <a-select-option value="role-4">普通用户</a-select-option>
+              <a-select-option v-for="item in roles" :key="item.id" :value="item.id">
+                {{ getOptionName(item, 'role') }}
+              </a-select-option>
             </a-select>
           </a-form-item>
           <a-form-item label="授权部门">
@@ -74,9 +73,9 @@
               mode="multiple"
               placeholder="请选择"
             >
-              <a-select-option value="user-1">张三</a-select-option>
-              <a-select-option value="user-2">李四</a-select-option>
-              <a-select-option value="user-3">王五</a-select-option>
+              <a-select-option v-for="item in users" :key="item.id" :value="item.id">
+                {{ getOptionName(item, 'user') }}
+              </a-select-option>
             </a-select>
           </a-form-item>
         </a-form>
@@ -113,22 +112,27 @@ import {
   getPublishCategories,
   getPublishRoles,
   getPublishDepartments,
+  getPublishUsers,
   getDashboardPublishConfig,
   saveDashboardPublishConfig,
   publishDashboard,
   offlineDashboard,
 } from '@/services/dashboardCenter';
-import type { PublishOption, PublishSubjectOption, PublishConfigPayload } from '@/types/dashboard-center';
+import type { PublishConfigPayload } from '@/types/dashboard-center';
 
 const router = useRouter();
 const route = useRoute();
 const dashboardId = route.params.id as string;
 
 const loadingConfig = ref(false);
-const catalogs = ref<PublishOption[]>([]);
-const categories = ref<PublishSubjectOption[]>([]);
-const roles = ref<PublishOption[]>([]);
-const departments = ref<PublishOption[]>([]);
+const optionLoadFailed = ref(false);
+type OptionRecord = Record<string, any> & { id: string };
+
+const catalogs = ref<OptionRecord[]>([]);
+const categories = ref<OptionRecord[]>([]);
+const roles = ref<OptionRecord[]>([]);
+const departments = ref<OptionRecord[]>([]);
+const users = ref<OptionRecord[]>([]);
 const deptTreeData = ref<{ title: string; value: string; key: string }[]>([]);
 
 interface FormState {
@@ -157,22 +161,41 @@ const formState = reactive<FormState>({
   sortWeight: 0,
 });
 
+function normalizeList(result: any): OptionRecord[] {
+  const raw = Array.isArray(result) ? result : (Array.isArray(result?.list) ? result.list : []);
+  return raw.filter((item: any) => item && item.id).map((item: any) => ({ ...item, id: String(item.id) }));
+}
+
+function getOptionName(item: OptionRecord, type: string): string {
+  if (type === 'catalog') return item.catalogName || item.name || item.catalogCode || item.id;
+  if (type === 'category') return item.categoryName || item.name || item.categoryCode || item.id;
+  if (type === 'role') return item.roleName || item.name || item.roleCode || item.id;
+  if (type === 'dept') return item.deptName || item.name || item.deptCode || item.id;
+  if (type === 'user') return item.username || item.name || item.userCode || item.id;
+  return item.name || item.id;
+}
+
 async function fetchOptions() {
-  const safeFetch = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
-    try { return await fn(); } catch { return fallback; }
-  };
-  const [c, cat, r, d] = await Promise.all([
-    safeFetch(() => getPublishCatalogs(), [] as PublishOption[]),
-    safeFetch(() => getPublishCategories(), [] as PublishSubjectOption[]),
-    safeFetch(() => getPublishRoles(), [] as PublishOption[]),
-    safeFetch(() => getPublishDepartments(), [] as PublishOption[]),
-  ]);
-  catalogs.value = c;
-  categories.value = cat;
-  roles.value = r;
-  departments.value = d;
-  deptTreeData.value = d.map((item) => ({
-    title: item.name,
+  optionLoadFailed.value = false;
+  try {
+    const [c, cat, r, d, u] = await Promise.all([
+      getPublishCatalogs(),
+      getPublishCategories(),
+      getPublishRoles(),
+      getPublishDepartments(),
+      getPublishUsers(),
+    ]);
+    catalogs.value = normalizeList(c);
+    categories.value = normalizeList(cat);
+    roles.value = normalizeList(r);
+    departments.value = normalizeList(d);
+    users.value = normalizeList(u);
+  } catch (error) {
+    optionLoadFailed.value = true;
+    message.error(errorMessage(error, '加载发布选项失败，请检查目录、分类、组织与账号接口'));
+  }
+  deptTreeData.value = departments.value.map((item) => ({
+    title: getOptionName(item, 'dept'),
     value: item.id,
     key: item.id,
   }));
@@ -195,13 +218,17 @@ async function loadConfig() {
       formState.sortWeight = config.sortWeight;
     }
   } catch (error) {
-    console.error('加载发布配置失败', error);
+    message.error(errorMessage(error, '加载发布配置失败'));
   } finally {
     loadingConfig.value = false;
   }
 }
 
 async function handleSave() {
+  if (optionLoadFailed.value) {
+    message.error('发布选项加载失败，已阻止保存，避免把授权范围误保存为空');
+    return;
+  }
   loadingConfig.value = true;
   try {
     const payload: PublishConfigPayload = {
@@ -215,12 +242,11 @@ async function handleSave() {
       userIds: formState.userIds,
       isHomeRecommend: formState.isHomeRecommend,
       sortWeight: formState.sortWeight,
-      status: 'DRAFT',
     };
     await saveDashboardPublishConfig(dashboardId, payload);
     message.success('操作成功');
   } catch (error) {
-    message.error('保存发布配置失败');
+    message.error(errorMessage(error, '保存发布配置失败'));
   } finally {
     loadingConfig.value = false;
   }
@@ -231,7 +257,7 @@ async function handlePublish() {
     await publishDashboard(dashboardId);
     message.success('操作成功');
   } catch (error) {
-    message.error('发布失败');
+    message.error(errorMessage(error, '发布失败'));
   }
 }
 
@@ -240,8 +266,13 @@ async function handleUnpublish() {
     await offlineDashboard(dashboardId);
     message.success('操作成功');
   } catch (error) {
-    message.error('下线失败');
+    message.error(errorMessage(error, '下线失败'));
   }
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
 }
 
 onMounted(() => {

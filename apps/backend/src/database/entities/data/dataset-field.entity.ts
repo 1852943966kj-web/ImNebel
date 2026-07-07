@@ -36,6 +36,12 @@ export class DatasetFieldEntity extends AppBaseEntity {
   @Column({ name: 'default_agg_type', type: 'varchar', length: 32, nullable: true })
   defaultAggType!: string | null;
 
+  @Column({ name: 'display_format', type: 'varchar', length: 64, nullable: true })
+  displayFormat!: string | null;
+
+  @Column({ name: 'number_format', type: 'varchar', length: 64, nullable: true })
+  numberFormat!: string | null;
+
   @Column({ name: 'is_hidden', type: 'boolean', default: false })
   isHidden!: boolean;
 

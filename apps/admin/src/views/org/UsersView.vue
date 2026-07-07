@@ -17,8 +17,8 @@
           </a-form-item>
           <a-form-item>
             <a-select v-model:value="filters.status" placeholder="选择状态" style="width: 120px" allow-clear>
-              <a-select-option value="ACTIVE">正常</a-select-option>
-              <a-select-option value="INACTIVE">停用</a-select-option>
+              <a-select-option value="active">正常</a-select-option>
+              <a-select-option value="inactive">停用</a-select-option>
             </a-select>
           </a-form-item>
           <a-form-item>
@@ -26,10 +26,15 @@
             <a-button @click="handleReset">重置</a-button>
           </a-form-item>
         </a-form>
-        <a-button type="primary" @click="showAddModal">
-          <template #icon><PlusOutlined /></template>
-          新增用户
-        </a-button>
+        <a-space>
+          <a-button :loading="initializingAccounts" @click="handleEnsureInternalAccounts">
+            初始化部门与测试账号
+          </a-button>
+          <a-button type="primary" @click="showAddModal">
+            <template #icon><PlusOutlined /></template>
+            新增用户
+          </a-button>
+        </a-space>
       </div>
 
       <a-table
@@ -42,21 +47,32 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <a-tag :color="record.status === 'ACTIVE' ? 'green' : 'red'">
-              {{ record.status === 'ACTIVE' ? '正常' : '停用' }}
+            <a-tag :color="isActiveStatus(record.status) ? 'green' : 'red'">
+              {{ isActiveStatus(record.status) ? '正常' : '停用' }}
             </a-tag>
+          </template>
+          <template v-if="column.key === 'initialPassword'">
+            <span v-if="record.initialPassword" class="password-text">{{ record.initialPassword }}</span>
+            <span v-else class="muted">不可查看，可重置</span>
           </template>
           <template v-if="column.key === 'adminLevel'">
             <a-tag>{{ record.adminLevel }}</a-tag>
+          </template>
+          <template v-if="column.key === 'testAccount'">
+            <a-tag v-if="record.isInternalTestAccount" color="blue">测试账号</a-tag>
+            <span v-else class="muted">-</span>
           </template>
           <template v-if="column.key === 'action'">
             <a-space>
               <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
               <a-popconfirm
-                :title="record.status === 'ACTIVE' ? '确定停用该用户' : '确定启用该用户'"
+                :title="isActiveStatus(record.status) ? '确定停用该用户' : '确定启用该用户'"
                 @confirm="handleToggleStatus(record)"
               >
-                <a-button type="link" size="small">{{ record.status === 'ACTIVE' ? '停用' : '启用' }}</a-button>
+                <a-button type="link" size="small">{{ isActiveStatus(record.status) ? '停用' : '启用' }}</a-button>
+              </a-popconfirm>
+              <a-popconfirm title="确定删除该用户？删除后将无法登录。" @confirm="handleDelete(record)">
+                <a-button type="link" size="small" danger>删除</a-button>
               </a-popconfirm>
             </a-space>
           </template>
@@ -81,11 +97,14 @@
         <a-form-item label="用户名" name="username">
           <a-input v-model:value="formState.username" placeholder="请输入用户名" />
         </a-form-item>
-        <a-form-item label="手机号" name="phone">
-          <a-input v-model:value="formState.phone" placeholder="请输入手机号" />
+        <a-form-item label="手机号" name="mobile">
+          <a-input v-model:value="formState.mobile" placeholder="请输入手机号" />
         </a-form-item>
         <a-form-item label="邮箱" name="email">
           <a-input v-model:value="formState.email" placeholder="请输入邮箱" />
+        </a-form-item>
+        <a-form-item label="初始密码" name="password" v-if="!isEditing">
+          <a-input-password v-model:value="formState.password" placeholder="留空则使用 用户编码 + 123" />
         </a-form-item>
         <a-form-item label="部门">
           <a-tree-select
@@ -105,6 +124,27 @@
         </a-form-item>
       </a-form>
     </a-modal>
+
+    <a-modal
+      v-model:visible="testAccountModalVisible"
+      title="内置部门与测试账号"
+      width="720px"
+      :footer="null"
+    >
+      <a-alert
+        type="info"
+        show-icon
+        message="以下账号用于开发/演示环境验证不同部门的数据权限。生产环境不要长期明文展示真实密码。"
+        style="margin-bottom: 12px"
+      />
+      <a-table
+        :data-source="testAccounts"
+        :columns="testAccountColumns"
+        :pagination="false"
+        row-key="userCode"
+        size="small"
+      />
+    </a-modal>
   </div>
 </template>
 
@@ -114,25 +154,40 @@ import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import type { Department } from '@/types/data-center';
 import PageHeader from '../components/PageHeader.vue';
-import { get, post, put, patch } from '@/utils/request';
+import { del, get, post, put, patch } from '@/utils/request';
 
 interface UserItem {
   id: string;
   userCode: string;
   username: string;
-  phone: string;
+  mobile: string;
   email: string;
   deptId?: string;
   deptName: string;
   adminLevel: string;
   status: string;
+  isInternalTestAccount?: boolean;
+  initialPassword?: string | null;
+  testPassword?: string | null;
   createdAt: string;
+}
+
+interface TestAccountItem {
+  deptCode: string;
+  deptName: string;
+  userCode: string;
+  username: string;
+  password: string;
+  roleCode?: string | null;
 }
 
 const loading = ref(false);
 const userList = ref<UserItem[]>([]);
 const deptOptions = ref<Department[]>([]);
 const deptTreeData = ref<any[]>([]);
+const initializingAccounts = ref(false);
+const testAccountModalVisible = ref(false);
+const testAccounts = ref<TestAccountItem[]>([]);
 
 const filters = reactive({
   keyword: '',
@@ -141,15 +196,25 @@ const filters = reactive({
 });
 
 const columns = [
-  { title: '用户编码', dataIndex: 'userCode', key: 'userCode' },
+  { title: '登录账号', dataIndex: 'userCode', key: 'userCode' },
   { title: '用户名', dataIndex: 'username', key: 'username' },
-  { title: '手机号', dataIndex: 'phone', key: 'phone' },
+  { title: '手机号', dataIndex: 'mobile', key: 'mobile' },
   { title: '邮箱', dataIndex: 'email', key: 'email' },
   { title: '部门名称', dataIndex: 'deptName', key: 'deptName' },
   { title: '管理员级别', dataIndex: 'adminLevel', key: 'adminLevel' },
+  { title: '初始密码', key: 'initialPassword', width: 140 },
+  { title: '测试标识', key: 'testAccount', width: 90 },
   { title: '状态', dataIndex: 'status', key: 'status' },
   { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt' },
   { title: '操作', key: 'action' },
+];
+
+const testAccountColumns = [
+  { title: '部门', dataIndex: 'deptName', key: 'deptName' },
+  { title: '账号', dataIndex: 'userCode', key: 'userCode' },
+  { title: '用户名', dataIndex: 'username', key: 'username' },
+  { title: '初始密码', dataIndex: 'password', key: 'password' },
+  { title: '角色', dataIndex: 'roleCode', key: 'roleCode' },
 ];
 
 const pagination = reactive({
@@ -187,8 +252,9 @@ function buildDeptTree(list: Department[]): any[] {
 interface FormState {
   userCode: string;
   username: string;
-  phone: string;
+  mobile: string;
   email: string;
+  password: string;
   deptId: string | undefined;
   adminLevel: string;
 }
@@ -196,8 +262,9 @@ interface FormState {
 const formState = reactive<FormState>({
   userCode: '',
   username: '',
-  phone: '',
+  mobile: '',
   email: '',
+  password: '',
   deptId: undefined,
   adminLevel: undefined as unknown as string,
 });
@@ -236,6 +303,23 @@ async function fetchData() {
   }
 }
 
+async function handleEnsureInternalAccounts() {
+  initializingAccounts.value = true;
+  try {
+    const result = await post<{
+      testAccounts: TestAccountItem[];
+    }>('/api/admin/org/internal-bi-accounts/ensure', {});
+    testAccounts.value = result.testAccounts || [];
+    testAccountModalVisible.value = true;
+    message.success('部门与测试账号已补齐');
+    await fetchData();
+  } catch (error) {
+    message.error('初始化部门与测试账号失败');
+  } finally {
+    initializingAccounts.value = false;
+  }
+}
+
 function handleSearch() {
   pagination.current = 1;
   fetchData();
@@ -259,8 +343,9 @@ function showAddModal() {
   editingId.value = '';
   formState.userCode = '';
   formState.username = '';
-  formState.phone = '';
+  formState.mobile = '';
   formState.email = '';
+  formState.password = '';
   formState.deptId = undefined;
   formState.adminLevel = undefined as unknown as string;
   modalVisible.value = true;
@@ -271,11 +356,16 @@ function handleEdit(record: UserItem) {
   editingId.value = record.id;
   formState.userCode = record.userCode;
   formState.username = record.username;
-  formState.phone = record.phone;
+  formState.mobile = record.mobile;
   formState.email = record.email;
+  formState.password = '';
   formState.deptId = record.deptId;
   formState.adminLevel = record.adminLevel;
   modalVisible.value = true;
+}
+
+function isActiveStatus(status: string) {
+  return String(status).toLowerCase() === 'active';
 }
 
 async function handleModalOk() {
@@ -305,7 +395,7 @@ function handleModalCancel() {
 
 async function handleToggleStatus(record: UserItem) {
   try {
-    if (record.status === 'ACTIVE') {
+    if (isActiveStatus(record.status)) {
       await patch('/api/admin/users/' + record.id + '/disable');
       message.success('已停用');
     } else {
@@ -315,6 +405,16 @@ async function handleToggleStatus(record: UserItem) {
     fetchData();
   } catch (error) {
     message.error('操作失败');
+  }
+}
+
+async function handleDelete(record: UserItem) {
+  try {
+    await del('/api/admin/users/' + record.id);
+    message.success('用户已删除');
+    fetchData();
+  } catch (error) {
+    message.error('删除失败');
   }
 }
 
@@ -330,5 +430,13 @@ onMounted(() => {
   margin-bottom: 16px;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.muted {
+  color: #8c8c8c;
+}
+
+.password-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 </style>

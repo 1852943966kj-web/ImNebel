@@ -5,6 +5,7 @@ import {
   RoleEntity,
   UserEntity,
   UserOwnerRelEntity,
+  UserRoleRelEntity,
 } from '../../database';
 import { OrgController } from './org.controller';
 import { OrgService } from './org.service';
@@ -16,6 +17,7 @@ import { OrgService } from './org.service';
       DepartmentEntity,
       RoleEntity,
       UserOwnerRelEntity,
+      UserRoleRelEntity,
     ]),
   ],
   controllers: [OrgController],

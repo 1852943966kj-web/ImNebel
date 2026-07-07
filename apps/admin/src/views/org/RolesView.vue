@@ -24,13 +24,19 @@
             </a-tag>
           </template>
           <template v-if="column.key === 'status'">
-            <a-tag :color="record.status === 'ACTIVE' ? 'green' : 'red'">
-              {{ record.status === 'ACTIVE' ? '正常' : '停用' }}
+            <a-tag :color="isActiveStatus(record.status) ? 'green' : 'red'">
+              {{ isActiveStatus(record.status) ? '正常' : '停用' }}
             </a-tag>
           </template>
           <template v-if="column.key === 'action'">
             <a-space>
               <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
+              <a-popconfirm
+                :title="isActiveStatus(record.status) ? '确定停用该角色？' : '确定启用该角色？'"
+                @confirm="handleToggleStatus(record)"
+              >
+                <a-button type="link" size="small">{{ isActiveStatus(record.status) ? '停用' : '启用' }}</a-button>
+              </a-popconfirm>
               <a-popconfirm title="确定删除该角色?" @confirm="handleDelete(record)">
                 <a-button type="link" size="small" danger>删除</a-button>
               </a-popconfirm>
@@ -76,7 +82,7 @@ import { ref, reactive, onMounted } from 'vue';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import PageHeader from '../components/PageHeader.vue';
-import { get, post, put, del } from '@/utils/request';
+import { get, post, put, patch, del } from '@/utils/request';
 
 interface RoleItem {
   id: string;
@@ -138,6 +144,10 @@ async function fetchData() {
   }
 }
 
+function isActiveStatus(status: string) {
+  return String(status).toLowerCase() === 'active';
+}
+
 function showAddModal() {
   isEditing.value = false;
   editingId.value = '';
@@ -187,6 +197,21 @@ async function handleDelete(record: RoleItem) {
   try {
     await del(`/api/admin/roles/${record.id}`);
     message.success('角色已删除');
+    fetchData();
+  } catch (error) {
+    message.error('操作失败');
+  }
+}
+
+async function handleToggleStatus(record: RoleItem) {
+  try {
+    if (isActiveStatus(record.status)) {
+      await patch(`/api/admin/roles/${record.id}/disable`);
+      message.success('角色已停用');
+    } else {
+      await patch(`/api/admin/roles/${record.id}/enable`);
+      message.success('角色已启用');
+    }
     fetchData();
   } catch (error) {
     message.error('操作失败');

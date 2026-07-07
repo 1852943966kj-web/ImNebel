@@ -4,6 +4,7 @@ import type {
   DashboardConfig,
   DashboardVersion,
   DashboardPreviewResponse,
+  DashboardPreviewPayload,
   DashboardForm,
   DashboardUpdateForm,
   PublishOption,
@@ -70,8 +71,29 @@ export async function saveDashboardConfig(dashboardId: string, config: Dashboard
 // Preview
 // ---------------------------------------------------------------------------
 
-export async function previewDashboard(dashboardId: string): Promise<DashboardPreviewResponse> {
-  return await post<DashboardPreviewResponse>(`/api/admin/dashboards/${dashboardId}/preview`);
+export async function previewDashboard(
+  dashboardId: string,
+  payload?: DashboardPreviewPayload,
+): Promise<DashboardPreviewResponse> {
+  return await post<DashboardPreviewResponse>(`/api/admin/dashboards/${dashboardId}/preview`, payload);
+}
+
+export async function getDashboardFilterOptions(
+  dashboardId: string,
+  filterId: string,
+): Promise<{ field: string; options: Array<{ label: string; value: unknown }> }> {
+  return await post<{ field: string; options: Array<{ label: string; value: unknown }> }>(
+    `/api/admin/dashboards/${dashboardId}/filter-options/${filterId}`,
+  );
+}
+
+export async function getPortalDashboardFilterOptions(
+  dashboardId: string,
+  filterId: string,
+): Promise<{ field: string; options: Array<{ label: string; value: unknown }> }> {
+  return await post<{ field: string; options: Array<{ label: string; value: unknown }> }>(
+    `/api/portal/dashboards/${dashboardId}/filter-options/${filterId}`,
+  );
 }
 
 // ---------------------------------------------------------------------------

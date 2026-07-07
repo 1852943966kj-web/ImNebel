@@ -270,11 +270,16 @@ async function fetchData() {
 
 async function fetchDataSources() {
   try {
-    const result = await listDataSources(undefined, 1, 100);
+    const result = await listDataSources(undefined, 1, 500);
     dataSourceOptions.value = result.list;
+    return result.list;
   } catch (error) {
-    // silently fail
+    return dataSourceOptions.value;
   }
+}
+
+function hasDataSourceOption(sourceId: string) {
+  return dataSourceOptions.value.some((source) => source.id === sourceId);
 }
 
 const router2 = useRouter();
@@ -294,7 +299,7 @@ function handleTableChange(pag: { current: number; pageSize: number }) {
   fetchData();
 }
 
-function showAddModal() {
+async function showAddModal() {
   isEditing.value = false;
   editingId.value = null;
   formState.datasetCode = '';
@@ -302,9 +307,10 @@ function showAddModal() {
   formState.sourceId = undefined as unknown as string;
   formState.description = '';
   modalVisible.value = true;
+  await fetchDataSources();
 }
 
-function handleEdit(record: Dataset) {
+async function handleEdit(record: Dataset) {
   isEditing.value = true;
   editingId.value = record.id;
   formState.datasetCode = record.datasetCode;
@@ -312,12 +318,23 @@ function handleEdit(record: Dataset) {
   formState.sourceId = record.sourceId;
   formState.description = record.description || '';
   modalVisible.value = true;
+  await fetchDataSources();
+  if (formState.sourceId && !hasDataSourceOption(formState.sourceId)) {
+    message.warning('当前数据集关联的数据源已不存在，请重新选择数据源');
+    formState.sourceId = undefined as unknown as string;
+  }
 }
 
 async function handleModalOk() {
   try {
     await formRef.value?.validate();
     modalLoading.value = true;
+    await fetchDataSources();
+    if (!hasDataSourceOption(formState.sourceId)) {
+      message.error('当前选择的数据源已不存在或已刷新，请重新选择数据源');
+      formState.sourceId = undefined as unknown as string;
+      return;
+    }
     const form: DatasetForm = {
       datasetCode: formState.datasetCode,
       datasetName: formState.datasetName,

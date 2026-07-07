@@ -26,8 +26,11 @@
             <div class="inherited-fields">
               <div class="inherited-row"><span class="inherited-label">数据集</span><a-tag color="blue">{{ vc.datasetId || '-' }}</a-tag></div>
               <div class="inherited-row"><span class="inherited-label">数据表</span><a-tag color="blue">{{ (vc as any).sourceTableName || '-' }}</a-tag></div>
-              <div class="inherited-row"><span class="inherited-label">X轴</span><span><a-tag v-for="xf in vc.xField" :key="xf" color="blue" style="margin:1px">{{ xf }}</a-tag></span></div>
-              <div class="inherited-row"><span class="inherited-label">Y轴</span><span><a-tag v-for="(yf, idx) in yFieldItems" :key="idx" color="blue" style="margin:1px">{{ yf.field + '(' + yf.aggregation + ')' + (yf.unit ? ' ' + yf.unit : '') + (yf.decimalPlaces != null ? ' .' + yf.decimalPlaces : '') }}</a-tag></span></div>
+              <div v-if="vc.xField?.length" class="inherited-row"><span class="inherited-label">维度</span><span><a-tag v-for="xf in vc.xField" :key="xf" color="blue" style="margin:1px">{{ xf }}</a-tag></span></div>
+              <div v-if="comboBarFieldItems.length" class="inherited-row"><span class="inherited-label">柱状指标</span><span><a-tag v-for="(yf, idx) in comboBarFieldItems" :key="'bar-' + idx" color="green" style="margin:1px">{{ formatMeasureTag(yf) }}</a-tag></span></div>
+              <div v-if="comboLineFieldItems.length" class="inherited-row"><span class="inherited-label">折线指标</span><span><a-tag v-for="(yf, idx) in comboLineFieldItems" :key="'line-' + idx" color="orange" style="margin:1px">{{ formatMeasureTag(yf) }}</a-tag></span></div>
+              <div v-if="!comboBarFieldItems.length && !comboLineFieldItems.length && yFieldItems.length" class="inherited-row"><span class="inherited-label">指标</span><span><a-tag v-for="(yf, idx) in yFieldItems" :key="idx" color="blue" style="margin:1px">{{ formatMeasureTag(yf) }}</a-tag></span></div>
+              <div v-if="(vc as any).tableFields?.length" class="inherited-row"><span class="inherited-label">字段</span><span><a-tag v-for="field in (vc as any).tableFields" :key="field" color="blue" style="margin:1px">{{ field }}</a-tag></span></div>
               <div class="inherited-row"><span class="inherited-label">图表类型</span><a-tag color="blue">{{ vc.chartType }}</a-tag></div>
             </div>
           </template>
@@ -36,7 +39,7 @@
       </a-collapse-panel>
 
       <!-- 样式 -->
-      <a-collapse-panel key="style" header="样式">
+      <a-collapse-panel key="style" header="图表设置">
         <a-form layout="vertical" size="small">
           <a-form-item label="图表类型">
             <a-tag :color="chartTypeColor">{{ chartTypeLabel }}</a-tag>
@@ -50,8 +53,14 @@
           </a-form-item>
           <a-form-item label="排序依据">
             <a-select v-model:value="vc.sortField" @change="onChange" allow-clear placeholder="默认第一个指标">
-              <a-select-option v-for="f in effectiveYFields" :key="f" :value="f">{{ fieldLabel(f) }}</a-select-option>
+              <a-select-option v-for="f in effectiveYFields" :key="fieldCode(f)" :value="fieldCode(f)">{{ fieldLabel(fieldCode(f)) }}</a-select-option>
             </a-select>
+          </a-form-item>
+          <a-form-item v-if="vc.chartType === 'bar' || vc.chartType === 'combo'" label="柱形间距">
+            <a-space direction="vertical" style="width:100%">
+              <a-input-number :value="percentToNumber(vc.barGap, 30)" :min="-100" :max="100" addon-after="%" style="width:100%" @change="setBarGapPercent" />
+              <a-input-number :value="percentToNumber(vc.barCategoryGap, 20)" :min="0" :max="80" addon-after="%" style="width:100%" @change="setBarCategoryGapPercent" />
+            </a-space>
           </a-form-item>
         </a-form>
       </a-collapse-panel>
@@ -70,6 +79,13 @@
               <a-select-option value="auto">自动</a-select-option>
             </a-select>
           </a-form-item>
+          <a-form-item v-if="vc.showLabel" label="标签密度">
+            <a-select v-model:value="vc.labelDensity" @change="onChange">
+              <a-select-option value="auto">自动避让</a-select-option>
+              <a-select-option value="all">全部显示</a-select-option>
+              <a-select-option value="none">关闭</a-select-option>
+            </a-select>
+          </a-form-item>
           <a-form-item v-if="vc.showLabel" label="小数位数">
             <a-input-number v-model:value="vc.decimalPlaces" :min="0" :max="4" @change="onChange" style="width:100%" />
           </a-form-item>
@@ -79,6 +95,64 @@
           <a-form-item v-if="vc.showLabel" label="后缀">
             <a-input v-model:value="vc.valueSuffix" @change="onChange" placeholder="如 元" />
           </a-form-item>
+        </a-form>
+      </a-collapse-panel>
+
+      <!-- 交互 -->
+      <a-collapse-panel key="interaction" header="交互">
+        <a-form layout="vertical" size="small">
+          <a-form-item label="点击联动">
+            <a-switch v-model:checked="vc.clickLinkage!.enabled" @change="onInteractionChange" />
+          </a-form-item>
+          <template v-if="vc.clickLinkage?.enabled">
+            <a-form-item label="点击字段">
+              <a-select v-model:value="vc.clickLinkage!.sourceField" allow-clear placeholder="默认横轴字段" @change="onInteractionChange">
+                <a-select-option v-for="f in filteredFields" :key="f.value" :value="f.value">{{ f.label }}</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item label="影响图表">
+              <a-select v-model:value="clickTargetIds" mode="multiple" placeholder="默认影响当前页其他图表" @change="onInteractionChange">
+                <a-select-option v-for="chart in interactionTargetCharts" :key="chart.id" :value="chart.id">
+                  {{ chart.viewConfig?.title || chart.label || chart.id }}
+                </a-select-option>
+              </a-select>
+            </a-form-item>
+            <div v-if="vc.clickLinkage!.targets.length" class="interaction-target-list">
+              <div v-for="target in vc.clickLinkage!.targets" :key="target.componentId" class="interaction-target-row">
+                <span class="interaction-target-name">{{ targetChartLabel(target.componentId) }}</span>
+                <a-select v-model:value="target.targetField" size="small" placeholder="目标字段" @change="onInteractionChange">
+                  <a-select-option v-for="f in filteredFields" :key="f.value" :value="f.value">{{ f.label }}</a-select-option>
+                </a-select>
+              </div>
+            </div>
+          </template>
+
+          <a-form-item label="下钻">
+            <a-switch v-model:checked="vc.drilldown!.enabled" @change="onInteractionChange" />
+          </a-form-item>
+          <template v-if="vc.drilldown?.enabled">
+            <div class="drill-level-list">
+              <div v-for="(level, idx) in vc.drilldown!.levels" :key="idx" class="drill-level-row">
+                <a-select v-model:value="level.field" size="small" placeholder="层级字段" @change="onInteractionChange">
+                  <a-select-option v-for="f in filteredFields" :key="f.value" :value="f.value">{{ f.label }}</a-select-option>
+                </a-select>
+                <a-input v-model:value="level.label" size="small" placeholder="显示名称" @change="onInteractionChange" />
+                <a-select v-model:value="level.granularity" size="small" @change="onInteractionChange">
+                  <a-select-option value="none">普通</a-select-option>
+                  <a-select-option value="year">年</a-select-option>
+                  <a-select-option value="quarter">季度</a-select-option>
+                  <a-select-option value="month">月</a-select-option>
+                  <a-select-option value="day">日</a-select-option>
+                </a-select>
+                <a-button size="small" type="text" danger @click="removeDrillLevel(idx)">
+                  <DeleteOutlined />
+                </a-button>
+              </div>
+            </div>
+            <a-button size="small" block @click="addDrillLevel">
+              <PlusOutlined /> 添加下钻层级
+            </a-button>
+          </template>
         </a-form>
       </a-collapse-panel>
     </a-collapse>
@@ -96,8 +170,10 @@ import { useDashboardEditorStore } from "@/stores/dashboardEditor";
 import { getDashboardDatasets } from "@/services/dashboardCenter";
 import { getDatasetFields } from "@/services/dataCenter";
 import { getAnalysisFields } from "@/services/dashboardCenter";
+import { extractChartStepsFromFlowConfig } from "@/utils/analysisFlow";
 import type { EditorComponent } from "@/types/dashboard-center";
 import type { DatasetField } from "@/types/data-center";
+import { chartMeasuresForQuery, normalizeChartViewConfig } from "@shared/chartConfig";
 
 interface FieldOption {
   label: string;
@@ -108,10 +184,101 @@ interface FieldOption {
 
 interface YFieldItem {
   field: string;
+  displayName?: string;
   aggregation: string;
+  metricKind?: 'value' | 'ratio';
+  numeratorField?: string;
+  denominatorField?: string;
+  numeratorAggregation?: string;
+  denominatorAggregation?: string;
+  ratioMultiplier?: number;
   color?: string;
+  colorOpacity?: number;
   unit?: string;
+  unitSuffix?: string;
   decimalPlaces?: number;
+  labelDensity?: 'auto' | 'all' | 'none';
+}
+
+function normalizeAnalysisChartConfig(cfg: any) {
+  const roles = cfg.roles || {};
+  const chartType = cfg.chartType || "bar";
+  const axisChartTypes = ["bar", "line", "horizontalBar", "combo"];
+  const toMeasure = (y: any) => {
+    if (!y) return null;
+    if (typeof y === "string") return { field: y, aggregation: "SUM" };
+    if (!y.field) return null;
+    return {
+      field: y.field,
+      displayName: y.displayName,
+      aggregation: y.aggregation || "SUM",
+      metricKind: y.metricKind,
+      numeratorField: y.numeratorField,
+      denominatorField: y.denominatorField,
+      numeratorAggregation: y.numeratorAggregation,
+      denominatorAggregation: y.denominatorAggregation,
+      ratioMultiplier: y.ratioMultiplier,
+      color: y.color,
+      colorOpacity: y.colorOpacity,
+      unit: y.unit,
+      unitSuffix: y.unitSuffix,
+      decimalPlaces: y.decimalPlaces,
+      labelDensity: y.labelDensity,
+    };
+  };
+  const oldYFields = (cfg.yFields || []).map(toMeasure).filter(Boolean);
+  let xField: string[] = [];
+  let yFields: any[] = [];
+  let barMeasures: any[] = [];
+  let lineMeasures: any[] = [];
+  let tableFields: string[] = [];
+  if (axisChartTypes.includes(chartType)) {
+    xField = roles.dimension ? [roles.dimension] : (Array.isArray(cfg.xField) ? cfg.xField : (cfg.xField ? [cfg.xField] : []));
+    if (chartType === "combo") {
+      const normalized = normalizeChartViewConfig({
+        chartType,
+        xField,
+        yFields: ((roles.measures || []).length > 0 ? roles.measures : oldYFields).map(toMeasure).filter(Boolean),
+        barMeasures: (roles.barMeasures || cfg.barMeasures || []).map(toMeasure).filter(Boolean),
+        lineMeasures: (roles.lineMeasures || cfg.lineMeasures || []).map(toMeasure).filter(Boolean),
+        barGap: cfg.barGap,
+        barCategoryGap: cfg.barCategoryGap,
+        xAxisName: cfg.xAxisName,
+        leftYAxisName: cfg.leftYAxisName,
+        rightYAxisName: cfg.rightYAxisName,
+      });
+      barMeasures = normalized.barMeasures;
+      lineMeasures = normalized.lineMeasures;
+      yFields = normalized.yFields;
+    } else {
+      yFields = (roles.measures || []).map(toMeasure).filter(Boolean);
+    }
+  } else if (chartType === "pie") {
+    xField = roles.category ? [roles.category] : (Array.isArray(cfg.xField) ? cfg.xField : (cfg.xField ? [cfg.xField] : []));
+    yFields = [toMeasure(roles.value)].filter(Boolean);
+  } else if (chartType === "metricCard" || chartType === "gauge" || chartType === "gaugeFull") {
+    yFields = [toMeasure(roles.currentValue), toMeasure(roles.targetValue)].filter(Boolean);
+  } else if (chartType === "table") {
+    tableFields = Array.isArray(roles.tableFields) ? roles.tableFields.filter(Boolean) : [];
+  }
+  if (yFields.length === 0) yFields = oldYFields;
+  if (tableFields.length === 0 && chartType === "table") {
+    tableFields = [...xField, ...yFields.map((y: any) => y.field)].filter(Boolean);
+  }
+  return {
+    chartType,
+    xField,
+    yFields,
+    barMeasures,
+    lineMeasures,
+    tableFields,
+    barGap: cfg.barGap ?? "30%",
+    barCategoryGap: cfg.barCategoryGap ?? "20%",
+    labelDensity: cfg.labelDensity ?? "auto",
+    xAxisName: cfg.xAxisName || "",
+    leftYAxisName: cfg.leftYAxisName || "",
+    rightYAxisName: cfg.rightYAxisName || "",
+  };
 }
 
 const props = defineProps<{ element: EditorComponent }>();
@@ -127,13 +294,12 @@ async function loadAnalysisTableOptions() {
   analysisTablesLoading.value = true;
   try {
     const { get } = await import('@/utils/request');
-    const resp = await get('/api/admin/analysis-tables?pageNo=1&pageSize=100');
+    const resp = await get<any>('/api/admin/analysis-tables?pageNo=1&pageSize=100');
     const tables = resp.list || [];
     const options: Array<{ value: string; label: string }> = [];
     for (const t of tables) {
-      const detail = await get('/api/admin/analysis-tables/' + t.id);
-      const flowConfig = detail.flowConfig || [];
-      const chartSteps = (Array.isArray(flowConfig) ? flowConfig : []).filter((s: any) => s.stepType === 'chart');
+      const detail = await get<any>('/api/admin/analysis-tables/' + t.id);
+      const chartSteps = extractChartStepsFromFlowConfig(detail.flowConfig || []);
       for (const step of chartSteps) {
         options.push({
           value: t.id + '::' + step.stepId,
@@ -153,8 +319,13 @@ async function onLinkAnalysisChange(val: string | null) {
     vcAny.analysisStepId = null;
     vcAny.datasetId = '';
     vcAny.sourceTableName = '';
+    vcAny.inputNodeId = undefined;
+    vcAny.chartInputNodeId = undefined;
     vcAny.xField = [];
     vcAny.yFields = [];
+    vcAny.barMeasures = [];
+    vcAny.lineMeasures = [];
+    vcAny.tableFields = [];
     vcAny.yAggregations = {};
     yFieldItems.value = [];
     onChange();
@@ -163,19 +334,31 @@ async function onLinkAnalysisChange(val: string | null) {
   const [analysisTableId, stepId] = val.split('::');
   try {
     const { get } = await import('@/utils/request');
-    const detail = await get('/api/admin/analysis-tables/' + analysisTableId);
-    const flowConfig = detail.flowConfig || [];
-    const step = (Array.isArray(flowConfig) ? flowConfig : []).find((s: any) => s.stepId === stepId);
+    const detail = await get<any>('/api/admin/analysis-tables/' + analysisTableId);
+    const chartSteps = extractChartStepsFromFlowConfig(detail.flowConfig || []);
+    const step = chartSteps.find((s: any) => s.stepId === stepId);
     if (!step || !step.config) return;
     const cfg = step.config;
     const vcAny = vc.value as any;
     vcAny.analysisTableId = analysisTableId;
     vcAny.analysisStepId = stepId;
     vcAny.datasetId = detail.datasetId;
-    vcAny.sourceTableName = detail.selectedTable || '';
-    vcAny.chartType = cfg.chartType || 'bar';
-    vcAny.xField = Array.isArray(cfg.xField) ? cfg.xField : (cfg.xField ? [cfg.xField] : []);
-    var rawYFields = cfg.yFields || [];
+    vcAny.inputNodeId = step.inputNodeId || undefined;
+    vcAny.chartInputNodeId = step.inputNodeId || undefined;
+    vcAny.sourceTableName = cfg.sourceTableName || '';
+    const normalized = normalizeAnalysisChartConfig(cfg);
+    vcAny.chartType = normalized.chartType;
+    vcAny.xField = normalized.xField;
+    vcAny.tableFields = normalized.tableFields;
+    vcAny.barMeasures = normalized.barMeasures;
+    vcAny.lineMeasures = normalized.lineMeasures;
+    vcAny.xAxisName = normalized.xAxisName;
+    vcAny.leftYAxisName = normalized.leftYAxisName;
+    vcAny.rightYAxisName = normalized.rightYAxisName;
+    vcAny.barGap = normalized.barGap;
+    vcAny.barCategoryGap = normalized.barCategoryGap;
+    vcAny.labelDensity = normalized.labelDensity;
+    var rawYFields = normalized.yFields;
     var yAggs: Record<string, string> = {};
     for (var y of rawYFields) {
       if (typeof y === "string") {
@@ -186,13 +369,29 @@ async function onLinkAnalysisChange(val: string | null) {
     }
     vcAny.yFields = rawYFields.map((y: any) => {
       if (typeof y === "string") return { field: y, aggregation: "SUM" };
-      return { field: y.field, aggregation: y.aggregation || "SUM", color: y.color, unit: y.unit, decimalPlaces: y.decimalPlaces };
+      return {
+        field: y.field,
+        displayName: y.displayName,
+        aggregation: y.aggregation || "SUM",
+        metricKind: y.metricKind,
+        numeratorField: y.numeratorField,
+        denominatorField: y.denominatorField,
+        numeratorAggregation: y.numeratorAggregation,
+        denominatorAggregation: y.denominatorAggregation,
+        ratioMultiplier: y.ratioMultiplier,
+        color: y.color,
+        colorOpacity: y.colorOpacity,
+        unit: y.unit,
+        unitSuffix: y.unitSuffix,
+        decimalPlaces: y.decimalPlaces,
+        labelDensity: y.labelDensity,
+      };
     });
     vcAny.yAggregations = yAggs;
     vcAny.sortDirection = cfg.sortOrder !== "none" ? cfg.sortOrder : "";
     vcAny.sortField = rawYFields.length > 0
       ? (typeof rawYFields[0] === "string" ? rawYFields[0] : rawYFields[0].field)
-      : (Array.isArray(cfg.xField) ? (cfg.xField[0] || "") : (cfg.xField || ""));
+      : (normalized.xField[0] || normalized.tableFields[0] || "");
     vcAny.lineSmooth = cfg.lineSmooth !== false;
     vcAny.showLabel = cfg.showLabel || false;
     vcAny.valueUnit = cfg.valueUnit || "none";
@@ -226,6 +425,13 @@ const vc = computed(() => {
   if (!("sourceTableName" in props.element.viewConfig!)) {
     (props.element.viewConfig as any).sourceTableName = "";
   }
+  const viewConfig = props.element.viewConfig as any;
+  if (!viewConfig.clickLinkage) {
+    viewConfig.clickLinkage = { enabled: false, sourceField: "", mode: "single", targets: [] };
+  }
+  if (!viewConfig.drilldown) {
+    viewConfig.drilldown = { enabled: false, levels: [] };
+  }
   return props.element.viewConfig!;
 });
 
@@ -240,9 +446,39 @@ const chartTypeColor = computed(() => {
   return map[vc.value.chartType] || 'default';
 });
 
-const effectiveYFields = computed(() => vc.value.yFields || []);
+const effectiveYFields = computed(() => chartMeasuresForQuery(vc.value as any));
+const comboBarFieldItems = computed(() => ((vc.value as any).barMeasures || []).map((item: any) => typeof item === "string" ? { field: item, aggregation: "SUM" } : item).filter((item: any) => item && item.field));
+const comboLineFieldItems = computed(() => ((vc.value as any).lineMeasures || []).map((item: any) => typeof item === "string" ? { field: item, aggregation: "SUM" } : item).filter((item: any) => item && item.field));
 
-function fieldLabel(code) { return allFields.value.find(f => f.value === code)?.["label"] || code; }
+function fieldCode(field: any): string {
+  return typeof field === "string" ? field : field?.field || "";
+}
+
+function fieldLabel(code: string) { return allFields.value.find(f => f.value === code)?.["label"] || code; }
+
+function formatMeasureTag(yf: YFieldItem) {
+  return yf.field + '(' + yf.aggregation + ')' + (yf.unit ? ' ' + yf.unit : '') + (yf.unitSuffix ? ' / ' + yf.unitSuffix : '') + (yf.decimalPlaces != null ? ' .' + yf.decimalPlaces : '');
+}
+
+function percentToNumber(value: string | number | undefined | null, fallback: number): number {
+  const numeric = Number(String(value ?? '').replace('%', ''));
+  return Number.isFinite(numeric) ? numeric : fallback;
+}
+
+function setPercentConfig(key: 'barGap' | 'barCategoryGap', value: unknown, min: number, max: number) {
+  const raw = Number(value);
+  const safe = Number.isFinite(raw) ? Math.max(min, Math.min(max, raw)) : key === 'barGap' ? 30 : 20;
+  (vc.value as any)[key] = safe + '%';
+  onChange();
+}
+
+function setBarGapPercent(value: unknown) {
+  setPercentConfig('barGap', value, -100, 100);
+}
+
+function setBarCategoryGapPercent(value: unknown) {
+  setPercentConfig('barCategoryGap', value, 0, 80);
+}
 
 
 // Y字段项管理：从 yFields + yAggregations 重建
@@ -259,7 +495,9 @@ function syncYFieldItemsFromConfig() {
       field: f.field || "",
       aggregation: f.aggregation || aggs?.[f.field] || v.aggregation || "SUM",
       color: f.color || undefined,
+      displayName: f.displayName || undefined,
       unit: f.unit || undefined,
+      unitSuffix: f.unitSuffix || undefined,
       decimalPlaces: f.decimalPlaces ?? undefined,
     };
   });
@@ -269,9 +507,11 @@ function syncYFieldItemsToConfig() {
   const items = yFieldItems.value;
   vc.value.yFields = items.map((i) => ({
     field: i.field,
+    displayName: i.displayName || undefined,
     aggregation: i.aggregation,
     color: i.color || undefined,
     unit: i.unit || undefined,
+    unitSuffix: i.unitSuffix || undefined,
     decimalPlaces: i.decimalPlaces ?? undefined,
   }));
   const aggMap: Record<string, string> = {};
@@ -324,6 +564,47 @@ const filteredNumericFields = computed(() =>
     )
   )
 );
+
+const interactionTargetCharts = computed(() =>
+  store.componentData.filter((component) => {
+    if (component.id === props.element.id) return false;
+    if (component.innerType !== "chart" && component.innerType !== "metricCard") return false;
+    return (component.pageId || "page_1") === (props.element.pageId || "page_1");
+  })
+);
+
+const clickTargetIds = computed<string[]>({
+  get: () => ((vc.value.clickLinkage as any)?.targets || []).map((target: any) => target.componentId).filter(Boolean),
+  set: (ids: string[]) => {
+    const sourceField = (vc.value.clickLinkage as any)?.sourceField || vc.value.xField?.[0] || "";
+    (vc.value.clickLinkage as any).targets = (ids || []).map((id) => {
+      const old = ((vc.value.clickLinkage as any).targets || []).find((target: any) => target.componentId === id);
+      return { componentId: id, targetField: old?.targetField || sourceField };
+    });
+  },
+});
+
+function targetChartLabel(componentId: string) {
+  const chart = interactionTargetCharts.value.find((component) => component.id === componentId || component.componentCode === componentId);
+  return chart?.viewConfig?.title || chart?.label || componentId;
+}
+
+function onInteractionChange() {
+  const linkage = vc.value.clickLinkage as any;
+  if (linkage && !linkage.mode) linkage.mode = "single";
+  onChange();
+}
+
+function addDrillLevel() {
+  const firstField = filteredFields.value[0]?.value || "";
+  (vc.value.drilldown as any).levels.push({ field: firstField, label: firstField || "层级", granularity: "none" });
+  onInteractionChange();
+}
+
+function removeDrillLevel(index: number) {
+  (vc.value.drilldown as any).levels.splice(index, 1);
+  onInteractionChange();
+}
 
 const datasetsLoading = ref(false);
 const fieldsLoading = ref(false);
@@ -462,7 +743,9 @@ async function onDatasetChange(datasetId: string) {
 function onTableChange(_tableName: string) {
   const validFields = new Set(filteredFields.value.map((f) => f.value));
   vc.value.xField = (vc.value.xField || []).filter((f: string) => validFields.has(f));
-  const validYFields = (vc.value.yFields || []).filter((f: string) => validFields.has(f));
+  const validYFields = (vc.value.yFields || [])
+    .map((f: any) => (typeof f === "string" ? f : f.field))
+    .filter((f: string) => validFields.has(f));
   vc.value.yFields = validYFields;
   const aggs = (vc.value as any).yAggregations as Record<string, string> | undefined;
   yFieldItems.value = validYFields.map((f: string) => ({
@@ -492,11 +775,17 @@ async function loadFields(datasetId: string) {
       label: f.name || f.businessFieldName || f.businessFieldCode || f.physicalFieldName || f.code,
       value: f.code || f.businessFieldCode || f.physicalFieldName,
       type: f.type || f.fieldType || "string",
-      tableName: f.sourceTableName || null,
-    }));
-    allFields.value = mapped;
-    tables.value = extractTables(mapped);
-    if (tables.value.length === 1) (vc.value as any).sourceTableName = tables.value[0];
+      tableName: f.sourceTableName || f.sourceTable || null,
+    })).filter((field) => !!field.value);
+    const seen = new Set<string>();
+    const deduped = mapped.filter((field) => {
+      if (seen.has(field.value)) return false;
+      seen.add(field.value);
+      return true;
+    });
+    allFields.value = deduped;
+    tables.value = extractTables(deduped);
+    if (!atId && tables.value.length === 1) (vc.value as any).sourceTableName = tables.value[0];
   } catch {
     allFields.value = [];
     tables.value = [];
@@ -567,4 +856,29 @@ function onChange() {
 .inherited-fields { display: flex; flex-direction: column; gap: 6px; }
 .inherited-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .inherited-label { color: #8c8c8c; min-width: 40px; }
+.interaction-target-list,
+.drill-level-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.interaction-target-row,
+.drill-level-row {
+  display: grid;
+  grid-template-columns: minmax(64px, 0.8fr) minmax(0, 1.2fr);
+  gap: 6px;
+  align-items: center;
+}
+.drill-level-row {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) 76px 28px;
+}
+.interaction-target-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #595959;
+  font-size: 12px;
+}
 </style>

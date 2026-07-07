@@ -7,6 +7,7 @@ import {
   OnModuleInit,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import * as fs from "fs";
 import { Client } from "pg";
 import { FindOptionsWhere, In, Like, Repository } from "typeorm";
 import * as XLSX from "xlsx";
@@ -34,6 +35,7 @@ import { UpdateDataSourceDto } from "./dto/update-data-source.dto";
 import { UpdateFieldMappingsDto } from "./dto/update-field-mappings.dto";
 import { ValidateComputedFieldDto } from "./dto/validate-computed-field.dto";
 import { IngestionService } from "./ingestion.service";
+import { PermissionResolverService } from "../permission/permission-resolver.service";
 
 type ParsedFileColumn = {
   name: string;
@@ -47,6 +49,10 @@ type ParsedFileSheet = {
   columns: ParsedFileColumn[];
 };
 
+type ParsedFileSheetWithRows = ParsedFileSheet & {
+  rows: Record<string, unknown>[];
+};
+
 type DatasetQueryPayload = {
   tableName?: string;
   dimensions?: string[];
@@ -54,6 +60,14 @@ type DatasetQueryPayload = {
     field: string;
     aggregation?: string;
     alias?: string;
+    metricKind?: string;
+    numeratorField?: string;
+    denominatorField?: string;
+    numeratorAggregation?: string;
+    denominatorAggregation?: string;
+    ratioMultiplier?: number;
+    unit?: string;
+    unitSuffix?: string;
   }>;
   fields?: string[];
   filters?: Array<{
@@ -61,6 +75,16 @@ type DatasetQueryPayload = {
     value: unknown;
   }>;
   limit?: number;
+  userId?: string;
+  simulateUserId?: string;
+  dashboardId?: string;
+  chartId?: string;
+};
+
+type DatasetPreviewOptions = {
+  previewMode?: string;
+  pageNo?: number;
+  pageSize?: number;
 };
 
 @Injectable()
@@ -81,6 +105,7 @@ export class DataService implements OnModuleInit {
     @InjectRepository(DashboardEntity)
     private readonly dashboardRepository: Repository<DashboardEntity>,
     private readonly ingestion: IngestionService,
+    private readonly permissionResolverService?: PermissionResolverService,
   ) {}
 
   private readonly logger = new Logger(DataService.name);
@@ -123,38 +148,19 @@ export class DataService implements OnModuleInit {
   }) {
     const exists = await this.dataSourceRepository.findOne({ where: { sourceCode: payload.sourceCode } });
     if (exists) throw new ConflictException("Source code already exists");
-    const allSheetRows = new Map<string, Record<string, unknown>[]>();
-    let sheets: ParsedFileSheet[] = [];
+    let parsedSheets: ParsedFileSheetWithRows[] = [];
     try {
-      const workbook = XLSX.readFile(payload.filePath);
-      for (const sheetName of workbook.SheetNames) {
-        const sheet = workbook.Sheets[sheetName];
-        const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null });
-        if (rawRows.length === 0) continue;
-        const headerRow = (rawRows[0] as unknown[]).map((value, index) => String(value || `column_${index + 1}`).trim());
-        if (headerRow.length === 0 || headerRow.every((name) => !name)) continue;
-        const dataRows = rawRows.slice(1).map((row) => {
-          const record: Record<string, unknown> = {};
-          headerRow.forEach((columnName, columnIndex) => { record[columnName] = (row as unknown[])[columnIndex] ?? null; });
-          return record;
-        }).filter((row) => Object.values(row).some((value) => value !== null && value !== ""));
-        const sampleRow = dataRows[0] ?? null;
-        const columns = headerRow.map((colName: string, colIdx: number) => {
-          const sampleVal = sampleRow ? sampleRow[colName] : null;
-          return { name: String(colName), type: this.inferFileFieldType(sampleVal), sampleValue: sampleVal };
-        });
-        allSheetRows.set(sheetName, dataRows);
-        sheets.push({ sheetName, rowCount: dataRows.length, columns });
-      }
+      parsedSheets = this.parseFileSheets(payload.filePath);
     } catch (parseErr: unknown) {
       console.error("[DataService] Excel parse error:", parseErr instanceof Error ? parseErr.message : String(parseErr));
-      sheets = [];
+      parsedSheets = [];
     }
+    const sheets = this.stripSheetRows(parsedSheets);
     const entity = this.dataSourceRepository.create({
       sourceCode: payload.sourceCode, sourceName: payload.sourceName,
       sourceType: payload.sourceType, connectionMode: payload.connectionMode,
       configJson: {
-        filePath: payload.filePath, fileName: payload.fileName, fileSize: payload.fileSize,
+        filePath: payload.filePath, fileName: this.repairMojibake(payload.fileName), fileSize: payload.fileSize,
         sheets: sheets.map((s) => ({ sheetName: s.sheetName, rowCount: s.rowCount, columns: s.columns })),
         parseStatus: sheets.length > 0 ? "success" : "warning",
         parseMessage: sheets.length > 0 ? "Parsed " + sheets.length + " sheets" : "Failed to parse",
@@ -163,17 +169,8 @@ export class DataService implements OnModuleInit {
     });
     const savedSource = await this.dataSourceRepository.save(entity);
     if (sheets.length > 0) {
-      await this.ensureFileDataset(savedSource, sheets);
-      for (const s of sheets) {
-        const fullRows = allSheetRows.get(s.sheetName) || [];
-        if (fullRows.length > 0) {
-          const columnsForIngestion = s.columns.map((c) => ({ name: c.name, type: c.type }));
-          const dataset = await this.datasetRepository.findOne({ where: { sourceId: savedSource.id } });
-          if (dataset) {
-            await this.ingestion.ingestRows(dataset.id, s.sheetName, columnsForIngestion, fullRows);
-          }
-        }
-      }
+      const dataset = await this.ensureFileDataset(savedSource, sheets);
+      await this.refreshExcelDatasetContent(savedSource, dataset, undefined, parsedSheets);
     }
     return savedSource;
   }
@@ -219,7 +216,7 @@ export class DataService implements OnModuleInit {
       }
     }
     await this.dataSourceRepository.remove(entity);
-    return { success: true, message: "����Դ��ɾ��" };
+    return { success: true, message: "数据源已删除" };
   }
 
   async testConnection(sourceId: string) {
@@ -231,6 +228,19 @@ export class DataService implements OnModuleInit {
     const host = (config.host as string) || "localhost";
     const port = Number(config.port) || (srcType === "mysql" ? 3306 : 5432);
     const database = (config.database as string) || "sanqingqi_bi";
+    if (this.isFileSourceType(srcType)) {
+      const sheets = this.getParsedSheetsFromConfig(config);
+      if (sheets.length === 0) {
+        return { success: false, message: "Excel 文件尚未解析到可用工作表", database: this.displayFileName(config, source), tables: [], tableCount: 0 };
+      }
+      return {
+        success: true,
+        message: "Excel 文件已解析",
+        database: this.displayFileName(config, source),
+        tables: sheets.map((sheet) => sheet.sheetName),
+        tableCount: sheets.length,
+      };
+    }
     if (srcType === "postgresql") {
       try {
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 5000 });
@@ -238,7 +248,7 @@ export class DataService implements OnModuleInit {
         const r = await client.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
         const tables = r.rows.map((r: { table_name: string }) => r.table_name);
         await client.end();
-        return { success: true, message: "���ӳɹ�", database, tables, tableCount: tables.length };
+        return { success: true, message: "连接成功", database, tables, tableCount: tables.length };
       } catch (e) { return { success: false, message: "Connection failed: " + (e instanceof Error ? e.message : String(e)) }; }
     }
     if (srcType === "mysql") {
@@ -248,10 +258,10 @@ export class DataService implements OnModuleInit {
         const [rows] = await conn.query("SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME");
         const tables = (rows as Array<{ table_name: string }>).map((r) => r.table_name);
         await conn.end();
-        return { success: true, message: "���ӳɹ�", database, tables, tableCount: tables.length };
+        return { success: true, message: "连接成功", database, tables, tableCount: tables.length };
       } catch (e) { return { success: false, message: "Connection failed: " + (e instanceof Error ? e.message : String(e)) }; }
     }
-    return { success: false, message: `��֧�ֵ�����Դ��?? ${source.sourceType}` };
+    return { success: false, message: `不支持的数据源类型：${source.sourceType}` };
   }
 
   async syncDataSource(id: string, tableNames?: string[]) {
@@ -294,7 +304,13 @@ export class DataService implements OnModuleInit {
       const datasets = await this.datasetRepository.find({ where: { sourceId: id } });
 
       // Step 1: Schema discovery + data ingestion
-      if (srcType === "postgresql") {
+      if (this.isFileSourceType(srcType)) {
+        for (const dataset of datasets) {
+          await this.refreshExcelDatasetContent(source, dataset, tableNames);
+        }
+        savedTask.progressMessage = "Excel 同步完成，共刷新 " + datasets.length + " 个数据集";
+        await this.syncTaskRepository.save(savedTask);
+      } else if (srcType === "postgresql") {
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 10000 });
         await client.connect();
         for (const dataset of datasets) {
@@ -311,7 +327,7 @@ export class DataService implements OnModuleInit {
               const isNumeric = ["INTEGER", "DECIMAL", "FLOAT"].includes(fieldType);
               const existing = await this.datasetFieldRepository.findOne({ where: { datasetId: dataset.id, physicalFieldName: physicalName, sourceTableName: tableName } });
               if (!existing) {
-                await this.datasetFieldRepository.save(this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: physicalName, businessFieldCode: physicalName, businessFieldName: physicalName, fieldType, sourceTableName: tableName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE }));
+                await this.datasetFieldRepository.save(this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: physicalName, businessFieldCode: physicalName, businessFieldName: physicalName, fieldType, sourceTableName: tableName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, displayFormat: this.defaultDisplayFormat(fieldType), numberFormat: this.defaultNumberFormat(fieldType), isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE }));
               }
             }
             // Data ingestion
@@ -350,7 +366,7 @@ export class DataService implements OnModuleInit {
               const isNumeric = ["INTEGER", "DECIMAL", "FLOAT"].includes(fieldType);
               const existing = await this.datasetFieldRepository.findOne({ where: { datasetId: dataset.id, physicalFieldName: physicalName, sourceTableName: tableName } });
               if (!existing) {
-                await this.datasetFieldRepository.save(this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: physicalName, businessFieldCode: physicalName, businessFieldName: physicalName, fieldType, sourceTableName: tableName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE }));
+                await this.datasetFieldRepository.save(this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: physicalName, businessFieldCode: physicalName, businessFieldName: physicalName, fieldType, sourceTableName: tableName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, displayFormat: this.defaultDisplayFormat(fieldType), numberFormat: this.defaultNumberFormat(fieldType), isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE }));
               }
             }
             // Data ingestion
@@ -374,7 +390,7 @@ export class DataService implements OnModuleInit {
       }
 
       savedTask.status = SyncTaskStatus.SUCCESS; savedTask.endedAt = new Date();
-      savedTask.progressMessage = "Sync complete";
+      savedTask.progressMessage = savedTask.progressMessage || "Sync complete";
       await this.syncTaskRepository.save(savedTask);
       source.lastSyncAt = new Date(); await this.dataSourceRepository.save(source);
     } catch (syncErr: unknown) {
@@ -398,12 +414,25 @@ export class DataService implements OnModuleInit {
     if (query.keyword) (where as any).datasetName = Like(`%${query.keyword}%`);
     if (query.sourceId) (where as any).sourceId = query.sourceId;
     if (query.status) (where as any).status = query.status;
+    if (query.onlyUsableForDashboard) {
+      const allMatches = await this.datasetRepository.find({ where, order: { createdAt: "DESC" } });
+      const usable = await this.filterUsableDashboardDatasets(allMatches);
+      const skip = (query.pageNo - 1) * query.pageSize;
+      const list = usable.slice(skip, skip + query.pageSize);
+      return { list, total: usable.length, pageNo: query.pageNo, pageSize: query.pageSize };
+    }
     const [list, total] = await this.datasetRepository.findAndCount({ where, order: { createdAt: "DESC" }, skip: (query.pageNo - 1) * query.pageSize, take: query.pageSize });
     return { list, total, pageNo: query.pageNo, pageSize: query.pageSize };
   }
 
   async filterUsableDashboardDatasets(list: DatasetEntity[]) {
-    return list.filter((d) => d.status === DatasetStatus.ACTIVE);
+    const usable: DatasetEntity[] = [];
+    for (const dataset of list) {
+      if (dataset.status !== DatasetStatus.ACTIVE) continue;
+      const source = await this.dataSourceRepository.findOne({ where: { id: dataset.sourceId } });
+      if (source?.status === CommonStatus.ACTIVE) usable.push(dataset);
+    }
+    return usable;
   }
 
   async getDataset(id: string) {
@@ -415,8 +444,23 @@ export class DataService implements OnModuleInit {
   async createDataset(payload: CreateDatasetDto) {
     const exists = await this.datasetRepository.findOne({ where: { datasetCode: payload.datasetCode } });
     if (exists) throw new ConflictException("Dataset code already exists");
-    const entity = this.datasetRepository.create(payload);
-    return this.datasetRepository.save(entity);
+    const source = await this.getDataSource(payload.sourceId);
+    const isFileSource = this.isFileSourceType(source.sourceType?.toLowerCase());
+    const fileSheets = isFileSource ? this.getParsedSheetsFromConfig(source.configJson as Record<string, unknown>) : [];
+    if (isFileSource && fileSheets.length === 0) {
+      throw new BadRequestException("Excel 数据源没有可用工作表，请重新上传文件");
+    }
+    const entity = this.datasetRepository.create({
+      ...payload,
+      status: isFileSource ? DatasetStatus.ACTIVE : DatasetStatus.DRAFT,
+      latestDataAt: isFileSource ? new Date() : null,
+    });
+    const saved = await this.datasetRepository.save(entity);
+    if (isFileSource) {
+      await this.ensureFileDatasetFields(saved, fileSheets);
+      await this.refreshExcelDatasetContent(source, saved);
+    }
+    return saved;
   }
 
   async updateDataset(id: string, payload: UpdateDatasetDto) {
@@ -459,26 +503,230 @@ export class DataService implements OnModuleInit {
 
   // ========== Data Query (PG-based) ==========
 
-  async previewDataset(id: string, tableName?: string) {
+  async previewDataset(id: string, tableName?: string, options: DatasetPreviewOptions = {}) {
     const dataset = await this.getDataset(id);
     const fields = await this.datasetFieldRepository.find({ where: { datasetId: id }, order: { sortNo: "ASC", createdAt: "ASC" } });
     const tables = await this.getAvailableTables(dataset);
     const effectiveTable = tableName || tables[0];
     if (!effectiveTable) return { datasetId: id, datasetName: dataset.datasetName, fields, rows: [], tables: [], warning: null };
     let rows: Record<string, unknown>[] = [];
+    let total = 0;
+    let previewDate: { field: string; value: string } | null = null;
     const tableRowCounts: Record<string, number> = {};
     for (const t of tables) { tableRowCounts[t] = await this.ingestion.getRowCount(id, t); }
     try {
       const pgTable = this.ingestion.getIngestedTableName(id, effectiveTable);
       const client = new Client({ connectionString: process.env["DATABASE_URL"] });
       await client.connect();
-      try { const result = await client.query(`SELECT * FROM "${pgTable}" LIMIT 100`); rows = result.rows.map((r: Record<string, unknown>) => r); } finally { await client.end(); }
+      try {
+        const useLatestDatePreview = options.previewMode === "latestDate";
+        const pageNo = this.normalizePositiveInt(options.pageNo, 1);
+        const pageSize = this.normalizePreviewPageSize(options.pageSize);
+        const offset = (pageNo - 1) * pageSize;
+        if (useLatestDatePreview) {
+          const dateField = this.getDatasetPreviewDateField(fields, effectiveTable);
+          if (dateField) {
+            const quotedDateField = this.quoteIdent(dateField);
+            const latestResult = await client.query(
+              `SELECT MAX(${quotedDateField}::date) AS latest_date FROM "${pgTable}"`,
+            );
+            const latestDate = this.normalizePreviewDateValue(latestResult.rows?.[0]?.latest_date);
+            if (latestDate) {
+              previewDate = { field: dateField, value: latestDate };
+              const params = [latestDate];
+              const whereSql = ` WHERE ${quotedDateField}::date = $1::date`;
+              const countResult = await client.query(
+                `SELECT COUNT(*)::int AS total FROM "${pgTable}"${whereSql}`,
+                params,
+              );
+              total = Number(countResult.rows?.[0]?.total || 0);
+              const result = await client.query(
+                `SELECT * FROM "${pgTable}"${whereSql} ORDER BY ${quotedDateField}::date DESC NULLS LAST LIMIT ${pageSize} OFFSET ${offset}`,
+                params,
+              );
+              rows = this.formatDatasetRowsForOutput(
+                result.rows.map((r: Record<string, unknown>) => r),
+                fields,
+                effectiveTable,
+              );
+              return {
+                datasetId: id,
+                datasetName: dataset.datasetName,
+                fields,
+                rows,
+                tables,
+                tableRowCounts,
+                total,
+                pageNo,
+                pageSize,
+                previewDate,
+                warning: null,
+              };
+            }
+          }
+        }
+        const result = await client.query(`SELECT * FROM "${pgTable}" LIMIT 100`);
+        rows = this.formatDatasetRowsForOutput(
+          result.rows.map((r: Record<string, unknown>) => r),
+          fields,
+          effectiveTable,
+        );
+        total = rows.length;
+      } finally { await client.end(); }
     } catch { /* table may not exist yet */ }
-    return { datasetId: id, datasetName: dataset.datasetName, fields, rows, tables, tableRowCounts, warning: null };
+    return { datasetId: id, datasetName: dataset.datasetName, fields, rows, tables, tableRowCounts, total, previewDate, warning: null };
+  }
+
+  private getDatasetPreviewDateField(fields: DatasetFieldEntity[], tableName: string): string | null {
+    const candidates = fields.filter((field) => {
+      return !!field.physicalFieldName && (!field.sourceTableName || field.sourceTableName === tableName);
+    });
+    const typed = candidates.find((field) => {
+      const type = String(field.fieldType || "").toUpperCase();
+      return ["DATE", "DATETIME", "TIMESTAMP", "TIME"].some((token) => type.includes(token));
+    });
+    const named = candidates.find((field) => {
+      const names = [
+        field.physicalFieldName,
+        field.businessFieldCode,
+        field.businessFieldName,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return /日期|date|time|month|月份|统计日期/.test(names);
+    });
+    return (typed || named)?.physicalFieldName || null;
+  }
+
+  private normalizePositiveInt(value: unknown, fallback: number): number {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+    return Math.floor(parsed);
+  }
+
+  private normalizePreviewPageSize(value: unknown): number {
+    const parsed = this.normalizePositiveInt(value, 100);
+    return Math.min(Math.max(parsed, 20), 500);
+  }
+
+  private normalizePreviewDateValue(value: unknown): string | null {
+    if (value === undefined || value === null || value === "") return null;
+    if (value instanceof Date) return this.formatDateValue(value);
+    const text = String(value).trim();
+    const dateOnly = text.match(/^(\d{4}-\d{2}-\d{2})/);
+    return dateOnly ? dateOnly[1] : text;
+  }
+
+  private formatDatasetRowsForOutput(
+    rows: Record<string, unknown>[],
+    fields: DatasetFieldEntity[],
+    tableName: string,
+  ): Record<string, unknown>[] {
+    const fieldByName = new Map<string, DatasetFieldEntity>();
+    for (const field of fields) {
+      if (!field.physicalFieldName) continue;
+      if (field.sourceTableName && field.sourceTableName !== tableName) continue;
+      fieldByName.set(field.physicalFieldName, field);
+    }
+
+    return rows.map((row) => {
+      const formatted: Record<string, unknown> = { ...row };
+      for (const [key, value] of Object.entries(formatted)) {
+        const field = fieldByName.get(key);
+        if (!this.isDateOutputField(field)) continue;
+        formatted[key] = this.formatDateOutputValue(value, field?.displayFormat);
+      }
+      return formatted;
+    });
+  }
+
+  private isDateOutputField(field?: DatasetFieldEntity): boolean {
+    if (!field) return false;
+    const type = String(field.fieldType || "").toUpperCase();
+    if (type.includes("DATE") || type.includes("TIMESTAMP")) return true;
+    const displayFormat = String(field.displayFormat || "").toUpperCase();
+    return displayFormat.includes("YYYY") && (displayFormat.includes("MM") || displayFormat.includes("DD"));
+  }
+
+  private formatDateOutputValue(value: unknown, displayFormat?: string | null): unknown {
+    if (value === undefined || value === null || value === "") return value;
+    if (value instanceof Date) return this.formatDateValue(value, displayFormat);
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (!text) return value;
+      const directDate = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|\s|T)/);
+      if (!/[T:]/.test(text) && directDate) {
+        return `${directDate[1]}-${directDate[2].padStart(2, "0")}-${directDate[3].padStart(2, "0")}`;
+      }
+      const parsed = new Date(text);
+      if (!Number.isNaN(parsed.getTime())) return this.formatDateValue(parsed, displayFormat);
+      if (directDate) {
+        return `${directDate[1]}-${directDate[2].padStart(2, "0")}-${directDate[3].padStart(2, "0")}`;
+      }
+    }
+    return value;
+  }
+
+  private formatDateValue(date: Date, displayFormat?: string | null): string | null {
+    if (Number.isNaN(date.getTime())) return null;
+    const year = String(date.getFullYear());
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    const hour = String(date.getHours()).padStart(2, "0");
+    const minute = String(date.getMinutes()).padStart(2, "0");
+    const second = String(date.getSeconds()).padStart(2, "0");
+    const template = /Y{2,4}|M{1,2}|D{1,2}/i.test(displayFormat || "") ? String(displayFormat) : "YYYY-MM-DD";
+    return template
+      .replace(/YYYY/g, year)
+      .replace(/MM/g, month)
+      .replace(/DD/g, day)
+      .replace(/HH/g, hour)
+      .replace(/mm/g, minute)
+      .replace(/ss/g, second);
+  }
+
+  private quoteIdent(value: string): string {
+    return '"' + String(value).replace(/"/g, '""') + '"';
+  }
+
+  private normalizeMeasureAggregation(value: unknown, fallback = "SUM") {
+    const agg = String(value || fallback).trim().toUpperCase();
+    return ["SUM", "COUNT", "AVG", "MAX", "MIN"].includes(agg) ? agg : fallback;
+  }
+
+  private isRatioMeasure(measure: any) {
+    const kind = String(measure?.metricKind || "").toLowerCase();
+    const aggregation = String(measure?.aggregation || "").toUpperCase();
+    return (kind === "ratio" || aggregation === "RATIO")
+      && !!measure?.numeratorField
+      && !!measure?.denominatorField;
+  }
+
+  private ratioMultiplier(measure: any) {
+    const explicit = Number(measure?.ratioMultiplier);
+    if (Number.isFinite(explicit)) return explicit;
+    const unit = String(measure?.unit || measure?.unitSuffix || "");
+    return unit.includes("%") ? 100 : 1;
+  }
+
+  private buildMeasureSelectSQL(measure: any, colExpr: (field: string) => string) {
+    const alias = String(measure?.alias || measure?.field || "value");
+    if (this.isRatioMeasure(measure)) {
+      const numeratorAgg = this.normalizeMeasureAggregation(measure.numeratorAggregation, "SUM");
+      const denominatorAgg = this.normalizeMeasureAggregation(measure.denominatorAggregation, "SUM");
+      const numeratorExpr = numeratorAgg + "(" + colExpr(String(measure.numeratorField)) + ")";
+      const denominatorExpr = denominatorAgg + "(" + colExpr(String(measure.denominatorField)) + ")";
+      const baseExpr = "COALESCE((" + numeratorExpr + ") / NULLIF((" + denominatorExpr + "), 0), 0)";
+      const multiplier = this.ratioMultiplier(measure);
+      const expr = multiplier === 1 ? baseExpr : baseExpr + " * " + String(multiplier);
+      return expr + " AS " + this.quoteIdent(alias);
+    }
+    const aggFn = this.normalizeMeasureAggregation(measure?.aggregation, "SUM");
+    if (aggFn === "COUNT") return "COUNT(*) AS " + this.quoteIdent(alias);
+    return aggFn + "(" + colExpr(String(measure.field)) + ") AS " + this.quoteIdent(alias);
   }
 
   async queryDataset(datasetId: string, payload: DatasetQueryPayload) {
 const dataset = await this.getDataset(datasetId);
+    const fields = await this.datasetFieldRepository.find({ where: { datasetId }, order: { sortNo: "ASC", createdAt: "ASC" } });
     const tables = await this.getAvailableTables(dataset);
     const tableName = payload.tableName || tables[0];
     if (!tableName) return { datasetId, tableName: "", rows: [], total: 0 };
@@ -493,53 +741,54 @@ const dataset = await this.getDataset(datasetId);
     const whereParts: string[] = [];
     const whereParams: unknown[] = [];
     let paramIdx = 1;
+    const quoteIdent = (value: string) => '"' + String(value).replace(/"/g, '""') + '"';
+    const colExpr = (field: string) => '"t0".' + quoteIdent(field);
     for (const f of filters) {
       if (f.value === undefined || f.value === null || f.value === "") continue;
       if (Array.isArray(f.value) && f.value.length === 2) {
         // Date range filter: field BETWEEN start AND end
-        whereParts.push('"' + f.field + '"::date >= $' + paramIdx + '::date AND "' + f.field + '"::date <= $' + (paramIdx + 1) + '::date');
+        whereParts.push(colExpr(f.field) + '::date >= $' + paramIdx + '::date AND ' + colExpr(f.field) + '::date <= $' + (paramIdx + 1) + '::date');
         whereParams.push(f.value[0], f.value[1]);
         paramIdx += 2;
       } else {
         // Text match filter: field ILIKE %value%
-        whereParts.push('"' + f.field + '" ILIKE $' + paramIdx);
+        whereParts.push(colExpr(f.field) + ' ILIKE $' + paramIdx);
         whereParams.push("%" + String(f.value) + "%");
         paramIdx++;
       }
     }
+    const rowPermission = await this.applyDatasetRowPermissionWhere(datasetId, payload, whereParts, whereParams);
     const whereClause = whereParts.length > 0 ? " WHERE " + whereParts.join(" AND ") : "";
     const client = new Client({ connectionString: process.env["DATABASE_URL"] });
     await client.connect();
     try {
       if (dimensions.length === 0 && measures.length === 0) {
         const limit = Math.min(payload.limit || 500, 2000);
-        const result = await client.query(`SELECT * FROM "${pgTable}"${whereClause} LIMIT ${limit}`, whereParams);
-        const rows = result.rows.map((r: Record<string, unknown>) => r);
-        return { datasetId, tableName, rows, total: rows.length };
+        const result = await client.query(`SELECT "t0".* FROM "${pgTable}" AS "t0"${whereClause} LIMIT ${limit}`, whereParams);
+        const rows = this.formatDatasetRowsForOutput(
+          result.rows.map((r: Record<string, unknown>) => r),
+          fields,
+          tableName,
+        );
+        return { datasetId, tableName, rows, total: rows.length, rowPermission };
       }
       if (dimensions.length === 0) {
-        const aggExprs = measures.map((m) => {
-          const aggFn = (m.aggregation || "SUM").toUpperCase();
-          const alias = m.alias || `${aggFn}_${m.field}`;
-          if (aggFn === "COUNT") return `COUNT(*) AS "${alias}"`;
-          return `${aggFn}("${m.field}") AS "${alias}"`;
-        });
-        const sql = `SELECT ${aggExprs.join(", ")} FROM "${pgTable}"${whereClause}`;
+        const aggExprs = measures.map((m) => this.buildMeasureSelectSQL({
+          alias: m.alias || `${this.normalizeMeasureAggregation(m.aggregation, "SUM")}_${m.field}`,
+          ...m,
+        }, colExpr));
+        const sql = `SELECT ${aggExprs.join(", ")} FROM "${pgTable}" AS "t0"${whereClause}`;
         const result = await client.query(sql, whereParams);
-        return { datasetId, tableName, rows: result.rows, total: result.rows.length };
+        return { datasetId, tableName, rows: result.rows, total: result.rows.length, rowPermission };
       }
-      const dimCols = dimensions.map((d) => `"${d}"`);
-      const aggExprs = measures.map((m) => {
-        const aggFn = (m.aggregation || "SUM").toUpperCase();
-        const alias = m.alias || m.field;
-        if (aggFn === "COUNT") return `COUNT(*) AS "${alias}"`;
-        return `${aggFn}("${m.field}") AS "${alias}"`;
-      });
+      const dimCols = dimensions.map((d) => colExpr(d));
+      const aggExprs = measures.map((m) => this.buildMeasureSelectSQL({ alias: m.alias || m.field, ...m }, colExpr));
 const selectCols = [...dimCols, ...aggExprs].join(", ");
       const groupBy = dimCols.join(", ");
-      const sql = `SELECT ${selectCols} FROM "${pgTable}"${whereClause} GROUP BY ${groupBy} ORDER BY ${groupBy}`;
+      const sql = `SELECT ${selectCols} FROM "${pgTable}" AS "t0"${whereClause} GROUP BY ${groupBy} ORDER BY ${groupBy}`;
 const result = await client.query(sql, whereParams);
-      return { datasetId, tableName, rows: result.rows, total: result.rows.length };
+      const rows = this.formatDatasetRowsForOutput(result.rows, fields, tableName);
+      return { datasetId, tableName, rows, total: rows.length, rowPermission };
     } finally { await client.end(); }
   }
 
@@ -571,21 +820,30 @@ const result = await client.query(sql, whereParams);
     return { datasetId, rowCount, dateRange };
   }
 
-  async getFullData(datasetId: string, tableName?: string, page = 1, pageSize = 500) {
+  async getFullData(datasetId: string, tableName?: string, page = 1, pageSize = 500, userId?: string) {
     const dataset = await this.getDataset(datasetId);
     const tables = await this.getAvailableTables(dataset);
     const effectiveTable = tableName || tables[0];
     if (!effectiveTable) return { datasetId, tableName: "", rows: [], total: 0, page, pageSize };
     const pgTable = this.ingestion.getIngestedTableName(datasetId, effectiveTable);
+    const whereParts: string[] = [];
+    const params: unknown[] = [];
+    const rowPermission = await this.applyDatasetRowPermissionWhere(
+      datasetId,
+      { userId },
+      whereParts,
+      params,
+    );
+    const whereClause = whereParts.length > 0 ? " WHERE " + whereParts.join(" AND ") : "";
     const client = new Client({ connectionString: process.env["DATABASE_URL"] });
     await client.connect();
     try {
-      const countResult = await client.query(`SELECT COUNT(*) AS cnt FROM "${pgTable}"`);
+      const countResult = await client.query(`SELECT COUNT(*) AS cnt FROM "${pgTable}" AS "t0"${whereClause}`, params);
       const total = parseInt(countResult.rows[0]?.cnt ?? "0", 10);
       const offset = (page - 1) * pageSize;
-      const dataResult = await client.query(`SELECT * FROM "${pgTable}" LIMIT ${pageSize} OFFSET ${offset}`);
+      const dataResult = await client.query(`SELECT "t0".* FROM "${pgTable}" AS "t0"${whereClause} LIMIT ${pageSize} OFFSET ${offset}`, params);
       const rows = dataResult.rows.map((r: Record<string, unknown>) => r);
-      return { datasetId, tableName: effectiveTable, rows, total, page, pageSize };
+      return { datasetId, tableName: effectiveTable, rows, total, page, pageSize, rowPermission };
     } finally { await client.end(); }
   }
 
@@ -605,6 +863,8 @@ const result = await client.query(sql, whereParams);
         isGroupable: field.isGroupable ?? entity.isGroupable,
         isAggregatable: field.isAggregatable ?? entity.isAggregatable,
         defaultAggType: field.defaultAggType ?? entity.defaultAggType,
+        displayFormat: field.displayFormat ?? entity.displayFormat,
+        numberFormat: field.numberFormat ?? entity.numberFormat,
         isHidden: field.isHidden ?? entity.isHidden,
       });
       updated.push(await this.datasetFieldRepository.save(entity));
@@ -658,7 +918,7 @@ const result = await client.query(sql, whereParams);
 
   async validateComputedField(payload: ValidateComputedFieldDto) {
     this.validateFormula(payload.formulaExpr);
-    return { valid: true, message: "��ʽ�﷨��ȷ" };
+    return { valid: true, message: "公式语法正确" };
   }
 
   // ========== Sync Tasks ==========
@@ -686,7 +946,7 @@ const result = await client.query(sql, whereParams);
     return tableNames;
   }
 
-  private async ensureFileDataset(source: DataSourceEntity, sheets: ParsedFileSheet[]) {
+  private async ensureFileDataset(source: DataSourceEntity, sheets: ParsedFileSheet[]): Promise<DatasetEntity> {
     const datasetCode = `${source.sourceCode}_dataset`;
     let dataset = await this.datasetRepository.findOne({ where: { datasetCode } });
     if (!dataset) {
@@ -696,18 +956,260 @@ const result = await client.query(sql, whereParams);
       dataset.status = DatasetStatus.ACTIVE; dataset.latestDataAt = new Date();
       dataset = await this.datasetRepository.save(dataset);
     }
-    let sortNo = 1;
+    await this.ensureFileDatasetFields(dataset, sheets);
+    return dataset;
+  }
+
+  private async ensureFileDatasetFields(dataset: DatasetEntity, sheets: ParsedFileSheet[]) {
+    let sortNo = await this.getMaxSortNo(dataset.id);
     for (const sheet of sheets) {
       for (const column of sheet.columns) {
         const fieldType = this.mapFileType(column.type);
         const isNumeric = ["INTEGER", "DECIMAL", "FLOAT"].includes(fieldType);
         const exists = await this.datasetFieldRepository.findOne({ where: { datasetId: dataset.id, physicalFieldName: column.name, sourceTableName: sheet.sheetName } });
         if (exists) continue;
-        const field = this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: column.name, businessFieldCode: column.name, businessFieldName: column.name, fieldType, sourceTableName: sheet.sheetName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, isHidden: false, sortNo, status: CommonStatus.ACTIVE });
+        const field = this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: column.name, businessFieldCode: column.name, businessFieldName: column.name, fieldType, sourceTableName: sheet.sheetName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, displayFormat: this.defaultDisplayFormat(fieldType), numberFormat: this.defaultNumberFormat(fieldType), isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE });
         await this.datasetFieldRepository.save(field);
-        sortNo++;
       }
     }
+  }
+
+  private defaultDisplayFormat(fieldType: string): string | null {
+    return ["DATE", "DATETIME", "TIMESTAMP"].includes(fieldType) ? "YYYY-MM-DD" : null;
+  }
+
+  private defaultNumberFormat(fieldType: string): string | null {
+    return ["INTEGER", "DECIMAL", "FLOAT"].includes(fieldType) ? "0,0.00" : null;
+  }
+
+  private displayFileName(config: Record<string, unknown>, source: DataSourceEntity): string {
+    const rawName = typeof config.fileName === "string" && config.fileName.trim()
+      ? config.fileName
+      : source.sourceName;
+    return this.repairMojibake(rawName);
+  }
+
+  private repairMojibake(value: string): string {
+    if (!value) return value;
+    const candidates = [value];
+    if (/[\u0080-\u00ff]/.test(value)) {
+      candidates.push(Buffer.from(value, "latin1").toString("utf8"));
+    }
+    return candidates.reduce((best, item) => (
+      this.readabilityScore(item) > this.readabilityScore(best) ? item : best
+    ), value);
+  }
+
+  private readabilityScore(value: string): number {
+    let score = 0;
+    for (const char of value) {
+      if (/[\u4e00-\u9fa5]/.test(char)) score += 4;
+      else if (/[a-zA-Z0-9_.\-()\[\]\s]/.test(char)) score += 1;
+      else if (char === "\uFFFD") score -= 8;
+      else if (/[\u0080-\u009f]/.test(char)) score -= 6;
+      else if (["\u00c3", "\u00c2", "\u00e6", "\u00e8", "\u00e5"].includes(char)) score -= 2;
+    }
+    return score;
+  }
+
+  private readExcelCellValue(cell: XLSX.CellObject | undefined): unknown {
+    if (!cell || cell.v === undefined || cell.v === null) return null;
+    const displayDate = this.parseDisplayedExcelDate(cell.w);
+    if (this.isExcelDateCell(cell) && displayDate) return displayDate;
+    if (cell.v instanceof Date) return this.formatExcelDate(cell.v);
+    if (typeof cell.v === "number" && this.isExcelDateCell(cell)) {
+      const dateParts = XLSX.SSF.parse_date_code(cell.v);
+      if (dateParts) return this.formatExcelDateParts(dateParts);
+    }
+    return cell.v;
+  }
+
+  private isExcelDateCell(cell: XLSX.CellObject): boolean {
+    if (cell.t === "d") return true;
+    const format = String((cell as XLSX.CellObject & { z?: string }).z ?? "").toLowerCase();
+    if (/[ymd年月日]/.test(format)) return true;
+    const displayValue = String(cell.w ?? "");
+    return /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(displayValue)
+      || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(displayValue);
+  }
+
+  private formatExcelDate(date: Date): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  private formatExcelDateParts(parts: { y: number; m: number; d: number }): string {
+    const month = String(parts.m).padStart(2, "0");
+    const day = String(parts.d).padStart(2, "0");
+    return `${parts.y}-${month}-${day}`;
+  }
+
+  private parseDisplayedExcelDate(value: string | undefined): string | null {
+    if (!value) return null;
+    const normalized = value.trim().replace(/\//g, "-");
+    const ymd = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (ymd) {
+      return `${ymd[1]}-${ymd[2].padStart(2, "0")}-${ymd[3].padStart(2, "0")}`;
+    }
+    const mdy = normalized.match(/^(\d{1,2})-(\d{1,2})-(\d{2,4})$/);
+    if (mdy) {
+      const year = mdy[3].length === 2 ? `20${mdy[3]}` : mdy[3];
+      return `${year}-${mdy[1].padStart(2, "0")}-${mdy[2].padStart(2, "0")}`;
+    }
+    return null;
+  }
+
+  private parseFileSheets(filePath: string): ParsedFileSheetWithRows[] {
+    const workbook = XLSX.readFile(filePath, { cellDates: true });
+    const parsedSheets: ParsedFileSheetWithRows[] = [];
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      const range = XLSX.utils.decode_range(sheet["!ref"] || "A1:A1");
+      const headerRow = Array.from({ length: range.e.c - range.s.c + 1 }, (_item, offset) => {
+        const colIndex = range.s.c + offset;
+        const cell = sheet[XLSX.utils.encode_cell({ r: range.s.r, c: colIndex })];
+        return String(this.readExcelCellValue(cell) || `column_${offset + 1}`).trim();
+      });
+      if (headerRow.length === 0 || headerRow.every((name) => !name)) continue;
+      const dataRows: Record<string, unknown>[] = [];
+      for (let rowIndex = range.s.r + 1; rowIndex <= range.e.r; rowIndex += 1) {
+        const record: Record<string, unknown> = {};
+        headerRow.forEach((columnName, columnOffset) => {
+          const colIndex = range.s.c + columnOffset;
+          const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex, c: colIndex })];
+          record[columnName] = this.readExcelCellValue(cell);
+        });
+        if (Object.values(record).some((value) => value !== null && value !== "")) {
+          dataRows.push(record);
+        }
+      }
+      const sampleRow = dataRows[0] ?? null;
+      const columns = headerRow.map((colName: string) => {
+        const sampleVal = sampleRow ? sampleRow[colName] : null;
+        return { name: String(colName), type: this.inferFileFieldType(sampleVal), sampleValue: sampleVal };
+      });
+      parsedSheets.push({ sheetName, rowCount: dataRows.length, columns, rows: dataRows });
+    }
+    return parsedSheets;
+  }
+
+  private stripSheetRows(sheets: ParsedFileSheetWithRows[]): ParsedFileSheet[] {
+    return sheets.map((sheet) => ({
+      sheetName: sheet.sheetName,
+      rowCount: sheet.rowCount,
+      columns: sheet.columns,
+    }));
+  }
+
+  private getParsedSheetsFromConfig(config: Record<string, unknown>): ParsedFileSheet[] {
+    const sheets = (config.sheets as ParsedFileSheet[]) ?? [];
+    return Array.isArray(sheets) ? sheets.filter((sheet) => !!sheet?.sheetName) : [];
+  }
+
+  private isFileSourceType(srcType?: string): boolean {
+    return srcType === "excel" || srcType === "csv";
+  }
+
+  private async refreshExcelDatasetContent(
+    source: DataSourceEntity,
+    dataset: DatasetEntity,
+    tableNames?: string[],
+    parsedSheets?: ParsedFileSheetWithRows[],
+  ) {
+    const config = source.configJson as Record<string, unknown>;
+    const selected = new Set((tableNames ?? []).filter(Boolean));
+    const parsed = parsedSheets ?? this.loadExcelRowsForSource(config);
+    const sheetsToSync = selected.size > 0 ? parsed.filter((sheet) => selected.has(sheet.sheetName)) : parsed;
+    if (sheetsToSync.length === 0) {
+      await this.ensureFileDatasetFields(dataset, this.getParsedSheetsFromConfig(config));
+      return;
+    }
+    await this.ensureFileDatasetFields(dataset, this.stripSheetRows(sheetsToSync));
+    for (const sheet of sheetsToSync) {
+      const columnsForIngestion = sheet.columns.map((column) => ({ name: column.name, type: column.type }));
+      await this.ingestion.ingestRows(dataset.id, sheet.sheetName, columnsForIngestion, sheet.rows);
+    }
+    dataset.status = DatasetStatus.ACTIVE;
+    dataset.latestDataAt = new Date();
+    await this.datasetRepository.save(dataset);
+  }
+
+  private loadExcelRowsForSource(config: Record<string, unknown>): ParsedFileSheetWithRows[] {
+    const filePath = config.filePath as string | undefined;
+    if (filePath && fs.existsSync(filePath)) {
+      return this.parseFileSheets(filePath);
+    }
+    return this.getParsedSheetsFromConfig(config).map((sheet) => ({
+      ...sheet,
+      rows: [],
+    }));
+  }
+
+  private async applyDatasetRowPermissionWhere(
+    datasetId: string,
+    payload: {
+      userId?: string;
+      simulateUserId?: string;
+      dashboardId?: string;
+      chartId?: string;
+    },
+    whereParts: string[],
+    params: unknown[],
+  ) {
+    const userId = payload.simulateUserId || payload.userId;
+    if (!userId) return undefined;
+    if (!this.permissionResolverService) {
+      throw new Error("行权限解析服务未初始化，已拒绝返回未授权数据");
+    }
+
+    const fieldIndex = await this.getDatasetFieldIndex(datasetId);
+    const resolved = await this.permissionResolverService.resolveRowPermission({
+      userId,
+      datasetId,
+      dashboardId: payload.dashboardId,
+      chartId: payload.chartId,
+      tableAlias: "t0",
+      availableFields: fieldIndex.availableFields,
+      fieldMap: fieldIndex.fieldMap,
+      startParamIndex: params.length + 1,
+    });
+
+    if (resolved.whereSql) whereParts.push(resolved.whereSql);
+    params.push(...resolved.params);
+
+    return {
+      denied: resolved.denied,
+      matchedRules: resolved.matchedRules,
+    };
+  }
+
+  private async getDatasetFieldIndex(datasetId: string): Promise<{
+    availableFields: string[];
+    fieldMap: Record<string, string>;
+  }> {
+    const fields = await this.datasetFieldRepository.find({
+      where: { datasetId },
+      select: { physicalFieldName: true, businessFieldCode: true, businessFieldName: true } as any,
+    });
+    const fieldCodes = new Set<string>();
+    const fieldMap: Record<string, string> = {};
+    for (const field of fields) {
+      const physicalField = field.physicalFieldName;
+      if (!physicalField) continue;
+      fieldCodes.add(physicalField);
+      fieldMap[physicalField] = physicalField;
+      if (field.businessFieldCode) {
+        fieldCodes.add(field.businessFieldCode);
+        fieldMap[field.businessFieldCode] = physicalField;
+      }
+      if (field.businessFieldName) {
+        fieldCodes.add(field.businessFieldName);
+        fieldMap[field.businessFieldName] = physicalField;
+      }
+    }
+    return { availableFields: [...fieldCodes], fieldMap };
   }
 
   private inferFileFieldType(value: unknown): string {
@@ -748,7 +1250,7 @@ const result = await client.query(sql, whereParams);
 
   private validateFormula(formula: string) {
     if (!formula || formula.trim().length === 0) throw new BadRequestException("Formula cannot be empty");
-    if (formula.includes(";") || formula.includes("DROP") || formula.includes("DELETE")) throw new BadRequestException("��ʽ��������ȫ��");
+    if (formula.includes(";") || formula.includes("DROP") || formula.includes("DELETE")) throw new BadRequestException("公式包含不安全内容");
   }
 
   async onModuleInit() {

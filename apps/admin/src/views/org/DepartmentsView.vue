@@ -9,6 +9,7 @@
             v-if="deptTreeData.length > 0"
             :tree-data="deptTreeData"
             :default-expand-all="true"
+            v-model:selectedKeys="selectedDeptKeys"
             @select="handleTreeSelect"
           />
           <a-empty v-else description="暂无部门" />
@@ -17,6 +18,9 @@
       <a-col :span="18">
         <a-card :bordered="false">
           <div class="toolbar">
+            <div class="selected-hint">
+              {{ selectedDeptName ? '当前：' + selectedDeptName : '全部部门' }}
+            </div>
             <a-button type="primary" @click="showAddModal">
               <template #icon><PlusOutlined /></template>
               新增部门
@@ -32,13 +36,19 @@
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'status'">
-                <a-tag :color="record.status === 'ACTIVE' ? 'green' : 'red'">
-                  {{ record.status === 'ACTIVE' ? '正常' : '停用' }}
+                <a-tag :color="isActiveStatus(record.status) ? 'green' : 'red'">
+                  {{ isActiveStatus(record.status) ? '正常' : '停用' }}
                 </a-tag>
               </template>
               <template v-if="column.key === 'action'">
                 <a-space>
                   <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
+                  <a-popconfirm
+                    :title="isActiveStatus(record.status) ? '确定停用该部门？' : '确定启用该部门？'"
+                    @confirm="handleToggleStatus(record)"
+                  >
+                    <a-button type="link" size="small">{{ isActiveStatus(record.status) ? '停用' : '启用' }}</a-button>
+                  </a-popconfirm>
                   <a-popconfirm title="确定删除该部门?" @confirm="handleDelete(record)">
                     <a-button type="link" size="small" danger>删除</a-button>
                   </a-popconfirm>
@@ -87,11 +97,14 @@ import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import type { Department } from '@/types/data-center';
 import PageHeader from '../components/PageHeader.vue';
-import { get, post, put, patch } from '@/utils/request';
+import { del, get, post, put, patch } from '@/utils/request';
 
 const loading = ref(false);
+const allDeptList = ref<Department[]>([]);
 const deptList = ref<Department[]>([]);
 const deptTreeData = ref<any[]>([]);
+const selectedDeptKeys = ref<string[]>([]);
+const selectedDeptName = ref('');
 
 const columns = [
   { title: '部门编码', dataIndex: 'deptCode', key: 'deptCode' },
@@ -146,8 +159,9 @@ async function fetchData() {
   loading.value = true;
   try {
     const result = await get<{ list: Department[]; total: number }>('/api/admin/departments?pageNo=1&pageSize=100');
-    deptList.value = result.list;
+    allDeptList.value = result.list;
     deptTreeData.value = buildTreeData(result.list);
+    applyDeptFilter();
   } catch (error) {
     message.error('操作失败');
   } finally {
@@ -156,10 +170,36 @@ async function fetchData() {
 }
 
 function handleTreeSelect(selectedKeys: any[]) {
-  if (selectedKeys.length > 0) {
-    const id = selectedKeys[0];
-    // Filter list to show selected dept and children
+  selectedDeptKeys.value = selectedKeys.map(String);
+  applyDeptFilter();
+}
+
+function applyDeptFilter() {
+  const selectedId = selectedDeptKeys.value[0];
+  if (!selectedId) {
+    deptList.value = allDeptList.value;
+    selectedDeptName.value = '';
+    return;
   }
+
+  const allowedIds = new Set<string>([selectedId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    allDeptList.value.forEach((dept) => {
+      if (dept.parentId && allowedIds.has(dept.parentId) && !allowedIds.has(dept.id)) {
+        allowedIds.add(dept.id);
+        changed = true;
+      }
+    });
+  }
+
+  selectedDeptName.value = allDeptList.value.find((dept) => dept.id === selectedId)?.deptName || '';
+  deptList.value = allDeptList.value.filter((dept) => allowedIds.has(dept.id));
+}
+
+function isActiveStatus(status: string) {
+  return String(status).toLowerCase() === 'active';
 }
 
 function showAddModal() {
@@ -207,8 +247,27 @@ function handleModalCancel() {
 
 async function handleDelete(record: Department) {
   try {
-    await patch(`/api/admin/departments/${record.id}/disable`);
-    message.success('部门已停用');
+    await del(`/api/admin/departments/${record.id}`);
+    message.success('部门已删除');
+    if (selectedDeptKeys.value.includes(record.id)) {
+      selectedDeptKeys.value = [];
+      selectedDeptName.value = '';
+    }
+    fetchData();
+  } catch (error) {
+    message.error('删除失败');
+  }
+}
+
+async function handleToggleStatus(record: Department) {
+  try {
+    if (isActiveStatus(record.status)) {
+      await patch(`/api/admin/departments/${record.id}/disable`);
+      message.success('部门已停用');
+    } else {
+      await patch(`/api/admin/departments/${record.id}/enable`);
+      message.success('部门已启用');
+    }
     fetchData();
   } catch (error) {
     message.error('操作失败');
@@ -223,7 +282,12 @@ onMounted(() => {
 <style scoped>
 .toolbar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
   margin-bottom: 16px;
+}
+
+.selected-hint {
+  color: #595959;
 }
 </style>

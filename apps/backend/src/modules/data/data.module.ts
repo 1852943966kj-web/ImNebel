@@ -12,9 +12,11 @@ import {
 import { DataController } from "./data.controller";
 import { DataService } from "./data.service";
 import { IngestionService } from "./ingestion.service";
+import { PermissionModule } from "../permission/permission.module";
 
 @Module({
   imports: [
+    PermissionModule,
     TypeOrmModule.forFeature([
       DataSourceEntity,
       DatasetEntity,

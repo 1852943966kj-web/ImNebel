@@ -4,6 +4,7 @@ import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { CreateComputedFieldDto } from './dto/create-computed-field.dto';
 import { CreateDatasetDto } from './dto/create-dataset.dto';
 import { CreateDataSourceDto } from './dto/create-data-source.dto';
@@ -79,7 +80,7 @@ export class DataController {
       if (allowed.includes(ext)) {
         cb(null, true);
       } else {
-        cb(new Error('浠呮敮鎸?.xlsx / .xls / .csv 鏍煎紡'), false);
+        cb(new Error('仅支持 .xlsx / .xls / .csv 格式'), false);
       }
     },
     limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
@@ -140,13 +141,23 @@ export class DataController {
   }
 
   @Get('datasets/:id/preview')
-  previewDataset(@Param('id') id: string, @Query('tableName') tableName?: string) {
-    return this.dataService.previewDataset(id, tableName);
+  previewDataset(
+    @Param('id') id: string,
+    @Query('tableName') tableName?: string,
+    @Query('previewMode') previewMode?: string,
+    @Query('pageNo') pageNo?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.dataService.previewDataset(id, tableName, { previewMode, pageNo: Number(pageNo), pageSize: Number(pageSize) });
   }
 
   @Post('datasets/:id/query')
-  queryDataset(@Param('id') id: string, @Body() payload: Record<string, unknown>) {
-    return this.dataService.queryDataset(id, payload);
+  queryDataset(
+    @Param('id') id: string,
+    @Body() payload: Record<string, unknown>,
+    @CurrentUser('userId') userId: string,
+  ) {
+    return this.dataService.queryDataset(id, { ...(payload || {}), userId } as any);
   }
 
   @Get('datasets/:id/full-data')
@@ -155,12 +166,14 @@ export class DataController {
     @Query('tableName') tableName?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @CurrentUser('userId') userId?: string,
   ) {
     return this.dataService.getFullData(
       id,
       tableName,
       page ? parseInt(page, 10) || 1 : 1,
       pageSize ? parseInt(pageSize, 10) || 500 : 500,
+      userId,
     );
   }
 

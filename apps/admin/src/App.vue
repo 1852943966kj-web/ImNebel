@@ -1,5 +1,5 @@
 <template>
-  <a-layout class="app-layout" v-if="!isLoginPage">
+  <a-layout :class="['app-layout', { 'app-layout--workspace': isWorkspaceRoute }]" v-if="!isLoginPage">
     <!-- 左侧导航栏 -->
     <a-layout-sider
       v-model:collapsed="collapsed"
@@ -127,7 +127,7 @@
       </a-layout-header>
 
       <!-- 内容主体 -->
-      <a-layout-content class="app-content">
+      <a-layout-content :class="['app-content', { 'app-content--workspace': isWorkspaceRoute }]">
         <router-view />
       </a-layout-content>
     </a-layout>
@@ -167,6 +167,12 @@ const openKeys = ref<string[]>([]);
 
 // 判断是否为登录页
 const isLoginPage = computed(() => route.path === '/login');
+const isWorkspaceRoute = computed(
+  () =>
+    route.name === 'DashboardEditor' ||
+    route.name === 'DashboardPreview' ||
+    route.name === 'AnalysisTableEditor',
+);
 
 // 当前页面标题
 const currentTitle = computed(() => (route.meta?.title as string) || '');
@@ -370,5 +376,26 @@ function handleLogout() {
 .app-content {
   margin: 20px;
   min-height: calc(100vh - 52px - 40px);
+}
+
+.app-content--workspace {
+  margin: 0;
+  height: calc(100dvh - 52px);
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  .app-layout--workspace .app-sider {
+    display: none;
+  }
+
+  .app-layout--workspace > .ant-layout {
+    margin-left: 0 !important;
+  }
+
+  .app-layout--workspace .app-header {
+    padding: 0 12px;
+  }
 }
 </style>

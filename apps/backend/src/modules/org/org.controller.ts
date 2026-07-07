@@ -23,6 +23,11 @@ export class OrgController {
     return this.orgService.getUsers(query);
   }
 
+  @Post('org/internal-bi-accounts/ensure')
+  ensureInternalBiAccounts() {
+    return this.orgService.ensureInternalBiAccounts();
+  }
+
   @Post('users')
   createUser(@Body() payload: CreateUserDto) {
     return this.orgService.createUser(payload);
@@ -36,6 +41,16 @@ export class OrgController {
   @Patch('users/:id/disable')
   disableUser(@Param('id') id: string) {
     return this.orgService.disableUser(id);
+  }
+
+  @Patch('users/:id/enable')
+  enableUser(@Param('id') id: string) {
+    return this.orgService.enableUser(id);
+  }
+
+  @Delete('users/:id')
+  deleteUser(@Param('id') id: string) {
+    return this.orgService.deleteUser(id);
   }
 
   @Get('departments')
@@ -63,6 +78,16 @@ export class OrgController {
     return this.orgService.disableDepartment(id);
   }
 
+  @Patch('departments/:id/enable')
+  enableDepartment(@Param('id') id: string) {
+    return this.orgService.enableDepartment(id);
+  }
+
+  @Delete('departments/:id')
+  deleteDepartment(@Param('id') id: string) {
+    return this.orgService.deleteDepartment(id);
+  }
+
   @Get('roles')
   getRoles() {
     return this.orgService.getRoles();
@@ -81,6 +106,16 @@ export class OrgController {
   @Patch('roles/:id/disable')
   disableRole(@Param('id') id: string) {
     return this.orgService.disableRole(id);
+  }
+
+  @Patch('roles/:id/enable')
+  enableRole(@Param('id') id: string) {
+    return this.orgService.enableRole(id);
+  }
+
+  @Delete('roles/:id')
+  deleteRole(@Param('id') id: string) {
+    return this.orgService.deleteRole(id);
   }
 
   @Get('user-owner-relations')

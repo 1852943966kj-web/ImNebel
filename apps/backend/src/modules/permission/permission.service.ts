@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import {
   DashboardAccessRuleEntity,
+  CommonStatus,
   DataRuleEntity,
   FieldRuleEntity,
   PermissionChangeLogEntity,
@@ -17,6 +18,50 @@ import { CreateDataRuleDto } from './dto/create-data-rule.dto';
 import { CreateFieldRuleDto } from './dto/create-field-rule.dto';
 import { QueryPermissionPreviewDto } from './dto/query-permission-preview.dto';
 import { SaveRolePermissionsDto } from './dto/save-role-permissions.dto';
+import { PermissionResolverService } from './permission-resolver.service';
+
+type RowPermissionRulePayload = {
+  ruleName?: string;
+  enabled?: boolean;
+  scope?: {
+    type?: string;
+    datasetId?: string;
+    analysisTableId?: string;
+    dashboardId?: string;
+    chartId?: string;
+  };
+  subject?: {
+    type?: string;
+    id?: string;
+  };
+  filter?: {
+    fieldCode?: string;
+    operator?: string;
+    valueSource?: string;
+    value?: unknown;
+    values?: unknown[];
+    ownerType?: string;
+    attribute?: string;
+    allowAll?: boolean;
+  };
+  priority?: number;
+};
+
+type RowPermissionPreviewPayload = {
+  userId: string;
+  datasetId?: string;
+  analysisTableId?: string;
+  dashboardId?: string;
+  chartId?: string;
+  tableAlias?: string;
+  availableFields?: string[];
+  fieldMap?: Record<string, string>;
+};
+
+type ResolveFieldPermissionPayload = {
+  datasetId: string;
+  userId: string;
+};
 
 @Injectable()
 export class PermissionService {
@@ -39,6 +84,7 @@ export class PermissionService {
     private readonly userOwnerRelRepository: Repository<UserOwnerRelEntity>,
     @InjectRepository(PermissionChangeLogEntity)
     private readonly permissionChangeLogRepository: Repository<PermissionChangeLogEntity>,
+    private readonly permissionResolverService?: PermissionResolverService,
   ) {}
 
   async getPermissionTree() {
@@ -150,10 +196,7 @@ export class PermissionService {
   }
 
   async getDataRules(datasetId?: string) {
-    return this.dataRuleRepository.find({
-      where: datasetId ? { datasetId } : {},
-      order: { createdAt: 'DESC' },
-    });
+    return this.getRowPermissionRules({ datasetId });
   }
 
   async createDataRule(datasetId: string, payload: CreateDataRuleDto) {
@@ -180,7 +223,103 @@ export class PermissionService {
       }),
     );
 
-    return saved;
+    return this.toRowPermissionRule(saved);
+  }
+
+  async getRowPermissionRules(query?: {
+    datasetId?: string;
+    analysisTableId?: string;
+    dashboardId?: string;
+    chartId?: string;
+  }) {
+    const where = query?.datasetId ? { datasetId: query.datasetId } : {};
+    const rules = await this.dataRuleRepository.find({
+      where,
+      order: { createdAt: 'DESC' },
+    });
+
+    return rules
+      .filter((rule) => this.isRowRuleVisibleForQuery(rule, query))
+      .map((rule) => this.toRowPermissionRule(rule));
+  }
+
+  async createRowPermissionRule(payload: RowPermissionRulePayload) {
+    const normalized = this.normalizeRowPermissionPayload(payload);
+    const entity = this.dataRuleRepository.create(normalized);
+    const saved = await this.dataRuleRepository.save(entity);
+
+    await this.permissionChangeLogRepository.save(
+      this.permissionChangeLogRepository.create({
+        operatorUserId: '0',
+        changeType: 'row_permission_rule_create',
+        targetType: 'row_permission_rule',
+        targetId: saved.id,
+        beforeSnapshot: {},
+        afterSnapshot: this.toRowPermissionRule(saved),
+      }),
+    );
+
+    return this.toRowPermissionRule(saved);
+  }
+
+  async updateRowPermissionRule(id: string, payload: RowPermissionRulePayload) {
+    const entity = await this.dataRuleRepository.findOne({ where: { id } });
+    if (!entity) throw new NotFoundException('行权限规则不存在');
+
+    const beforeSnapshot = this.toRowPermissionRule(entity);
+    const normalized = this.normalizeRowPermissionPayload(payload);
+    Object.assign(entity, normalized);
+    const saved = await this.dataRuleRepository.save(entity);
+
+    await this.permissionChangeLogRepository.save(
+      this.permissionChangeLogRepository.create({
+        operatorUserId: '0',
+        changeType: 'row_permission_rule_update',
+        targetType: 'row_permission_rule',
+        targetId: saved.id,
+        beforeSnapshot,
+        afterSnapshot: this.toRowPermissionRule(saved),
+      }),
+    );
+
+    return this.toRowPermissionRule(saved);
+  }
+
+  async deleteRowPermissionRule(id: string) {
+    await this.dataRuleRepository.delete({ id });
+
+    await this.permissionChangeLogRepository.save(
+      this.permissionChangeLogRepository.create({
+        operatorUserId: '0',
+        changeType: 'row_permission_rule_delete',
+        targetType: 'row_permission_rule',
+        targetId: id,
+        beforeSnapshot: {},
+        afterSnapshot: {},
+      }),
+    );
+
+    return { success: true };
+  }
+
+  async previewRowPermission(payload: RowPermissionPreviewPayload) {
+    if (!this.permissionResolverService) {
+      throw new BadRequestException('权限解析服务未初始化');
+    }
+    if (!payload.userId) {
+      throw new BadRequestException('权限预览必须选择用户');
+    }
+
+    return this.permissionResolverService.resolveRowPermission({
+      userId: payload.userId,
+      datasetId: payload.datasetId,
+      analysisTableId: payload.analysisTableId,
+      dashboardId: payload.dashboardId,
+      chartId: payload.chartId,
+      tableAlias: payload.tableAlias || 't0',
+      availableFields: payload.availableFields || [],
+      fieldMap: payload.fieldMap,
+    });
   }
 
   async getFieldRules(datasetId?: string) {
@@ -188,6 +327,46 @@ export class PermissionService {
       where: datasetId ? { datasetId } : {},
       order: { createdAt: 'DESC' },
     });
+  }
+
+  async resolveFieldPermissions(payload: ResolveFieldPermissionPayload) {
+    const user = await this.userRepository.findOne({ where: { id: payload.userId } });
+    if (!user) {
+      return { hiddenFields: [], maskRules: [], matchedRules: [] };
+    }
+
+    const [roleRelations, rules] = await Promise.all([
+      this.userRoleRelRepository.find({ where: { userId: payload.userId } }),
+      this.fieldRuleRepository.find({
+        where: { datasetId: payload.datasetId, status: CommonStatus.ACTIVE },
+        order: { createdAt: 'DESC' },
+      }),
+    ]);
+
+    const subjectIds = new Set<string>([payload.userId, '*']);
+    if (user.deptId) subjectIds.add(user.deptId);
+    roleRelations.forEach((item) => subjectIds.add(item.roleId));
+
+    const matchedRules = rules.filter((rule) => {
+      if (rule.subjectType === 'all' || rule.subjectType === '*') return true;
+      return subjectIds.has(rule.subjectId);
+    });
+
+    const hiddenFields = [
+      ...new Set(
+        matchedRules
+          .filter((rule) => rule.accessType === 'hidden')
+          .map((rule) => rule.fieldCode),
+      ),
+    ];
+    const maskRules = matchedRules
+      .filter((rule) => rule.accessType === 'mask')
+      .map((rule) => ({
+        fieldCode: rule.fieldCode,
+        maskPattern: rule.maskPattern,
+      }));
+
+    return { hiddenFields, maskRules, matchedRules };
   }
 
   async createFieldRule(datasetId: string, payload: CreateFieldRuleDto) {
@@ -289,6 +468,17 @@ export class PermissionService {
       return values.includes(rule.subjectId);
     });
 
+    const rowPermission =
+      this.permissionResolverService && query.datasetId
+        ? await this.permissionResolverService.resolveRowPermission({
+            userId: query.userId,
+            datasetId: query.datasetId,
+            dashboardId: query.dashboardId,
+            tableAlias: 't0',
+            availableFields: [...new Set(dataRules.map((rule) => rule.fieldCode).filter(Boolean))],
+          })
+        : null;
+
     return {
       userId: query.userId,
       exists: true,
@@ -296,6 +486,116 @@ export class PermissionService {
       dashboardRules: matchedDashboardRules,
       dataRules: matchedDataRules,
       fieldRules: matchedFieldRules,
+      rowPermission,
     };
+  }
+
+  private normalizeRowPermissionPayload(payload: RowPermissionRulePayload) {
+    const scope = payload.scope || {};
+    const subject = payload.subject || {};
+    const filter = payload.filter || {};
+    const datasetId = String(scope.datasetId || '').trim();
+    const subjectType = String(subject.type || '').trim();
+    const subjectId = String(subject.id || '').trim();
+    const fieldCode = String(filter.fieldCode || '').trim();
+
+    if (!datasetId) throw new BadRequestException('行权限规则必须选择数据集');
+    if (!subjectType) throw new BadRequestException('行权限规则必须选择用户条件类型');
+    if (!subjectId && subjectType !== 'all' && subjectType !== '*') {
+      throw new BadRequestException('行权限规则必须选择用户条件值');
+    }
+    if (!filter.allowAll && !fieldCode) {
+      throw new BadRequestException('行权限规则必须选择筛选字段');
+    }
+
+    const ruleValue: Record<string, unknown> = {
+      name: payload.ruleName || '行权限规则',
+      scope: {
+        type: scope.type || 'dataset',
+        datasetId,
+        analysisTableId: scope.analysisTableId,
+        dashboardId: scope.dashboardId,
+        chartId: scope.chartId,
+      },
+      valueSource: filter.valueSource || 'fixed',
+      value: filter.value,
+      values: filter.values,
+      ownerType: filter.ownerType,
+      attribute: filter.attribute,
+      allowAll: filter.allowAll,
+    };
+
+    Object.keys(ruleValue).forEach((key) => {
+      if (ruleValue[key] === undefined) delete ruleValue[key];
+    });
+
+    return {
+      datasetId,
+      subjectType,
+      subjectId: subjectId || '*',
+      fieldCode: fieldCode || '__allow_all__',
+      operator: filter.operator || 'eq',
+      ruleValue,
+      priority: payload.priority ?? 0,
+      status: payload.enabled === false ? CommonStatus.INACTIVE : CommonStatus.ACTIVE,
+    };
+  }
+
+  private toRowPermissionRule(rule: DataRuleEntity) {
+    const ruleValue = this.asRecord(rule.ruleValue);
+    const scope = this.asRecord(ruleValue.scope) || { type: 'dataset', datasetId: rule.datasetId };
+    const valueSource = String(ruleValue.valueSource || 'fixed');
+    const filter: Record<string, unknown> = {
+      fieldCode: rule.fieldCode,
+      operator: rule.operator,
+      valueSource,
+    };
+
+    if (ruleValue.value !== undefined) filter.value = ruleValue.value;
+    if (ruleValue.values !== undefined) filter.values = ruleValue.values;
+    if (ruleValue.ownerType !== undefined) filter.ownerType = ruleValue.ownerType;
+    if (ruleValue.attribute !== undefined) filter.attribute = ruleValue.attribute;
+    if (ruleValue.allowAll !== undefined) filter.allowAll = ruleValue.allowAll;
+
+    return {
+      id: rule.id,
+      ruleName: String(ruleValue.name || ruleValue.ruleName || rule.id),
+      enabled: rule.status === CommonStatus.ACTIVE,
+      scope,
+      subject: {
+        type: rule.subjectType,
+        id: rule.subjectId,
+      },
+      filter,
+      priority: rule.priority,
+      rawRule: rule,
+    };
+  }
+
+  private isRowRuleVisibleForQuery(rule: DataRuleEntity, query?: {
+    datasetId?: string;
+    analysisTableId?: string;
+    dashboardId?: string;
+    chartId?: string;
+  }) {
+    if (!query) return true;
+    const ruleValue = this.asRecord(rule.ruleValue);
+    const scope = this.asRecord(ruleValue.scope);
+    if (!scope) return true;
+    if (query.analysisTableId && scope.analysisTableId && String(scope.analysisTableId) !== query.analysisTableId) {
+      return false;
+    }
+    if (query.dashboardId && scope.dashboardId && String(scope.dashboardId) !== query.dashboardId) {
+      return false;
+    }
+    if (query.chartId && scope.chartId && String(scope.chartId) !== query.chartId) {
+      return false;
+    }
+    return true;
+  }
+
+  private asRecord(value: unknown): Record<string, any> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return value as Record<string, any>;
   }
 }

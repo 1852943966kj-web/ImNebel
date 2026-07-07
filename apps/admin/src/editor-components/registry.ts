@@ -140,7 +140,6 @@ export const COMPONENT_REGISTRY: Record<string, ComponentRegistryItem> = {
     defaultStyle: { ...DEFAULT_STYLE, width: 300, height: 160 },
     defaultGrid: { x: 2, y: 2, sizeX: 18, sizeY: 10 },
   },
-  decoration: {
   'chart-horizontalBar': {
     id: 100000015,
     component: 'UserView',
@@ -195,7 +194,9 @@ export const COMPONENT_REGISTRY: Record<string, ComponentRegistryItem> = {
     chartType: 'table',
     defaultStyle: { ...DEFAULT_STYLE, width: 600, height: 400 },
     defaultGrid: { x: 2, y: 2, sizeX: 42, sizeY: 22 },
-  },    id: 100000006,
+  },
+  decoration: {
+    id: 100000006,
     component: 'Decoration',
     innerType: 'decoration',
     label: '装饰框',
@@ -271,8 +272,12 @@ export function createComponent(keyOrInnerType: string): EditorComponent | null 
       datasetId: '',
       chartType: 'metricCard',
       title: registry.label || '指标卡',
+      xField: [],
       yFields: [],
+      legendField: '',
       aggregation: 'SUM',
+      filters: [],
+      customStyle: {},
       valueUnit: 'none',
       decimalPlaces: 0,
       valuePrefix: '',
@@ -294,6 +299,7 @@ export function createComponent(keyOrInnerType: string): EditorComponent | null 
       title: '筛选器',
       defaultValue: '',
       options: [],
+      targetMappings: [],
       linkageTargets: [],
     };
   }

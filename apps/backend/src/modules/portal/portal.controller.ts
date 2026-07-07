@@ -27,6 +27,15 @@ export class PortalController {
     return this.portalService.getPortalDashboardData(id, userId, payload ?? {});
   }
 
+  @Post('dashboards/:id/filter-options/:filterId')
+  getPortalDashboardFilterOptions(
+    @Param('id') id: string,
+    @Param('filterId') filterId: string,
+    @CurrentUser('userId') userId: string,
+  ) {
+    return this.portalService.getPortalDashboardFilterOptions(id, filterId, userId);
+  }
+
   @Post('dashboards/:id/favorite')
   toggleFavorite(@Param('id') id: string, @CurrentUser('userId') userId: string) {
     return this.portalService.toggleFavorite(id, userId);

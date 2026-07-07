@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { CreateDashboardDto } from './dto/create-dashboard.dto';
 import { PreviewDashboardDto } from './dto/preview-dashboard.dto';
 import { QueryDashboardsDto } from './dto/query-dashboards.dto';
@@ -45,8 +46,26 @@ export class DashboardController {
   }
 
   @Post(':id/preview')
-  previewDashboard(@Param('id') id: string, @Body() payload: PreviewDashboardDto) {
-    return this.dashboardService.previewDashboard(id, payload);
+  previewDashboard(
+    @Param('id') id: string,
+    @Body() payload: PreviewDashboardDto,
+    @CurrentUser('userId') userId: string,
+  ) {
+    return this.dashboardService.previewDashboard(id, { ...(payload || {}), userId, accessContext: 'adminDesign' } as any);
+  }
+
+  @Post(':id/filter-options/:filterId')
+  getDashboardFilterOptions(
+    @Param('id') id: string,
+    @Param('filterId') filterId: string,
+    @Body() payload: PreviewDashboardDto,
+    @CurrentUser('userId') userId: string,
+  ) {
+    return this.dashboardService.getDashboardFilterOptions(id, filterId, {
+      ...(payload || {}),
+      userId,
+      accessContext: 'adminDesign',
+    } as any);
   }
 
   @Get(':id/versions')

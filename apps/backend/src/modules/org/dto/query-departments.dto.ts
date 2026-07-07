@@ -17,4 +17,12 @@ export class QueryDepartmentsDto {
   @IsOptional()
   @IsString()
   keyword?: string;
+
+  @IsOptional()
+  @IsString()
+  parentId?: string;
+
+  @IsOptional()
+  @IsString()
+  status?: string;
 }

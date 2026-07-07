@@ -50,10 +50,14 @@ export const useDatasetEngine = defineStore('datasetEngine', () => {
     // Route through analysis table if specified
     if (payload.analysisTableId) {
       const result = await queryAnalysisData(payload.analysisTableId, {
+        tableName: payload.tableName,
         dimensions: payload.dimensions || [],
         measures: payload.measures || [],
         filters: payload.filters || [],
+        orderBy: (payload as any).orderBy || [],
         limit: payload.limit || 500,
+        inputNodeId: (payload as any).inputNodeId || undefined,
+        chartInputNodeId: (payload as any).chartInputNodeId || undefined,
       });
       return { ...result, datasetId };
     }

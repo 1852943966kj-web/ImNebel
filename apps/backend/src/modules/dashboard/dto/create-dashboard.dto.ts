@@ -16,8 +16,9 @@ export class CreateDashboardDto {
   @IsString()
   coverImageUrl?: string;
 
+  @IsOptional()
   @IsString()
-  datasetId!: string;
+  datasetId?: string;
 
   @IsOptional()
   @Type(() => Boolean)

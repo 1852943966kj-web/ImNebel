@@ -97,6 +97,7 @@ import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import { get, post, del } from '@/utils/request';
 import { listDashboards } from '@/services/dashboardCenter';
+import { listRoles } from '@/services/permission';
 import type { DashboardSummary } from '@/types/dashboard-center';
 import PageHeader from '../components/PageHeader.vue';
 
@@ -130,19 +131,18 @@ const newRule = reactive({
 
 async function fetchData() {
   try {
-    const safeGet = async (url, fallback) => { try { return await get(url); } catch { return fallback; } };
     const [dashResult, rolesResult, deptsResult, usersResult] = await Promise.all([
-      listDashboards(),
-      safeGet('/api/admin/roles', []),
-      safeGet('/api/admin/departments', []),
-      safeGet('/api/admin/users', []),
+      listDashboards(undefined, undefined, undefined, 1, 500),
+      listRoles(1, 500),
+      get<{ list?: { id: string; deptName: string }[] } | { id: string; deptName: string }[]>('/api/admin/departments?pageNo=1&pageSize=500'),
+      get<{ list?: { id: string; username: string }[] } | { id: string; username: string }[]>('/api/admin/users?pageNo=1&pageSize=500'),
     ]);
     dashboardOptions.value = dashResult.list;
-    roleOptions.value = rolesResult as { id: string; roleName: string }[];
-    deptOptions.value = deptsResult as { id: string; deptName: string }[];
-    userOptions.value = usersResult as { id: string; username: string }[];
-  } catch {
-    /* dashboards list unavailable */
+    roleOptions.value = rolesResult.list;
+    deptOptions.value = Array.isArray(deptsResult) ? deptsResult : (deptsResult.list || []);
+    userOptions.value = Array.isArray(usersResult) ? usersResult : (usersResult.list || []);
+  } catch (error) {
+    message.error(errorMessage(error, '加载看板、角色、部门或用户选项失败，请检查组织与账号接口'));
   }
 }
 
@@ -151,8 +151,9 @@ async function handleDashboardChange() {
   loading.value = true;
   try {
     ruleList.value = await get<AccessRule[]>(`/api/admin/dashboards/${selectedDashboard.value}/access-rules`);
-  } catch {
+  } catch (error) {
     ruleList.value = [];
+    message.error(errorMessage(error, '加载看板访问规则失败'));
   } finally {
     loading.value = false;
   }
@@ -179,7 +180,7 @@ async function handleAddRuleOk() {
     addRuleVisible.value = false;
     handleDashboardChange();
   } catch (error) {
-    message.error('操作失败');
+    message.error(errorMessage(error, '新增看板访问规则失败'));
   } finally {
     addRuleLoading.value = false;
   }
@@ -191,8 +192,13 @@ async function handleDelete(record: AccessRule) {
     message.success('规则已删除');
     handleDashboardChange();
   } catch (error) {
-    message.error('操作失败');
+    message.error(errorMessage(error, '删除看板访问规则失败'));
   }
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
 }
 
 onMounted(() => {

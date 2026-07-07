@@ -5,6 +5,7 @@ import {
   CatalogEntity,
   CategoryEntity,
   CommonStatus,
+  DashboardAccessRuleEntity,
   DashboardEntity,
   DashboardPublishEntity,
   DashboardPublishLogEntity,
@@ -26,6 +27,8 @@ export class PublishService {
     private readonly dashboardPublishRepository: Repository<DashboardPublishEntity>,
     @InjectRepository(DashboardScopeRuleEntity)
     private readonly dashboardScopeRuleRepository: Repository<DashboardScopeRuleEntity>,
+    @InjectRepository(DashboardAccessRuleEntity)
+    private readonly dashboardAccessRuleRepository: Repository<DashboardAccessRuleEntity>,
     @InjectRepository(DashboardPublishLogEntity)
     private readonly publishLogRepository: Repository<DashboardPublishLogEntity>,
   ) {}
@@ -48,24 +51,31 @@ export class PublishService {
     const publish = await this.dashboardPublishRepository.findOne({
       where: { dashboardId },
     });
-    const scopeRules = await this.dashboardScopeRuleRepository.find({
-      where: { dashboardId, status: CommonStatus.ACTIVE },
-      order: { createdAt: 'ASC' },
-    });
+    const [scopeRules, accessRules] = await Promise.all([
+      this.dashboardScopeRuleRepository.find({
+        where: { dashboardId, status: CommonStatus.ACTIVE },
+        order: { createdAt: 'ASC' },
+      }),
+      this.dashboardAccessRuleRepository.find({
+        where: { dashboardId, status: CommonStatus.ACTIVE },
+        order: { createdAt: 'ASC' },
+      }),
+    ]);
+    const visibleRules = this.mergeSubjectRules([...accessRules, ...scopeRules]);
 
     return {
       dashboardId,
-      catalogId: publish?.catalogId ?? 'catalog-ops',
-      categoryId: publish?.categoryId ?? 'category-sales',
+      catalogId: publish?.catalogId ?? null,
+      categoryId: publish?.categoryId ?? null,
       isHomeRecommend: publish?.isHomeRecommend ?? false,
       sortWeight: publish?.sortWeight ?? 0,
       allowExport: publish?.allowExport ?? false,
       inheritDataRule: publish?.inheritDataRule ?? true,
       allowCrossDept: publish?.allowCrossDept ?? false,
       status: publish?.publishStatus ?? DashboardStatus.DRAFT,
-      roleIds: scopeRules.filter((item) => item.subjectType === 'role').map((item) => item.subjectId),
-      deptIds: scopeRules.filter((item) => item.subjectType === 'dept').map((item) => item.subjectId),
-      userIds: scopeRules.filter((item) => item.subjectType === 'user').map((item) => item.subjectId),
+      roleIds: visibleRules.filter((item) => item.subjectType === 'role').map((item) => item.subjectId),
+      deptIds: visibleRules.filter((item) => item.subjectType === 'dept').map((item) => item.subjectId),
+      userIds: visibleRules.filter((item) => item.subjectType === 'user').map((item) => item.subjectId),
     };
   }
 
@@ -78,17 +88,14 @@ export class PublishService {
         dashboardId,
       });
 
-    entity.catalogId = payload.catalogId ?? null;
-    entity.categoryId = payload.categoryId ?? null;
+    entity.catalogId = this.normalizeBigintId(payload.catalogId);
+    entity.categoryId = this.normalizeBigintId(payload.categoryId);
     entity.isHomeRecommend = payload.isHomeRecommend ?? false;
     entity.sortWeight = payload.sortWeight ?? 0;
     entity.allowExport = payload.allowExport ?? dashboard.allowExport;
     entity.inheritDataRule = payload.inheritDataRule ?? true;
     entity.allowCrossDept = payload.allowCrossDept ?? false;
-    entity.publishStatus =
-      (payload.status as DashboardStatus | undefined) ??
-      entity.publishStatus ??
-      DashboardStatus.DRAFT;
+    entity.publishStatus = entity.publishStatus ?? DashboardStatus.DRAFT;
 
     await this.dashboardPublishRepository.save(entity);
     // 使用 find + remove 避免 TypeORM 1.x 复合主键 delete 问题
@@ -98,9 +105,18 @@ export class PublishService {
     if (scopeRules.length) {
       await this.dashboardScopeRuleRepository.remove(scopeRules);
     }
+    const accessRules = await this.dashboardAccessRuleRepository.find({
+      where: { dashboardId },
+    });
+    if (accessRules.length) {
+      await this.dashboardAccessRuleRepository.remove(accessRules);
+    }
     await this.saveScopeRules(dashboardId, 'role', payload.roleIds ?? []);
     await this.saveScopeRules(dashboardId, 'dept', payload.deptIds ?? []);
     await this.saveScopeRules(dashboardId, 'user', payload.userIds ?? []);
+    await this.saveAccessRules(dashboardId, 'role', payload.roleIds ?? []);
+    await this.saveAccessRules(dashboardId, 'dept', payload.deptIds ?? []);
+    await this.saveAccessRules(dashboardId, 'user', payload.userIds ?? []);
 
     return this.getPublishConfig(dashboardId);
   }
@@ -175,6 +191,23 @@ export class PublishService {
     return entity;
   }
 
+  private normalizeBigintId(value?: string | null): string | null {
+    const trimmed = String(value ?? '').trim();
+    return /^\d+$/.test(trimmed) ? trimmed : null;
+  }
+
+  private mergeSubjectRules<T extends { subjectType: string; subjectId: string }>(rules: T[]) {
+    const seen = new Set<string>();
+    const result: T[] = [];
+    for (const rule of rules) {
+      const key = `${rule.subjectType}:${rule.subjectId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(rule);
+    }
+    return result;
+  }
+
   private async saveScopeRules(
     dashboardId: string,
     subjectType: 'role' | 'dept' | 'user',
@@ -194,5 +227,26 @@ export class PublishService {
     );
 
     await this.dashboardScopeRuleRepository.save(entities);
+  }
+
+  private async saveAccessRules(
+    dashboardId: string,
+    subjectType: 'role' | 'dept' | 'user',
+    subjectIds: string[],
+  ) {
+    const uniqueIds = [...new Set(subjectIds.filter(Boolean))];
+    if (!uniqueIds.length) return;
+
+    const entities = uniqueIds.map((subjectId) =>
+      this.dashboardAccessRuleRepository.create({
+        dashboardId,
+        subjectType,
+        subjectId,
+        subjectName: null,
+        status: CommonStatus.ACTIVE,
+      }),
+    );
+
+    await this.dashboardAccessRuleRepository.save(entities);
   }
 }

@@ -2,8 +2,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as XLSX from 'xlsx';
+import { Client } from 'pg';
 import { DataService } from './data.service';
 import { CommonStatus, DatasetStatus } from '../../database';
+
+jest.mock('pg', () => ({
+  Client: jest.fn(),
+}));
 
 type EntityRecord = Record<string, any>;
 
@@ -86,6 +91,13 @@ function createService() {
   const computed = new MemoryRepository<any>();
   const syncTasks = new MemoryRepository<any>();
   const dashboards = new MemoryRepository<any>();
+  const ingestion = {
+    ingestRows: jest.fn(async () => ({ rowCount: 0 })),
+    dropIngestedTables: jest.fn(),
+    getIngestedTableName: jest.fn((datasetId: string, tableName: string) => `ds_${datasetId}__${tableName}`),
+    getRowCount: jest.fn(async () => 0),
+    tableExists: jest.fn(async () => false),
+  };
   const service = new DataService(
     dataSources as any,
     datasets as any,
@@ -94,8 +106,9 @@ function createService() {
     computed as any,
     syncTasks as any,
     dashboards as any,
+    ingestion as any,
   );
-  return { service, dataSources, datasets, fields, dashboards };
+  return { service, dataSources, datasets, fields, dashboards, ingestion };
 }
 
 function writeWorkbook(rows: Array<Record<string, unknown>>): string {
@@ -108,8 +121,46 @@ function writeWorkbook(rows: Array<Record<string, unknown>>): string {
 }
 
 describe('DataService dashboard integration', () => {
-  it('turns an Excel upload into an active dataset with fields and preview rows', async () => {
+  it('updates dataset field display and number formats', async () => {
     const { service, datasets, fields } = createService();
+    const dataset = await datasets.save({
+      datasetCode: 'sales_dataset',
+      datasetName: 'Sales Dataset',
+      sourceId: '1',
+      status: DatasetStatus.ACTIVE,
+    });
+    const field = await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'order_date',
+      businessFieldCode: 'order_date',
+      businessFieldName: '订单日期',
+      sourceTableName: 'Sales',
+      fieldType: 'DATE',
+      displayFormat: null,
+      numberFormat: null,
+    });
+
+    const result = await service.updateDatasetFields(dataset.id, {
+      fields: [
+        {
+          fieldId: field.id,
+          fieldType: 'DATE',
+          displayFormat: 'YYYY-MM-DD',
+          numberFormat: '0,0.00',
+        },
+      ],
+    } as any);
+
+    expect(result[0]).toEqual(expect.objectContaining({
+      displayFormat: 'YYYY-MM-DD',
+      numberFormat: '0,0.00',
+    }));
+    expect(fields.rows[0].displayFormat).toBe('YYYY-MM-DD');
+    expect(fields.rows[0].numberFormat).toBe('0,0.00');
+  });
+
+  it('turns an Excel upload into an active dataset with fields and ingested rows', async () => {
+    const { service, datasets, fields, ingestion } = createService();
     const filePath = writeWorkbook([
       { region: 'East', sales: 120, order_date: '2026-06-01' },
       { region: 'West', sales: 80, order_date: '2026-06-02' },
@@ -127,20 +178,127 @@ describe('DataService dashboard integration', () => {
         fileSize: fs.statSync(filePath).size,
       });
 
-      expect(source.configJson.sheets[0].rows).toHaveLength(2);
+      expect(source.configJson.sheets[0].rowCount).toBe(2);
+      expect(source.configJson.sheets[0].rows).toBeUndefined();
+      expect(ingestion.ingestRows).toHaveBeenCalledWith(
+        datasets.rows[0].id,
+        'Sales',
+        expect.any(Array),
+        [
+          { region: 'East', sales: 120, order_date: '2026-06-01' },
+          { region: 'West', sales: 80, order_date: '2026-06-02' },
+        ],
+      );
       expect(datasets.rows).toHaveLength(1);
       expect(datasets.rows[0].datasetCode).toBe('sales_excel_dataset');
       expect(datasets.rows[0].status).toBe(DatasetStatus.ACTIVE);
       expect(fields.rows.map((field) => field.physicalFieldName)).toEqual(['region', 'sales', 'order_date']);
-
-      const preview = await service.previewDataset(datasets.rows[0].id, 'Sales');
-      expect(preview.rows).toEqual([
-        { region: 'East', sales: 120, order_date: '2026-06-01' },
-        { region: 'West', sales: 80, order_date: '2026-06-02' },
-      ]);
+      expect(fields.rows.find((field) => field.physicalFieldName === 'order_date')).toEqual(expect.objectContaining({
+        displayFormat: 'YYYY-MM-DD',
+      }));
+      expect(fields.rows.find((field) => field.physicalFieldName === 'sales')).toEqual(expect.objectContaining({
+        numberFormat: '0,0.00',
+      }));
     } finally {
       fs.rmSync(filePath, { force: true });
     }
+  });
+
+  it('previews dataset rows from the latest date when requested', async () => {
+    const { service, datasets, fields, ingestion } = createService();
+    const dataset = await datasets.save({
+      datasetCode: 'sales_dataset',
+      datasetName: 'Sales Dataset',
+      sourceId: '1',
+      status: DatasetStatus.ACTIVE,
+    });
+    await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'order_date',
+      businessFieldCode: 'order_date',
+      businessFieldName: 'Order Date',
+      sourceTableName: 'Sales',
+      fieldType: 'DATE',
+      sortNo: 1,
+    });
+    await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'sales',
+      businessFieldCode: 'sales',
+      businessFieldName: 'Sales',
+      sourceTableName: 'Sales',
+      fieldType: 'DECIMAL',
+      sortNo: 2,
+    });
+    ingestion.getRowCount.mockResolvedValue(125);
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ latest_date: new Date(2026, 5, 30) }] })
+      .mockResolvedValueOnce({ rows: [{ total: 36 }] })
+      .mockResolvedValueOnce({ rows: [{ order_date: '2026-06-30', sales: 120 }] });
+    (Client as unknown as jest.Mock).mockImplementationOnce(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const result = await (service as any).previewDataset(dataset.id, 'Sales', {
+      previewMode: 'latestDate',
+      pageNo: 2,
+      pageSize: 20,
+    });
+
+    expect(query.mock.calls[0][0]).toContain('MAX("order_date"::date) AS latest_date');
+    expect(query.mock.calls[1][0]).toContain('COUNT(*)::int AS total');
+    expect(query.mock.calls[2][0]).toContain('WHERE "order_date"::date = $1::date');
+    expect(query.mock.calls[2][0]).toContain('LIMIT 20 OFFSET 20');
+    expect(query.mock.calls[2][1]).toEqual(['2026-06-30']);
+    expect(result.previewDate).toEqual({ field: 'order_date', value: '2026-06-30' });
+    expect(result.total).toBe(36);
+    expect(result.pageNo).toBe(2);
+    expect(result.rows).toEqual([{ order_date: '2026-06-30', sales: 120 }]);
+  });
+
+  it('formats date fields as date-only values in dataset preview rows', async () => {
+    const { service, datasets, fields, ingestion } = createService();
+    const dataset = await datasets.save({
+      datasetCode: 'sales_dataset',
+      datasetName: 'Sales Dataset',
+      sourceId: '1',
+      status: DatasetStatus.ACTIVE,
+    });
+    await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'order_date',
+      businessFieldCode: 'order_date',
+      businessFieldName: 'Order Date',
+      sourceTableName: 'Sales',
+      fieldType: 'DATETIME',
+      displayFormat: 'YYYY-MM-DD',
+      sortNo: 1,
+    });
+    await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'sales',
+      businessFieldCode: 'sales',
+      businessFieldName: 'Sales',
+      sourceTableName: 'Sales',
+      fieldType: 'DECIMAL',
+      sortNo: 2,
+    });
+    ingestion.getRowCount.mockResolvedValue(1);
+    const query = jest.fn().mockResolvedValue({
+      rows: [{ order_date: new Date(2026, 2, 1), sales: 120 }],
+    });
+    (Client as unknown as jest.Mock).mockImplementationOnce(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const result = await service.previewDataset(dataset.id, 'Sales');
+
+    expect(result.rows).toEqual([{ order_date: '2026-03-01', sales: 120 }]);
   });
 
   it('filters datasets by status and sourceId', async () => {
@@ -219,12 +377,12 @@ describe('DataService dashboard integration', () => {
     await datasets.save({ datasetCode: 'sales_dataset', datasetName: 'Sales Dataset', sourceId: source.id, status: DatasetStatus.ACTIVE });
     await dashboards.save({ dashboardCode: 'dash1', dashboardName: 'Dash 1', datasetId: '1', status: 'DRAFT' });
 
-    await expect(service.deleteDataSource(source.id)).rejects.toThrow('仍有关联数据集');
+    await expect(service.deleteDataSource(source.id)).rejects.toThrow('Data source still has linked datasets');
     expect(dataSources.rows).toHaveLength(1);
   });
 
   it('queries dataset rows with dimension and measure aggregation', async () => {
-    const { service, dataSources, datasets, fields } = createService();
+    const { service, dataSources, datasets, fields, ingestion } = createService();
     const source = await dataSources.save({
       sourceCode: 'sales_excel',
       sourceName: 'Sales Excel',
@@ -267,6 +425,17 @@ describe('DataService dashboard integration', () => {
       sourceTableName: 'Sales',
       fieldType: 'DECIMAL',
     });
+    ingestion.tableExists.mockResolvedValueOnce(true);
+    (Client as unknown as jest.Mock).mockImplementationOnce(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn().mockResolvedValue({
+        rows: [
+          { region: 'East', totalSales: 150 },
+          { region: 'West', totalSales: 80 },
+        ],
+      }),
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
 
     const result = await service.queryDataset(dataset.id, {
       tableName: 'Sales',
@@ -278,5 +447,49 @@ describe('DataService dashboard integration', () => {
       { region: 'East', totalSales: 150 },
       { region: 'West', totalSales: 80 },
     ]);
+  });
+
+  it('formats date fields as date-only values in dataset query rows', async () => {
+    const { service, datasets, fields, ingestion } = createService();
+    const dataset = await datasets.save({
+      datasetCode: 'sales_dataset',
+      datasetName: 'Sales Dataset',
+      sourceId: '1',
+      status: DatasetStatus.ACTIVE,
+    });
+    await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'order_date',
+      businessFieldCode: 'order_date',
+      businessFieldName: 'Order Date',
+      sourceTableName: 'Sales',
+      fieldType: 'DATETIME',
+      displayFormat: 'YYYY-MM-DD',
+    });
+    await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: 'sales',
+      businessFieldCode: 'sales',
+      businessFieldName: 'Sales',
+      sourceTableName: 'Sales',
+      fieldType: 'DECIMAL',
+    });
+    ingestion.tableExists.mockResolvedValueOnce(true);
+    (Client as unknown as jest.Mock).mockImplementationOnce(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn().mockResolvedValue({
+        rows: [{ order_date: new Date(2026, 2, 1), sales: 120 }],
+      }),
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+
+    const result = await service.queryDataset(dataset.id, {
+      tableName: 'Sales',
+      dimensions: [],
+      measures: [],
+      limit: 100,
+    });
+
+    expect(result.rows).toEqual([{ order_date: '2026-03-01', sales: 120 }]);
   });
 });

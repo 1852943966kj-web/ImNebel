@@ -25,11 +25,14 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'chartCount'">
-            {{ getChartCount(record.chartDefs) }}
+            {{ getChartCount(record) }}
+          </template>
+          <template v-if="column.key === 'createdAt'">
+            {{ formatLocalDateTime(record.createdAt) }}
           </template>
           <template v-if="column.key === 'status'">
-            <a-tag :color="record.status === 'ACTIVE' ? 'green' : record.status === 'DRAFT' ? 'default' : 'orange'">
-              {{ record.status === 'ACTIVE' ? '正常' : record.status === 'DRAFT' ? '草稿' : '停用' }}
+            <a-tag :color="analysisStatusMeta(record.status).color">
+              {{ analysisStatusMeta(record.status).label }}
             </a-tag>
           </template>
           <template v-if="column.key === 'action'">
@@ -82,6 +85,8 @@ import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import { get, post, del } from '@/utils/request';
+import { countCharts } from '@/utils/analysisFlow';
+import { formatLocalDateTime } from '@/utils/fieldFormat';
 import PageHeader from '../components/PageHeader.vue';
 
 const router = useRouter();
@@ -249,13 +254,16 @@ async function handleDelete(record: AnalysisTable) {
   }
 }
 
-function getChartCount(chartDefs: unknown): number {
-  if (!chartDefs) return 0;
-  if (Array.isArray(chartDefs)) return chartDefs.length;
-  if (typeof chartDefs === 'string') {
-    try { return JSON.parse(chartDefs).length; } catch { return 0; }
-  }
-  return 0;
+function getChartCount(record: AnalysisTable): number {
+  return countCharts(record.chartDefs, record.flowConfig);
+}
+
+function analysisStatusMeta(status?: string) {
+  const normalized = String(status || '').toLowerCase();
+  if (normalized === 'active') return { label: '正常', color: 'green' };
+  if (normalized === 'draft') return { label: '草稿', color: 'default' };
+  if (normalized === 'inactive') return { label: '停用', color: 'orange' };
+  return { label: status || '未知', color: 'default' };
 }
 
 onMounted(() => {

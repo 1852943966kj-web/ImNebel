@@ -26,12 +26,15 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <a-tag :color="record.status === 'PUBLISHED' ? 'green' : record.status === 'DRAFT' ? 'default' : 'orange'">
-              {{ record.status === 'PUBLISHED' ? '已发布' : record.status === 'DRAFT' ? '草稿' : '停用' }}
+            <a-tag :color="dashboardStatusMeta(record.status).color">
+              {{ dashboardStatusMeta(record.status).label }}
             </a-tag>
           </template>
           <template v-if="column.key === 'allowExport'">
             {{ record.allowExport ? '是' : '否' }}
+          </template>
+          <template v-if="column.key === 'createdAt'">
+            {{ formatLocalDateTime(record.createdAt) }}
           </template>
           <template v-if="column.key === 'action'">
             <a-space>
@@ -64,21 +67,8 @@
         <a-form-item label="看板名称" name="dashboardName">
           <a-input v-model:value="formState.dashboardName" placeholder="搜索" />
         </a-form-item>
-        <a-form-item label="关联数据集" name="datasetId">
-          <a-select v-model:value="formState.datasetId" placeholder="搜索">
-            <a-select-option v-for="ds in datasetOptions" :key="ds.id" :value="ds.id">
-              {{ ds.datasetName }}
-            </a-select-option>
-          </a-select>
-        </a-form-item>
         <a-form-item label="描述">
           <a-textarea v-model:value="formState.description" placeholder="搜索" :rows="3" />
-        </a-form-item>
-        <a-form-item label="允许导出">
-          <a-switch v-model:checked="formState.allowExport" />
-        </a-form-item>
-        <a-form-item label="允许查看明细">
-          <a-switch v-model:checked="formState.allowDetailView" />
         </a-form-item>
       </a-form>
     </a-modal>
@@ -90,10 +80,9 @@ import { ref, reactive, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
-import type { DashboardSummary, DashboardForm } from '@/types/dashboard-center';
-import type { Dataset, PagedResult } from '@/types/data-center';
-import { listUsableDashboardDatasets } from '@/services/dataCenter';
+import type { DashboardSummary } from '@/types/dashboard-center';
 import { listDashboards, createDashboard, getDashboard, deleteDashboard } from '@/services/dashboardCenter';
+import { formatLocalDateTime } from '@/utils/fieldFormat';
 import PageHeader from '../components/PageHeader.vue';
 
 const router = useRouter();
@@ -101,7 +90,6 @@ const loading = ref(false);
 const searchKeyword = ref('');
 
 const dashboardList = ref<DashboardSummary[]>([]);
-const datasetOptions = ref<Dataset[]>([]);
 const pagination = reactive({
   current: 1,
   pageSize: 20,
@@ -113,7 +101,6 @@ const pagination = reactive({
 const columns = [
   { title: '看板编码', dataIndex: 'dashboardCode', key: 'dashboardCode' },
   { title: '看板名称', dataIndex: 'dashboardName', key: 'dashboardName' },
-  { title: '数据集', dataIndex: 'datasetName', key: 'datasetName' },
   { title: '状态', dataIndex: 'status', key: 'status' },
   { title: '版本号', dataIndex: 'currentVersionNo', key: 'currentVersionNo' },
   { title: '允许导出', dataIndex: 'allowExport', key: 'allowExport' },
@@ -128,25 +115,18 @@ const formRef = ref();
 interface FormState {
   dashboardCode: string;
   dashboardName: string;
-  datasetId: string;
   description: string;
-  allowExport: boolean;
-  allowDetailView: boolean;
 }
 
 const formState = reactive<FormState>({
   dashboardCode: '',
   dashboardName: '',
-  datasetId: undefined as unknown as string,
   description: '',
-  allowExport: true,
-  allowDetailView: true,
 });
 
 const formRules = {
   dashboardCode: [{ required: true, message: '请输入编码', trigger: 'blur' }],
   dashboardName: [{ required: true, message: '请输入名称', trigger: 'blur' }],
-  datasetId: [{ required: true, message: '请选择数据集', trigger: 'change' }],
 };
 
 async function fetchData() {
@@ -159,15 +139,6 @@ async function fetchData() {
     message.error(error?.message || '加载看板列表失败');
   } finally {
     loading.value = false;
-  }
-}
-
-async function fetchDatasets() {
-  try {
-    const result = await listUsableDashboardDatasets(1, 100);
-    datasetOptions.value = result.list;
-  } catch (error: any) {
-    message.error(error?.message || '加载数据集列表失败');
   }
 }
 
@@ -185,10 +156,7 @@ function handleTableChange(pag: { current: number; pageSize: number }) {
 function showAddModal() {
   formState.dashboardCode = '';
   formState.dashboardName = '';
-  formState.datasetId = undefined as unknown as string;
   formState.description = '';
-  formState.allowExport = true;
-  formState.allowDetailView = true;
   modalVisible.value = true;
 }
 
@@ -212,6 +180,16 @@ function handleModalCancel() {
   modalVisible.value = false;
 }
 
+function dashboardStatusMeta(status?: string) {
+  const normalized = String(status || '').toLowerCase();
+  if (normalized === 'published') return { label: '已发布', color: 'green' };
+  if (normalized === 'draft') return { label: '草稿', color: 'default' };
+  if (normalized === 'pending') return { label: '待发布', color: 'blue' };
+  if (normalized === 'offline') return { label: '已下线', color: 'orange' };
+  if (normalized === 'archived') return { label: '已归档', color: 'orange' };
+  return { label: status || '未知', color: 'default' };
+}
+
 function handleEdit(record: DashboardSummary) {
   router.push('/dashboard-center/dashboards/' + record.dashboardId + '/editor');
 }
@@ -226,7 +204,7 @@ async function handleCopy(record: DashboardSummary) {
     await createDashboard({
       dashboardCode: record.dashboardCode + '_copy',
       dashboardName: record.dashboardName + ' (副本)',
-      datasetId: detail.datasetId,
+      datasetId: detail.datasetId || undefined,
       description: detail.description ?? undefined,
       allowExport: detail.allowExport,
       allowDetailView: detail.allowDetailView,
@@ -250,7 +228,6 @@ async function handleDelete(record: DashboardSummary) {
 
 onMounted(() => {
   fetchData();
-  fetchDatasets();
 });
 </script>
 

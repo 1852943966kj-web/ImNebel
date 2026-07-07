@@ -23,3 +23,9 @@ e2e_*.js
 phase_e_*.js
 runtime-*.js
 *.bak*
+*.tsbuildinfo
+.tmp-*/
+.superpowers/
+_fix*.py
+**/_fix*.py
+**/_check_fixes.py

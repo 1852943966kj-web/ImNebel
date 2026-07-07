@@ -42,6 +42,7 @@ export class IngestionService {
       type: this.excelTypeToPg(c.type),
     }));
     const client = await this.createTable(pgTable, safeCols);
+    await client.query("TRUNCATE TABLE \"" + pgTable + "\"");
     await this.batchInsert(pgTable, safeCols, rows, client);
     await client.end();
     this.logger.log("Ingested " + rows.length + " rows into " + pgTable);

@@ -11,6 +11,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useDashboardEditorStore } from '@/stores/dashboardEditor';
 import { useDatasetEngine } from '@/stores/datasetEngine';
 import type { EditorComponent } from '@/types/dashboard-center';
+import { chartMeasuresForQuery } from '@shared/chartConfig';
 
 const props = defineProps<{ element: EditorComponent }>();
 const store = useDashboardEditorStore();
@@ -23,19 +24,31 @@ const displayValue = computed(() => {
   if (loading.value) return '...';
   if (metricValue.value === null) return '--';
   const vc = props.element.viewConfig;
-  const unit = vc?.valueUnit || 'none';
-  const decimals = vc?.decimalPlaces ?? 0;
+  const fieldConfig = Array.isArray(vc?.yFields) && vc.yFields.length > 0 && typeof vc.yFields[0] !== 'string'
+    ? vc.yFields[0]
+    : null;
+  const unit = fieldConfig?.unit || vc?.valueUnit || 'none';
+  const decimals = fieldConfig?.decimalPlaces ?? vc?.decimalPlaces ?? 0;
   let val = metricValue.value;
-  if (unit === 'wan') val = val / 10000;
-  else if (unit === 'yi') val = val / 100000000;
+  if (unit === 'wan' || String(unit).includes('万')) val = val / 10000;
+  else if (unit === 'yi' || String(unit).includes('亿')) val = val / 100000000;
+  else if (String(unit).includes('千')) val = val / 1000;
   const prefix = vc?.valuePrefix || '';
-  const suffix = vc?.valueSuffix || '';
+  const suffix = fieldConfig?.unitSuffix || fieldConfig?.unit || vc?.valueSuffix || '';
   return prefix + val.toLocaleString('zh-CN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
 });
 
 async function fetchMetric() {
   const vc = props.element.viewConfig;
-  if (!vc?.datasetId || !vc?.yFields?.length) return;
+  if (!vc?.datasetId) return;
+  const metricConfig = chartMeasuresForQuery(vc as any)[0];
+  if (!metricConfig?.field) return;
+  const metricField = metricConfig.field;
+  const queryMeasure = {
+    ...metricConfig,
+    aggregation: metricConfig.aggregation || vc.aggregation || 'SUM',
+    alias: metricField,
+  };
   loading.value = true;
   try {
     const activeFilters = store.getActiveFiltersForChart(props.element.id);
@@ -43,16 +56,14 @@ async function fetchMetric() {
       analysisTableId: (vc as any).analysisTableId,
       tableName: (vc as any).sourceTableName || undefined,
       dimensions: [],
-      measures: [{
-        field: vc.yFields[0],
-        aggregation: vc.aggregation || 'SUM',
-        alias: vc.yFields[0],
-      }],
-      filters: activeFilters.length > 0 ? activeFilters : undefined,
+      measures: [queryMeasure as any],
+      filters: activeFilters.length > 0 ? activeFilters.map((f: any) => ({ ...f, operator: f.operator || 'eq' })) : undefined,
       limit: 1,
+      inputNodeId: (vc as any).inputNodeId || (vc as any).chartInputNodeId || undefined,
+      chartInputNodeId: (vc as any).chartInputNodeId || (vc as any).inputNodeId || undefined,
     });
     if (result.rows?.length > 0) {
-      metricValue.value = Number(result.rows[0][vc.yFields[0]]) || 0;
+      metricValue.value = Number(result.rows[0][metricField]) || 0;
     } else {
       metricValue.value = 0;
     }
@@ -66,7 +77,20 @@ async function fetchMetric() {
 const queryFingerprint = computed(() => {
   const v = props.element.viewConfig;
   if (!v) return '';
-  return JSON.stringify({ d: v.datasetId, y: v.yFields, a: v.aggregation, t: (v as any).sourceTableName, at: (v as any).analysisTableId });
+  return JSON.stringify({
+    d: v.datasetId,
+    y: v.yFields,
+    bm: (v as any).barMeasures || [],
+    lm: (v as any).lineMeasures || [],
+    a: v.aggregation,
+    t: (v as any).sourceTableName,
+    at: (v as any).analysisTableId,
+    in: (v as any).inputNodeId || '',
+    cin: (v as any).chartInputNodeId || '',
+    unit: v.valueUnit,
+    suffix: v.valueSuffix,
+    dp: v.decimalPlaces,
+  });
 });
 
 const filterFingerprint = computed(() => {

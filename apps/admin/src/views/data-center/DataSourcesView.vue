@@ -158,6 +158,9 @@
           :status="syncProgress === 100 ? 'success' : 'active'"
           style="margin-top: 12px;"
         />
+        <div v-if="syncSubmitting || syncProgressMessage" class="sync-status">
+          {{ syncProgressMessage || '等待同步任务返回进度...' }}
+        </div>
       </a-spin>
     </a-modal>
 
@@ -308,8 +311,8 @@ async function handleModalOk() {
       fd.append('sourceCode', formState.sourceCode);
       fd.append('sourceName', formState.sourceName);
       fd.append('sourceType', formState.sourceType);
-      fd.append('connectionMode', formState.connectionMode);
-      fd.append('syncMode', formState.syncMode);
+      fd.append('connectionMode', formState.connectionMode || 'file');
+      fd.append('syncMode', formState.syncMode || 'manual');
       await uploadDataSourceFile(fd);
       uploadedFile.value = null;
     } else {
@@ -350,15 +353,15 @@ async function handleTest(record: DataSource) {
     const result = await testDataSourceConnection(record.id);
     if (result.success) {
       const tableInfo = result.tableCount !== undefined
-        ? `数据库 ${result.database || ''} 中有 ${result.tableCount} 张表`
+        ? `，识别到 ${result.tableCount} 个表/工作表${result.database ? `（${result.database}）` : ''}`
         : '';
-      message.success({ content: `连接成功！${tableInfo}`, key: 'test', duration: 5 });
+      message.success({ content: `${result.message || '连接成功'}${tableInfo}`, key: 'test', duration: 5 });
     } else {
-      message.error({ content: result.message || '---', key: 'test', duration: 5 });
+      message.error({ content: result.message || '连接失败', key: 'test', duration: 5 });
     }
   } catch (error: unknown) {
     const err = error as { response?: { data?: { message?: string } }; message?: string };
-    message.error({ content: err?.response?.data?.message || err?.message || '---', key: 'test' });
+    message.error({ content: err?.response?.data?.message || err?.message || '连接失败', key: 'test' });
   }
 }
 
@@ -378,6 +381,7 @@ const selectedTables = ref<string[]>([]);
 const syncConnecting = ref(false);
 const syncSubmitting = ref(false);
 const syncProgress = ref(0);
+const syncProgressMessage = ref('');
 const syncingSourceId = ref('');
 
 async function handleSync(record: DataSource) {
@@ -390,10 +394,10 @@ async function handleSync(record: DataSource) {
       syncingSourceId.value = record.id;
       syncModalVisible.value = true;
     } else {
-      message.error(result.message || 'No tables found');
+      message.error(result.message || '没有可同步的表或工作表');
     }
   } catch (error: any) {
-    message.error(error?.response?.data?.message || error?.message || 'Connection failed');
+    message.error(error?.response?.data?.message || error?.message || '连接失败');
   } finally {
     syncConnecting.value = false;
   }
@@ -401,35 +405,50 @@ async function handleSync(record: DataSource) {
 
 async function confirmSync() {
   if (selectedTables.value.length === 0) {
-    message.warning('Please select at least one table');
+    message.warning('请至少选择一个表或工作表');
     return;
   }
   syncSubmitting.value = true;
   syncProgress.value = 0;
-  // Simulate progress during sync
-  const progressTimer = setInterval(() => {
-    if (syncProgress.value < 90) syncProgress.value += 10;
-  }, 300);
+  syncProgressMessage.value = '正在创建同步任务...';
   try {
     const result = await syncDataSource(syncingSourceId.value, selectedTables.value);
-    clearInterval(progressTimer);
-    syncProgress.value = 100;
-    if (result.status === 'success') {
-      message.success('Sync complete: ' + selectedTables.value.length + ' table(s)');
+    const finalTask = await pollSyncTask(result.id);
+    if (finalTask.status === 'success') {
+      syncProgress.value = 100;
+      syncProgressMessage.value = String(finalTask.progressMessage || '同步完成');
+      message.success('同步完成：' + selectedTables.value.length + ' 个表/工作表');
     } else {
-      message.warning('Sync task running: ' + result.id);
+      syncProgress.value = 0;
+      syncProgressMessage.value = String(finalTask.errorMessage || finalTask.progressMessage || '同步失败');
+      message.error(syncProgressMessage.value);
+      return;
     }
     setTimeout(() => {
       syncModalVisible.value = false;
       fetchData();
     }, 800);
   } catch (error: any) {
-    clearInterval(progressTimer);
     syncProgress.value = 0;
-    message.error(error?.response?.data?.message || error?.message || 'Sync failed');
+    syncProgressMessage.value = '';
+    message.error(error?.response?.data?.message || error?.message || '同步失败');
   } finally {
     syncSubmitting.value = false;
   }
+}
+
+async function pollSyncTask(taskId: string) {
+  let lastMessage = '';
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    const task = await getSyncTask(taskId);
+    const status = String(task.status || '');
+    lastMessage = String(task.progressMessage || lastMessage || '同步任务运行中...');
+    syncProgressMessage.value = lastMessage;
+    if (status === 'success' || status === 'failed') return task;
+    syncProgress.value = Math.min(95, Math.max(5, Math.round(((attempt + 1) / 300) * 95)));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error('同步任务超时，请稍后在数据源列表查看最后同步时间');
 }
 
 async function handleToggleStatus(record: DataSource) {
@@ -462,5 +481,13 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   margin-bottom: 16px;
+}
+
+.sync-status {
+  margin-top: 8px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
 }
 </style>
