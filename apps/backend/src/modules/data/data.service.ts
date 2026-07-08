@@ -9,6 +9,7 @@ import {
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import * as fs from "fs";
+import * as path from "path";
 import { Client } from "pg";
 import { FindOptionsWhere, In, Like, Repository } from "typeorm";
 import * as XLSX from "xlsx";
@@ -296,12 +297,13 @@ export class DataService implements OnModuleInit {
   }, operatorUserId?: string) {
     const exists = await this.dataSourceRepository.findOne({ where: { sourceCode: payload.sourceCode } });
     if (exists) throw new ConflictException("Source code already exists");
+    this.validateUploadedFile(payload.filePath, payload.fileName);
     let parsedSheets: ParsedFileSheetWithRows[] = [];
     try {
       parsedSheets = this.parseFileSheets(payload.filePath);
     } catch (parseErr: unknown) {
-      console.error("[DataService] Excel parse error:", parseErr instanceof Error ? parseErr.message : String(parseErr));
-      parsedSheets = [];
+      const message = parseErr instanceof Error ? parseErr.message : String(parseErr);
+      throw new BadRequestException(`文件解析失败: ${message}`);
     }
     const sheets = this.stripSheetRows(parsedSheets);
     const entity = this.dataSourceRepository.create({
@@ -1437,6 +1439,25 @@ const result = await client.query(sql, whereParams);
       rowCount: sheet.rowCount,
       columns: sheet.columns,
     }));
+  }
+
+  private validateUploadedFile(filePath: string, fileName: string) {
+    if (!filePath || !fs.existsSync(filePath)) {
+      throw new BadRequestException('上传文件不存在或已失效');
+    }
+    const ext = path.extname(fileName).toLowerCase();
+    if (!['.xlsx', '.xls', '.csv'].includes(ext)) {
+      throw new BadRequestException('仅支持 .xlsx / .xls / .csv 格式');
+    }
+    const signature = fs.readFileSync(filePath, { encoding: null }).subarray(0, 8);
+    const isZip = signature.length >= 4 && signature[0] === 0x50 && signature[1] === 0x4b && signature[2] === 0x03 && signature[3] === 0x04;
+    const isOle = signature.length >= 8 && signature.equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+    if (ext === '.xlsx' && !isZip) {
+      throw new BadRequestException('文件内容与扩展名不匹配');
+    }
+    if (ext === '.xls' && !isOle) {
+      throw new BadRequestException('文件内容与扩展名不匹配');
+    }
   }
 
   private getParsedSheetsFromConfig(config: Record<string, unknown>): ParsedFileSheet[] {

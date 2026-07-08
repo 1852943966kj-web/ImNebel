@@ -1,5 +1,7 @@
 # 三青漆BI 数据库设计 V2
 
+> **V4 收口说明（2026-07-08）**：本文保留 V2 表结构说明，但当前实现已补齐 `partial` 同步状态、同步/操作日志真实操作人、发布访问控制字段、字段权限隐藏/脱敏、上传文件来源元数据和登录 `last_login_at` 更新。所有 bigint 主键在 API 层按字符串返回，前端不得依赖 JS number 精度。
+
 ## 文档信息
 
 | 项目 | 内容 |
@@ -16,7 +18,7 @@
 | `CommonStatus` | `active` / `inactive` | 通用启用状态 |
 | `DashboardStatus` | `draft` / `pending` / `published` / `offline` / `archived` | 看板状态 |
 | `DatasetStatus` | `draft` / `active` / `inactive` | 数据集状态 |
-| `SyncTaskStatus` | `running` / `success` / `failed` | 同步任务状态 |
+| `SyncTaskStatus` | `running` / `success` / `partial` / `failed` | 同步任务状态，单表部分失败时为 `partial` |
 
 ## 基类 `AppBaseEntity`（抽象类，不映射表）
 
@@ -288,6 +290,8 @@
 | started_at | timestamp | NULLABLE | 开始时间 |
 | ended_at | timestamp | NULLABLE | 结束时间 |
 | error_message | text | NULLABLE | 错误信息 |
+| operator_user_id | bigint | NULLABLE | 触发同步的真实操作人，系统任务可为 system |
+| progress_message | varchar/text | NULLABLE | 同步进度或部分失败摘要 |
 
 ---
 
@@ -510,6 +514,7 @@
 | dataset_id | bigint | NULLABLE | 数据集ID |
 | task_id | bigint | NULLABLE | 同步任务ID |
 | result_status | varchar(32) | NOT NULL | 同步结果（success/failure） |
+| operator_user_id | bigint | NULLABLE | 触发同步的真实操作人，系统任务可为 system |
 | summary | varchar(512) | NULLABLE | 同步摘要 |
 
 ---

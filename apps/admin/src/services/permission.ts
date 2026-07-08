@@ -5,7 +5,7 @@ import { get, post, put, del } from '../utils/request';
 // ---------------------------------------------------------------------------
 
 export interface PermissionFunction {
-  id: number;
+  id: string;
   permissionCode: string;
   permissionName: string;
   permissionType: string;
@@ -15,8 +15,8 @@ export interface PermissionFunction {
 }
 
 export interface DashboardAccessRule {
-  id: number;
-  dashboardId: number;
+  id: string;
+  dashboardId: string;
   subjectType: string;
   subjectId: number;
   subjectName: string;
@@ -56,13 +56,13 @@ export async function createPermissionFunction(data: Partial<PermissionFunction>
   throw new Error('功能权限字典由系统内置维护，当前页面只支持给角色分配权限');
 }
 
-export async function updatePermissionFunction(id: number, data: Partial<PermissionFunction>): Promise<PermissionFunction> {
+export async function updatePermissionFunction(id: string, data: Partial<PermissionFunction>): Promise<PermissionFunction> {
   void id;
   void data;
   throw new Error('功能权限字典由系统内置维护，当前页面只支持给角色分配权限');
 }
 
-export async function deletePermissionFunction(id: number): Promise<void> {
+export async function deletePermissionFunction(id: string): Promise<void> {
   void id;
   throw new Error('功能权限字典由系统内置维护，当前页面只支持给角色分配权限');
 }
@@ -78,7 +78,7 @@ export async function getRolePermissions(roleId: string): Promise<string[]> {
 }
 
 // ---- 看板访问权限 ----
-export async function listDashboardAccessRules(dashboardId?: number): Promise<DashboardAccessRule[]> {
+export async function listDashboardAccessRules(dashboardId?: string): Promise<DashboardAccessRule[]> {
   if (dashboardId) {
     return await get<DashboardAccessRule[]>(`/api/admin/dashboards/${dashboardId}/access-rules`);
   }
@@ -89,7 +89,7 @@ export async function createDashboardAccessRule(data: Partial<DashboardAccessRul
   return await post<DashboardAccessRule>(`/api/admin/dashboards/${data.dashboardId}/access-rules`, data);
 }
 
-export async function deleteDashboardAccessRule(id: number): Promise<void> {
+export async function deleteDashboardAccessRule(id: string): Promise<void> {
   return await del(`/api/admin/dashboard-access-rules/${id}`);
 }
 

@@ -5,13 +5,13 @@ import router from '../router';
 const API_BASE = String(import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
 
 export interface UserInfo {
-  userId: number;
+  userId: string;
   userCode: string;
   username: string;
-  deptId: number;
-  deptName: string;
-  adminLevel: number;
-  roles: string[];
+  deptId: string | null;
+  deptName: string | null;
+  adminLevel: string;
+  roles: Array<{ roleId: string; roleCode: string; roleName: string }>;
 }
 
 interface ApiResponse<T> {

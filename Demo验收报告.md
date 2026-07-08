@@ -1,5 +1,11 @@
 # 三青漆BI — Demo验收报告
 
+> **历史声明（2026-07-08）**：本文是 V1 Demo 阶段验收记录，仅用于追溯早期演示环境。当前项目以 `三青漆BI_PRD_V4.md`、`.planning/2026-07-07-global-product-audit/repair_plan.md` 与最新自动化验证结果为准；不得再把本文的“28/28 通过”视为当前 V4 产品验收结论。
+>
+> **当前 V4 差异**：后端已引入接口权限码、发布访问语义、字段/行权限一致性、真实操作人审计、上传内容签名校验、分页上限、生产 CORS 白名单、登录 `lastLoginAt`、门户收藏/最近撤权过滤；门户已清退 Mock 入口，ID 类型按后端 bigint 字符串处理。
+>
+> **当前验证入口**：最终交付应执行根目录 `npm.cmd run check:encoding`、后端 build/test、admin/portal build，以及 `tools/*.test.mjs` 回归脚本，详见 `.planning/2026-07-07-global-product-audit/handoff_remaining_repairs.md`。
+
 > **验收日期**: 2026-06-07  
 > **验收范围**: 全链路端到端测试  
 > **结论**: ✅ 通过 — 28/28 测试用例全部通过

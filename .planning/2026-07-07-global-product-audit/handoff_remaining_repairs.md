@@ -1,6 +1,6 @@
 # 三青漆 BI 剩余修复交接
 
-更新时间：2026-07-08 12:15 Asia/Shanghai  
+更新时间：2026-07-08 12:45 Asia/Shanghai
 分支：`codex/dashboard-filter-linkage`
 
 ## 本轮已完成
@@ -24,6 +24,18 @@
 - 看板删除写通用操作日志，导出下载写通用操作日志。
 - `rg "operatorUserId: '0'" apps/backend/src` 无命中。
 
+### P2 收口
+- 上传校验已补：无文件返回 400，文件扩展名与 `.xlsx`/`.xls` 内容签名不匹配时拒绝，解析失败不再吞错保存数据源。
+- 参数上限已补：全局 `ValidationPipe` 开启 `forbidNonWhitelisted`，分页 DTO 增加 `@Max(100)`，`full-data` 单独 clamp `pageSize <= 1000`。
+- 收藏/最近已补撤权过滤：列表与当前可见看板求交集，下线或撤权后不泄露看板名称。
+- 生产 CORS 与登录审计已补：生产环境必须配置非 `*` 的 `CORS_ORIGINS`，登录成功更新 `lastLoginAt`。
+- ID 类型已统一推进：共享 schema、admin/portal store 与相关服务/路由参数改为字符串 ID，`deptId/deptName` 兼容 `null`。
+- 临时文件已清理：移除已跟踪的 `_new_*.txt` 与 `*_backup.txt` 分析编辑器临时拼接文件，忽略规则补齐；已跟踪 `_find_*.py` 保留不动，避免误删历史内容。
+- Vue 原生自闭合检查已通过：`rg '<div\s*/>|<template\s*/>' apps\admin\src apps\portal\src -n` 无命中。
+- 文档 V4 收口已推进：旧 Demo 报告标为历史 V1，API/DB/验收文档补 V4 当前事实。
+- 前端性能已做基础分包：Vite 按实际模块命中拆出 `vendor`、`antd`、`echarts`、`antv`，空 `antv` chunk 已消失。
+- 已读取用户提供的长上下文文件，并核对其中 `typeorm`、CORS、ID 类型、portal API、临时产物、V4 文档等项；本地已有对应更新或已在本轮补齐。
+
 ## 已通过的阶段验证
 - `npm.cmd --workspace @sanqingqi/backend run test -- portal.service.real-data.spec.ts`
 - `npm.cmd --workspace @sanqingqi/backend run test -- export.service.row-permission.spec.ts`
@@ -32,18 +44,14 @@
 - `npm.cmd --workspace @sanqingqi/backend run test -- data.service.row-permission.spec.ts`
 - `npm.cmd --workspace @sanqingqi/backend run test -- data.service.dashboard-integration.spec.ts`
 - `npm.cmd --workspace @sanqingqi/backend run test -- data.service.sync-status.spec.ts data.service.connection-config.spec.ts org.service.spec.ts publish.service.spec.ts dashboard.service.dataset-validation.spec.ts export.service.row-permission.spec.ts`
+- `npm.cmd --workspace @sanqingqi/backend run test -- page-query.dto.spec.ts http.config.spec.ts auth.service.spec.ts data.controller.spec.ts data.service.excel-source.spec.ts portal.service.real-data.spec.ts`
 - `npm.cmd --workspace @sanqingqi/backend run build`
+- `npm.cmd --workspace @sanqingqi/admin run build`
+- `npm.cmd --workspace @sanqingqi/portal run build`
 
-## 仍待处理 P2
-- 上传校验：无文件、伪装扩展名、MIME/内容签名。
-- 参数上限：`ValidationPipe` 开启 `forbidNonWhitelisted`，分页 DTO 加 `@Max`。
-- 收藏/最近撤权过滤：下线或撤权后不泄露看板名称。
-- 生产 CORS 白名单和登录成功更新 `lastLoginAt`。
-- 统一 ID 类型：共享 schema 与后端 bigint/string 返回一致。
-- 临时文件清理。
-- Vue 原生自闭合 `<div />` 改完整闭合。
-- 文档收口：旧 Demo 报告标为历史 V1，API/DB/验收标准更新为 V4 当前事实。
-- 性能分包：ECharts、AntV、编辑器懒加载。
+## 仍待后续优化
+- 前端性能深拆：当前已拆基础 chunk，但 Admin/Portal 仍因 `app.use(Antd)` 全量注册产生约 1.27-1.29MB 的 `antd` chunk；后续建议引入 Ant Design Vue 按需组件注册或自动导入，再评估编辑器级懒加载。
+- npm audit：`npm install` 后仍有审计漏洞提示，本轮未执行 `npm audit fix --force`，避免破坏性依赖升级。
 
 ## 最终交付前必须跑
 ```powershell
@@ -63,4 +71,4 @@ node tools\adminSyncPartial.test.mjs
 node tools\seedV4Config.test.mjs
 ```
 
-已知：前端 build 可能出现 Vite 大 chunk 警告，不视为失败；性能分包属于后续 P2。
+已知：前端 build 仍可能出现 Vite 大 chunk 警告，不视为失败；剩余性能项集中在 Ant Design Vue 全量注册的按需化。

@@ -310,4 +310,76 @@ describe('PortalService real dashboard data', () => {
       }),
     );
   });
+
+  it('hides favorite dashboards that are unpublished or no longer visible to the user', async () => {
+    const service = new PortalService(
+      createRepository([
+        { id: 'visible', dashboardName: 'visible-dashboard', dashboardCode: 'visible', status: DashboardStatus.PUBLISHED },
+        { id: 'revoked', dashboardName: 'revoked-dashboard', dashboardCode: 'revoked', status: DashboardStatus.PUBLISHED },
+        { id: 'offline', dashboardName: 'offline-dashboard', dashboardCode: 'offline', status: DashboardStatus.PUBLISHED },
+      ]) as any,
+      createRepository([
+        { dashboardId: 'visible', publishStatus: DashboardStatus.PUBLISHED },
+        { dashboardId: 'revoked', publishStatus: DashboardStatus.PUBLISHED },
+        { dashboardId: 'offline', publishStatus: DashboardStatus.OFFLINE },
+      ]) as any,
+      createRepository([{ dashboardId: 'visible', subjectType: 'user', subjectId: 'u1', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([
+        { userId: 'u1', dashboardId: 'visible', createdAt: new Date('2026-01-01') },
+        { userId: 'u1', dashboardId: 'revoked', createdAt: new Date('2026-01-02') },
+        { userId: 'u1', dashboardId: 'offline', createdAt: new Date('2026-01-03') },
+      ]) as any,
+      createRepository() as any,
+      createRepository([{ id: 'u1', deptId: null, adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      { previewDashboard: jest.fn() } as any,
+    );
+
+    const result = await service.getFavorites('u1');
+
+    expect(result).toEqual([
+      expect.objectContaining({ dashboardId: 'visible', dashboardName: 'visible-dashboard' }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain('revoked-dashboard');
+    expect(JSON.stringify(result)).not.toContain('offline-dashboard');
+  });
+
+  it('hides recent dashboards that are unpublished or no longer visible to the user', async () => {
+    const service = new PortalService(
+      createRepository([
+        { id: 'visible', dashboardName: 'visible-dashboard', dashboardCode: 'visible', status: DashboardStatus.PUBLISHED },
+        { id: 'revoked', dashboardName: 'revoked-dashboard', dashboardCode: 'revoked', status: DashboardStatus.PUBLISHED },
+      ]) as any,
+      createRepository([
+        { dashboardId: 'visible', publishStatus: DashboardStatus.PUBLISHED },
+        { dashboardId: 'revoked', publishStatus: DashboardStatus.PUBLISHED },
+      ]) as any,
+      createRepository([{ dashboardId: 'visible', subjectType: 'user', subjectId: 'u1', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([
+        { userId: 'u1', dashboardId: 'visible', lastViewedAt: new Date('2026-01-02'), viewCount: 2 },
+        { userId: 'u1', dashboardId: 'revoked', lastViewedAt: new Date('2026-01-03'), viewCount: 3 },
+      ]) as any,
+      createRepository([{ id: 'u1', deptId: null, adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      { previewDashboard: jest.fn() } as any,
+    );
+
+    const result = await service.getRecentDashboards('u1');
+
+    expect(result).toEqual([
+      expect.objectContaining({ dashboardId: 'visible', dashboardName: 'visible-dashboard' }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain('revoked-dashboard');
+  });
 });

@@ -68,7 +68,7 @@
 ## 会话：2026-07-08
 
 ### 接手修复：P1-4/P1-5/P1-2 与 P2 参数上限
-- **状态：** in_progress
+- **状态：** complete
 - **开始：** 2026-07-08 11:09 Asia/Shanghai
 - 已执行：
   - 接续 `codex/dashboard-filter-linkage` 工作区，确认前序未提交改动保留，不回退。
@@ -78,6 +78,16 @@
   - P1-2 审计追责：数据源创建/更新/删除/同步、同步日志、组织用户/部门/角色/归属关系 CRUD、发布配置保存、看板删除、导出下载均补真实操作人日志。
   - P2 参数上限推进：`getFullData` 对 `page` 与 `pageSize` 规整，`pageSize` 最大 1000，避免超大 LIMIT 拖垮查询。
   - 新建交接文件 `.planning/2026-07-07-global-product-audit/handoff_remaining_repairs.md`，记录已完成与剩余 P2。
+  - P2 上传校验：无文件、伪装扩展名、`.xlsx`/`.xls` 内容签名与解析失败均有 400 级防护。
+  - P2 全局请求收紧：`ValidationPipe` 开启 `forbidNonWhitelisted`，分页 DTO 增加 `@Max(100)`。
+  - P2 收藏/最近撤权过滤：与当前可见看板求交集，下线或撤权后不泄露看板名称。
+  - P2 生产 CORS 与登录审计：生产环境强制非通配 CORS 白名单，登录成功写 `lastLoginAt`。
+  - P2 ID 类型统一：共享 schema 与 admin/portal 关键用户、角色、看板 ID 类型改为 string。
+  - P2 工程卫生：移除分析编辑器 `_new_*.txt` 与 `*_backup.txt` 临时拼接文件，保留已跟踪 `_find_*.py`，避免误删历史内容。
+  - P2 Vue 规范：全量检查 admin/portal 源码无原生自闭合 `<div />` / `<template />`。
+  - P2 文档收口：旧 Demo 报告标为历史 V1，API/DB/验收文档补 V4 当前事实。
+  - P2 前端分包：Admin/Portal Vite 按实际模块拆出 `vendor`、`antd`、`echarts`、`antv`，空 `antv` chunk 已消除；仍余 Ant Design Vue 全量注册导致的大 chunk 后续优化。
+  - 已读取用户提供的长上下文文件并核对本地落地状态；其中 `typeorm`、CORS、ID 类型、portal API、临时产物、V4 文档等项已有本地更新。
 - 新增/更新测试：
   - `portal.service.real-data.spec.ts`、`export.service.row-permission.spec.ts`、`analysis.service.spec.ts` 覆盖发布配置跨部门与数据规则继承语义。
   - `data.service.row-permission.spec.ts` 覆盖字段隐藏/脱敏与 `full-data` pageSize clamp。
@@ -96,4 +106,6 @@
   - `node tools\\chartConfig.test.mjs`、`dashboardFilterLinkage.test.mjs`、`dashboardInteractions.test.mjs`、`dashboardChartImport.test.mjs`、`analysisEditorMountRepair.test.mjs`、`portalNoMockEntrypoints.test.mjs`、`portalApiBase.test.mjs`、`adminSyncPartial.test.mjs`、`seedV4Config.test.mjs` 均通过。
   - Vue 标签计数通过：本轮涉及的 5 个 Vue 文件 `<div`/`</div>` 与 `<template`/`</template>` 数量平衡。
   - `git diff --check` 无空白错误，仅 CRLF/LF 提示。
+- 剩余风险：Ant Design Vue 仍为全量注册，Admin/Portal build 会保留大 chunk 警告；npm audit 漏洞未强制修复。
+- 最终验证：2026-07-08 重新运行编码检查、后端 build/test、admin/portal build 与 9 个工具脚本，均通过；后端 Jest 为 29 suites / 219 tests。
 - 待执行：提交并推送。

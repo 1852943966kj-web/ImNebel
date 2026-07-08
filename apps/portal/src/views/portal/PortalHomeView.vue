@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router';
 import { apiGet } from '../../stores/auth';
 
 interface DashboardItem {
-  dashboardId: number;
+  dashboardId: string;
   dashboardName: string;
   description: string;
   categoryName: string;
@@ -49,7 +49,7 @@ async function fetchDashboards() {
   }
 }
 
-function goToDashboard(id: number) {
+function goToDashboard(id: string) {
   router.push(`/dashboards/${id}`);
 }
 

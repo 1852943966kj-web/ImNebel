@@ -22,9 +22,13 @@ diagnose-*.js
 e2e_*.js
 phase_e_*.js
 runtime-*.js
+_find*.py
+**/_find*.py
 *.bak*
 *.tsbuildinfo
 .tmp-*/
+**/_new_*.txt
+**/*_backup.txt
 .superpowers/
 _fix*.py
 **/_fix*.py

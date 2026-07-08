@@ -4,20 +4,20 @@ export interface NavMenuItem {
 }
 
 export interface CurrentUser {
-  userId: number;
+  userId: string;
   username: string;
-  deptId: number;
-  deptName: string;
+  deptId: string | null;
+  deptName: string | null;
   adminLevel: string;
   roles: Array<{
-    roleId: number;
+    roleId: string;
     roleCode: string;
     roleName: string;
   }>;
 }
 
 export interface DatasetSummary {
-  datasetId: number;
+  datasetId: string;
   datasetCode: string;
   datasetName: string;
   sourceName: string;
@@ -25,7 +25,7 @@ export interface DatasetSummary {
 }
 
 export interface DashboardSummary {
-  dashboardId: number;
+  dashboardId: string;
   dashboardName: string;
   status?: string;
   currentVersionNo?: number;

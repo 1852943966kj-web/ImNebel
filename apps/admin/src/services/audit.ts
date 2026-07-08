@@ -6,8 +6,8 @@ import { get } from '../utils/request';
 
 /** 操作日志条目 */
 export interface AuditLogItem {
-  id: number;
-  operatorId: number;
+  id: string;
+  operatorId: string;
   operatorName: string;
   operationType: string;
   targetType: string;
@@ -49,6 +49,6 @@ export async function listOperationLogs(params?: QueryAuditLogParams): Promise<P
   return await get<PagedResult<AuditLogItem>>(`/api/admin/logs/operations?${query.toString()}`);
 }
 
-export async function getOperationLogDetail(id: number): Promise<AuditLogItem> {
+export async function getOperationLogDetail(id: string): Promise<AuditLogItem> {
   return await get<AuditLogItem>(`/api/admin/logs/operations/${id}`);
 }

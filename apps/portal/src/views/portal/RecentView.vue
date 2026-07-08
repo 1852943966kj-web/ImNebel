@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router';
 import { apiGet } from '../../stores/auth';
 
 interface RecentItem {
-  dashboardId: number;
+  dashboardId: string;
   dashboardName: string;
   lastViewedAt: string;
 }
@@ -35,7 +35,7 @@ async function fetchRecents() {
   }
 }
 
-function goToDashboard(id: number) {
+function goToDashboard(id: string) {
   router.push(`/dashboards/${id}`);
 }
 

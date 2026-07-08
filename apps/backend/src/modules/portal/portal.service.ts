@@ -219,6 +219,7 @@ export class PortalService {
     const dashboardIds = favorites.map((item) => item.dashboardId);
 
     if (!dashboardIds.length) return [];
+    const visibleIds = new Set(await this.getVisibleDashboardIds(currentUser.id));
 
     const dashboards = await this.dashboardRepository.find({
       where: { id: In(dashboardIds) },
@@ -228,7 +229,7 @@ export class PortalService {
     return favorites
       .map((item) => {
         const dashboard = dashboardMap.get(item.dashboardId);
-        if (!dashboard) return null;
+        if (!dashboard || !visibleIds.has(dashboard.id)) return null;
         return {
           dashboardId: dashboard.id,
           dashboardName: dashboard.dashboardName,
@@ -272,6 +273,7 @@ export class PortalService {
     const dashboardIds = recents.map((item) => item.dashboardId);
 
     if (!dashboardIds.length) return [];
+    const visibleIds = new Set(await this.getVisibleDashboardIds(currentUser.id));
 
     const dashboards = await this.dashboardRepository.find({
       where: { id: In(dashboardIds) },
@@ -281,7 +283,7 @@ export class PortalService {
     return recents
       .map((item) => {
         const dashboard = dashboardMap.get(item.dashboardId);
-        if (!dashboard) return null;
+        if (!dashboard || !visibleIds.has(dashboard.id)) return null;
         return {
           dashboardId: dashboard.id,
           dashboardName: dashboard.dashboardName,

@@ -4,18 +4,18 @@ import { post } from '../utils/request';
 
 /** 用户角色 */
 export interface UserRole {
-  roleId: number;
+  roleId: string;
   roleCode: string;
   roleName: string;
 }
 
 /** 用户信息 */
 export interface UserInfo {
-  userId: number;
+  userId: string;
   userCode: string;
   username: string;
-  deptId: number;
-  deptName: string;
+  deptId: string | null;
+  deptName: string | null;
   adminLevel: string;
   roles: UserRole[];
 }

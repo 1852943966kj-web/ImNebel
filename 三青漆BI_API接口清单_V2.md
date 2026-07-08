@@ -1,5 +1,9 @@
 # 三青漆BI API接口清单 V2
 
+> **V4 收口说明（2026-07-08）**：本文文件名仍为 V2，但以下约定按当前 V4 事实覆盖全文旧描述：所有业务 ID 通过 API 按字符串返回；后台接口需 `JwtAuthGuard + AdminGuard + @RequirePermission()`；全局 `ValidationPipe` 开启 `whitelist` 与 `forbidNonWhitelisted`；分页 `pageSize` 最大 100，`full-data` 最大 1000；生产环境必须配置 `CORS_ORIGINS` 白名单；上传数据源校验扩展名与内容签名；普通用户列表/详情不返回密码字段；导出接口需要登录、校验格式白名单与发布配置 `allowExport`。
+>
+> **发布语义**：门户列表、详情、数据查询、分析查询、导出统一使用发布配置解释 `inheritDataRule` 与 `allowCrossDept`。下线或撤权后的看板不得出现在门户列表、收藏列表、最近查看或导出链路。
+
 ## 文档信息
 
 | 项目 | 内容 |
@@ -22,7 +26,7 @@
 
 ### 分页请求参数
 ```
-?pageNo=1&pageSize=20&keyword=
+?pageNo=1&pageSize=20&keyword=  # pageSize 最大 100
 ```
 
 ### 分页响应格式
@@ -39,7 +43,8 @@
 - Header: `Authorization: Bearer <token>`
 - 公开接口: 无需鉴权
 - 需登录: 需携带有效JWT Token (使用 `JwtAuthGuard`)
-- 需管理员: 需登录且具有管理员权限 (使用 `JwtAuthGuard` + `AdminGuard`)
+- 需管理员: 需登录且具有管理员权限，并满足接口权限码 (使用 `JwtAuthGuard` + `AdminGuard` + `@RequirePermission()`)
+- 后端 bigint 主键对外按字符串处理，前端和共享 schema 不应把业务 ID 转成 number。
 
 ---
 

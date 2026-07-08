@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
@@ -105,6 +105,9 @@ export class DataController {
     @Body('syncMode') syncMode: string,
     @CurrentUser('userId') userId: string,
   ) {
+    if (!file?.path || !file?.originalname) {
+      throw new BadRequestException('请上传数据源文件');
+    }
     return this.dataService.createDataSourceWithFile({
       sourceCode,
       sourceName,

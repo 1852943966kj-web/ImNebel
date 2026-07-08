@@ -5,7 +5,7 @@ import { message } from 'ant-design-vue';
 import { apiGet, apiPost } from '../../stores/auth';
 
 interface FavoriteItem {
-  dashboardId: number;
+  dashboardId: string;
   dashboardName: string;
   createdAt: string;
 }
@@ -45,7 +45,7 @@ async function fetchFavorites() {
   }
 }
 
-async function removeFavorite(dashboardId: number) {
+async function removeFavorite(dashboardId: string) {
   try {
     await apiPost(`/api/portal/dashboards/${dashboardId}/favorite`);
     favorites.value = favorites.value.filter((f) => f.dashboardId !== dashboardId);
@@ -55,7 +55,7 @@ async function removeFavorite(dashboardId: number) {
   }
 }
 
-function goToDashboard(id: number) {
+function goToDashboard(id: string) {
   router.push(`/dashboards/${id}`);
 }
 

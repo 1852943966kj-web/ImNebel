@@ -227,6 +227,28 @@ describe("DataService Excel data sources", () => {
     }
   });
 
+  it("rejects files whose content signature does not match the xlsx extension", async () => {
+    const { service, dataSources } = createService();
+    const filePath = path.join(os.tmpdir(), `fake-xlsx-${Date.now()}-${Math.random()}.xlsx`);
+    fs.writeFileSync(filePath, "region,sales\nEast,120\n", "utf8");
+
+    try {
+      await expect(service.createDataSourceWithFile({
+        sourceCode: "fake_xlsx",
+        sourceName: "Fake Xlsx",
+        sourceType: "Excel",
+        connectionMode: "file",
+        syncMode: "manual",
+        filePath,
+        fileName: "fake.xlsx",
+        fileSize: fs.statSync(filePath).size,
+      })).rejects.toThrow("文件内容与扩展名不匹配");
+      expect(dataSources.rows).toHaveLength(0);
+    } finally {
+      fs.rmSync(filePath, { force: true });
+    }
+  });
+
   it("creates fields and ingests rows when a manual dataset is linked to an Excel source", async () => {
     const { service, dataSources, fields, ingestion } = createService();
     const filePath = writeWorkbook([

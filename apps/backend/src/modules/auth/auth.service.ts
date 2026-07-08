@@ -142,6 +142,7 @@ export class AuthService {
     };
   }> {
     const user = await this.validateUser(username, password);
+    await this.recordSuccessfulLogin(user.userId);
 
     const payload = {
       sub: user.userId,
@@ -160,6 +161,15 @@ export class AuthService {
       expiresIn,
       user,
     };
+  }
+
+  private async recordSuccessfulLogin(userId: string) {
+    const user = await this.userRepository.findOne({
+      where: { id: userId },
+    });
+    if (!user) return;
+    user.lastLoginAt = new Date();
+    await this.userRepository.save(user);
   }
 
   /**
