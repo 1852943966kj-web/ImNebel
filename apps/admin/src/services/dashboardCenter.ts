@@ -19,7 +19,7 @@ import { get, post, put, patch, del } from '../utils/request';
 // ---------------------------------------------------------------------------
 
 export async function getDashboardDatasets(): Promise<Dataset[]> {
-  const result = await listUsableDashboardDatasets(1, 200);
+  const result = await listUsableDashboardDatasets(1, 100);
   return result.list;
 }
 

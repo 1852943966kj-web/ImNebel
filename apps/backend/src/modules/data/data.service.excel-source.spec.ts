@@ -85,6 +85,20 @@ function writeDateWorkbook(): string {
   return filePath;
 }
 
+function writeSerialDateWorkbookWithoutDateFormat(): string {
+  const workbook = XLSX.utils.book_new();
+  const dateSerial = (Date.UTC(2026, 0, 25) - Date.UTC(1899, 11, 30)) / 86400000;
+  const monthSerial = (Date.UTC(2026, 0, 1) - Date.UTC(1899, 11, 30)) / 86400000;
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ["日期", "月份", "sales"],
+    [dateSerial, monthSerial, 120],
+  ]);
+  XLSX.utils.book_append_sheet(workbook, sheet, "Sales");
+  const filePath = path.join(os.tmpdir(), `excel-serial-date-${Date.now()}-${Math.random()}.xlsx`);
+  XLSX.writeFile(workbook, filePath);
+  return filePath;
+}
+
 function createService() {
   const dataSources = new MemoryRepository<any>();
   const datasets = new MemoryRepository<any>();
@@ -222,6 +236,60 @@ describe("DataService Excel data sources", () => {
       const ingestedColumns = ingestion.ingestRows.mock.calls[0][2];
       expect(ingestedRows).toEqual([{ date: "2026-06-01", sales: 120 }]);
       expect(ingestedColumns).toEqual([{ name: "date", type: "date" }, { name: "sales", type: "integer" }]);
+    } finally {
+      fs.rmSync(filePath, { force: true });
+    }
+  });
+
+  it("defaults file source modes when upload payload contains string undefined", async () => {
+    const { service, dataSources } = createService();
+    const filePath = writeWorkbook([{ region: "East", sales: 120 }]);
+
+    try {
+      const source = await service.createDataSourceWithFile({
+        sourceCode: "undefined_modes_excel",
+        sourceName: "Undefined Modes Excel",
+        sourceType: "Excel",
+        connectionMode: "undefined",
+        syncMode: "undefined",
+        filePath,
+        fileName: "sales.xlsx",
+        fileSize: fs.statSync(filePath).size,
+      });
+
+      expect(source.connectionMode).toBe("file");
+      expect(source.syncMode).toBe("manual");
+      expect(dataSources.rows[0].connectionMode).toBe("file");
+      expect(dataSources.rows[0].syncMode).toBe("manual");
+    } finally {
+      fs.rmSync(filePath, { force: true });
+    }
+  });
+
+  it("recognizes unformatted Excel serial dates from date-like column names", async () => {
+    const { service, ingestion } = createService();
+    const filePath = writeSerialDateWorkbookWithoutDateFormat();
+
+    try {
+      await service.createDataSourceWithFile({
+        sourceCode: "serial_date_excel",
+        sourceName: "Serial Date Excel",
+        sourceType: "Excel",
+        connectionMode: "file",
+        syncMode: "manual",
+        filePath,
+        fileName: "serial-date.xlsx",
+        fileSize: fs.statSync(filePath).size,
+      });
+
+      const ingestedRows = ingestion.ingestRows.mock.calls[0][3];
+      const ingestedColumns = ingestion.ingestRows.mock.calls[0][2];
+      expect(ingestedRows).toEqual([{ 日期: "2026-01-25", 月份: "2026-01-01", sales: 120 }]);
+      expect(ingestedColumns).toEqual([
+        { name: "日期", type: "date" },
+        { name: "月份", type: "date" },
+        { name: "sales", type: "integer" },
+      ]);
     } finally {
       fs.rmSync(filePath, { force: true });
     }

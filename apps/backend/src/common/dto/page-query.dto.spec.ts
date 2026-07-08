@@ -20,11 +20,11 @@ describe('paginated query DTOs', () => {
     QueryUsersDto,
   ];
 
-  it.each(dtoTypes)('%p rejects pageSize above 100', async (DtoType) => {
-    const dto = plainToInstance(DtoType, { pageNo: '1', pageSize: '101' });
+  it.each(dtoTypes)('%p accepts larger pageSize values so option lists do not trigger global error toasts', async (DtoType) => {
+    const dto = plainToInstance(DtoType, { pageNo: '1', pageSize: '200' });
 
     const errors = await validate(dto as object);
 
-    expect(errors.some((error) => error.property === 'pageSize')).toBe(true);
+    expect(errors.some((error) => error.property === 'pageSize')).toBe(false);
   });
 });

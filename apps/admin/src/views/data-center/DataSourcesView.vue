@@ -28,6 +28,15 @@
           <template v-if="column.key === 'sourceType'">
             <a-tag>{{ record.sourceType }}</a-tag>
           </template>
+          <template v-if="column.key === 'connectionMode'">
+            {{ displayConnectionMode(record) }}
+          </template>
+          <template v-if="column.key === 'syncMode'">
+            {{ displaySyncMode(record) }}
+          </template>
+          <template v-if="column.key === 'lastSyncAt'">
+            {{ formatLocalDateTime(record.lastSyncAt) }}
+          </template>
           <template v-if="column.key === 'status'">
             <a-tag :color="record.status === 'active' ? 'green' : 'red'">
               {{ record.status === 'active' ? '正常' : '停用' }}
@@ -137,20 +146,21 @@
     <!-- Table Selection Sync Modal -->
     <a-modal
       v-model:visible="syncModalVisible"
-      title="Select Tables to Sync"
+      title="手动同步"
       @ok="confirmSync"
       :confirm-loading="syncSubmitting"
-      :ok-text="syncSubmitting ? 'Syncing...' : 'Start Sync'"
+      :ok-text="syncSubmitting ? '同步中...' : '开始同步'"
+      cancel-text="关闭"
       width="500px"
     >
-      <a-spin :spinning="syncConnecting" tip="Testing connection...">
+      <a-spin :spinning="syncConnecting" tip="正在检查数据源...">
         <a-checkbox-group v-model:value="selectedTables" style="width: 100%">
           <div v-for="tbl in syncTables" :key="tbl" style="margin-bottom: 8px;">
             <a-checkbox :value="tbl">{{ tbl }}</a-checkbox>
           </div>
         </a-checkbox-group>
         <div style="margin-top: 12px; color: #999; font-size: 12px;">
-          {{ selectedTables.length }} / {{ syncTables.length }} tables selected
+          已选择 {{ selectedTables.length }} / {{ syncTables.length }} 个表或工作表
         </div>
         <a-progress
           v-if="syncSubmitting"
@@ -176,6 +186,7 @@ import { UploadOutlined } from '@ant-design/icons-vue';
 import type { DataSource, DataSourceForm } from '@/types/data-center';
 import { listDataSources, createDataSource, updateDataSource, toggleDataSourceStatus, testDataSourceConnection, syncDataSource, getSyncTask, deleteDataSource, uploadDataSourceFile } from '@/services/dataCenter';
 import PageHeader from '../components/PageHeader.vue';
+import { formatLocalDateTime } from '@/utils/fieldFormat';
 
 const loading = ref(false);
 const searchKeyword = ref('');
@@ -237,6 +248,23 @@ const formRules: Record<string, any> = {
   sourceName: [{ required: true, message: '请输入名称', trigger: 'blur' }],
   sourceType: [{ required: true, message: '请选择类型', trigger: 'change' }],
 };
+
+function normalizeDisplayMode(value: unknown): string {
+  const text = String(value ?? '').trim();
+  return !text || ['undefined', 'null'].includes(text.toLowerCase()) ? '' : text;
+}
+
+function isFileSource(record: DataSource): boolean {
+  return ['excel', 'csv'].includes(String(record.sourceType || '').trim().toLowerCase());
+}
+
+function displayConnectionMode(record: DataSource): string {
+  return normalizeDisplayMode(record.connectionMode) || (isFileSource(record) ? '文件' : '-');
+}
+
+function displaySyncMode(record: DataSource): string {
+  return normalizeDisplayMode(record.syncMode) || (isFileSource(record) ? '手动' : '-');
+}
 
 async function fetchData() {
   loading.value = true;
@@ -386,6 +414,10 @@ const syncingSourceId = ref('');
 
 async function handleSync(record: DataSource) {
   syncConnecting.value = true;
+  syncProgress.value = 0;
+  syncProgressMessage.value = '';
+  selectedTables.value = [];
+  syncTables.value = [];
   try {
     const result = await testDataSourceConnection(record.id);
     if (result.success && result.tables && result.tables.length > 0) {

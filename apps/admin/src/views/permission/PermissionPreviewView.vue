@@ -191,9 +191,9 @@ const fieldOptions = ref<DatasetField[]>([]);
 async function fetchOptions() {
   try {
     const [usersResult, datasetResult, dashResult] = await Promise.all([
-      get<{ list: UserOption[]; total: number } | UserOption[]>('/api/admin/users?pageNo=1&pageSize=500'),
-      listDatasets('', undefined, 1, 500),
-      listDashboards(undefined, undefined, undefined, 1, 500),
+      get<{ list: UserOption[]; total: number } | UserOption[]>('/api/admin/users?pageNo=1&pageSize=100'),
+      listDatasets('', undefined, 1, 100),
+      listDashboards(undefined, undefined, undefined, 1, 100),
     ]);
     userOptions.value = Array.isArray(usersResult) ? usersResult : usersResult.list;
     datasetOptions.value = datasetResult.list;

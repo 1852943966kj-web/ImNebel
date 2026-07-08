@@ -30,6 +30,9 @@
               {{ record.status === 'active' ? '正常' : record.status === 'draft' ? '草稿' : '停用' }}
             </a-tag>
           </template>
+          <template v-if="column.key === 'latestDataAt'">
+            {{ formatLocalDateTime(record.latestDataAt) }}
+          </template>
           <template v-if="column.key === 'action'">
             <a-space>
               <a-button type="link" size="small" @click="goToDetail(record)">数据详情</a-button>
@@ -132,6 +135,9 @@
             size="small"
             row-key="(_, idx) => idx"
           >
+            <template #bodyCell="{ column, record }">
+              {{ formatPreviewCell(record[column.dataIndex as string], column.dataIndex as string) }}
+            </template>
             <template #emptyText>
               <a-empty description="管理所有数据集，配置表结构和SQL查询" />
             </template>
@@ -151,6 +157,7 @@ import type { Dataset, DatasetForm, DatasetPreview, DataSource } from '@/types/d
 import { listDatasets, createDataset, updateDataset, toggleDatasetStatus, getDatasetPreview, deleteDataset } from '@/services/dataCenter';
 import { listDataSources } from '@/services/dataCenter';
 import PageHeader from '../components/PageHeader.vue';
+import { formatFieldValue, formatLocalDateTime } from '@/utils/fieldFormat';
 
 const loading = ref(false);
 const searchKeyword = ref('');
@@ -185,11 +192,12 @@ const fieldColumns = [
 
 const previewRowColumns = computed(() => {
   if (!previewData.value) return [];
+  const fieldMap = buildPreviewFieldMap();
   // 如果有数据行，用第一行的keys作为列定义
   const rows = previewData.value.rows;
   if (Array.isArray(rows) && rows.length > 0) {
     return Object.keys(rows[0] as Record<string, unknown>).map((key) => ({
-      title: key,
+      title: fieldMap.get(key)?.businessFieldName || key,
       dataIndex: key,
       key,
     }));
@@ -204,6 +212,20 @@ const previewRowColumns = computed(() => {
   }
   return [];
 });
+
+function buildPreviewFieldMap() {
+  const map = new Map<string, DatasetPreview['fields'][number]>();
+  for (const field of previewData.value?.fields || []) {
+    map.set(field.physicalFieldName, field);
+    if (field.businessFieldCode) map.set(field.businessFieldCode, field);
+    if (field.businessFieldName) map.set(field.businessFieldName, field);
+  }
+  return map;
+}
+
+function formatPreviewCell(value: unknown, key: string): string {
+  return formatFieldValue(value, buildPreviewFieldMap().get(key));
+}
 
 const modalVisible = ref(false);
 const modalLoading = ref(false);

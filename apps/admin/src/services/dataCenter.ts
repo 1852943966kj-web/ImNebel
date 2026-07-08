@@ -76,16 +76,18 @@ export async function deleteDataSource(id: string) {
 // ---------------------------------------------------------------------------
 
 export async function listDatasets(keyword?: string, sourceId?: string, pageNo = 1, pageSize = 20, status?: string): Promise<PagedResult<Dataset>> {
-  let query = `?pageNo=${pageNo}&pageSize=${pageSize}`;
+  const safePageSize = Math.min(Math.max(Math.floor(Number(pageSize) || 20), 1), 100);
+  let query = `?pageNo=${pageNo}&pageSize=${safePageSize}`;
   if (keyword) query += `&keyword=${encodeURIComponent(keyword)}`;
   if (sourceId) query += `&sourceId=${sourceId}`;
   if (status) query += `&status=${status}`;
   return await get<PagedResult<Dataset>>(`/api/admin/datasets${query}`);
 }
 
-export async function listUsableDashboardDatasets(pageNo = 1, pageSize = 200): Promise<PagedResult<Dataset>> {
+export async function listUsableDashboardDatasets(pageNo = 1, pageSize = 100): Promise<PagedResult<Dataset>> {
+  const safePageSize = Math.min(Math.max(Math.floor(Number(pageSize) || 100), 1), 100);
   return await get<PagedResult<Dataset>>(
-    `/api/admin/datasets?status=active&onlyUsableForDashboard=true&pageNo=${pageNo}&pageSize=${pageSize}`,
+    `/api/admin/datasets?status=active&onlyUsableForDashboard=true&pageNo=${pageNo}&pageSize=${safePageSize}`,
   );
 }
 

@@ -156,7 +156,7 @@ export class DataService implements OnModuleInit {
 
   private toSafeDataSource<T extends DataSourceEntity>(entity: T) {
     return {
-      ...entity,
+      ...(entity as T),
       configJson: this.redactConfigSecrets(entity.configJson),
     };
   }
@@ -166,6 +166,9 @@ export class DataService implements OnModuleInit {
       return value.map((item) => this.redactConfigSecrets(item));
     }
     if (!value || typeof value !== "object") {
+      return value;
+    }
+    if (value instanceof Date) {
       return value;
     }
 
@@ -212,8 +215,19 @@ export class DataService implements OnModuleInit {
     return SENSITIVE_CONFIG_KEYS.has(key.trim().toLowerCase());
   }
 
+  private normalizeSourceType(value: unknown): string | undefined {
+    const text = String(value ?? "").trim().toLowerCase();
+    return text || undefined;
+  }
+
+  private normalizeOptionalMode(value: unknown, fallback: string): string {
+    const text = String(value ?? "").trim();
+    if (!text || ["undefined", "null"].includes(text.toLowerCase())) return fallback;
+    return text;
+  }
+
   private validateDataSourceConfig(sourceType: string, config: Record<string, unknown>) {
-    const srcType = sourceType?.toLowerCase();
+    const srcType = this.normalizeSourceType(sourceType);
     if (!this.isDatabaseSourceType(srcType)) return config;
     this.requireDatabaseConnectionConfig(srcType, config);
     return config;
@@ -306,16 +320,18 @@ export class DataService implements OnModuleInit {
       throw new BadRequestException(`文件解析失败: ${message}`);
     }
     const sheets = this.stripSheetRows(parsedSheets);
+    const connectionMode = this.normalizeOptionalMode(payload.connectionMode, "file");
+    const syncMode = this.normalizeOptionalMode(payload.syncMode, "manual");
     const entity = this.dataSourceRepository.create({
       sourceCode: payload.sourceCode, sourceName: payload.sourceName,
-      sourceType: payload.sourceType, connectionMode: payload.connectionMode,
+      sourceType: payload.sourceType, connectionMode,
       configJson: {
         filePath: payload.filePath, fileName: this.repairMojibake(payload.fileName), fileSize: payload.fileSize,
         sheets: sheets.map((s) => ({ sheetName: s.sheetName, rowCount: s.rowCount, columns: s.columns })),
         parseStatus: sheets.length > 0 ? "success" : "warning",
         parseMessage: sheets.length > 0 ? "Parsed " + sheets.length + " sheets" : "Failed to parse",
       },
-      syncMode: payload.syncMode ?? "manual",
+      syncMode,
     });
     const savedSource = await this.dataSourceRepository.save(entity);
     await this.writeOperationLog(operatorUserId, "data-source", "create", "data_source", savedSource.id, savedSource.sourceName, {
@@ -391,7 +407,7 @@ export class DataService implements OnModuleInit {
   async testConnection(sourceId: string) {
     const source = await this.getDataSourceEntity(sourceId);
     const config = source.configJson as Record<string, unknown>;
-    const srcType = source.sourceType?.toLowerCase();
+    const srcType = this.normalizeSourceType(source.sourceType);
     if (this.isFileSourceType(srcType)) {
       const sheets = this.getParsedSheetsFromConfig(config);
       if (sheets.length === 0) {
@@ -471,7 +487,7 @@ export class DataService implements OnModuleInit {
 
     try {
       const config = source.configJson as Record<string, unknown>;
-      const srcType = source.sourceType?.toLowerCase();
+      const srcType = this.normalizeSourceType(source.sourceType);
       const datasets = await this.datasetRepository.find({ where: { sourceId: id } });
       const tableSync = {
         successCount: 0,
@@ -496,9 +512,10 @@ export class DataService implements OnModuleInit {
         await this.syncTaskRepository.save(savedTask);
       } else if (srcType === "postgresql") {
         const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
+        const syncDatasets = datasets.length > 0 ? datasets : [await this.ensureDatabaseDataset(source)];
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 10000 });
         await client.connect();
-        for (const dataset of datasets) {
+        for (const dataset of syncDatasets) {
           const tblResult = await client.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name");
           let allTables = tblResult.rows.map((r: { table_name: string }) => r.table_name);
           const tables = tableNames && tableNames.length > 0 ? allTables.filter((t: string) => tableNames.includes(t)) : allTables;
@@ -539,9 +556,10 @@ export class DataService implements OnModuleInit {
         await client.end();
       } else if (srcType === "mysql") {
         const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
+        const syncDatasets = datasets.length > 0 ? datasets : [await this.ensureDatabaseDataset(source)];
         const mysql = require("mysql2/promise");
         const conn = await mysql.createConnection({ host, port, user, password, database, connectTimeout: 10000 });
-        for (const dataset of datasets) {
+        for (const dataset of syncDatasets) {
           const [tblRows] = await conn.query("SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME");
           let allTables = (tblRows as Array<{ table_name: string }>).map((r) => r.table_name);
           const tables = tableNames && tableNames.length > 0 ? allTables.filter((t: string) => tableNames.includes(t)) : allTables;
@@ -652,7 +670,7 @@ export class DataService implements OnModuleInit {
     const exists = await this.datasetRepository.findOne({ where: { datasetCode: payload.datasetCode } });
     if (exists) throw new ConflictException("Dataset code already exists");
     const source = await this.getDataSourceEntity(payload.sourceId);
-    const isFileSource = this.isFileSourceType(source.sourceType?.toLowerCase());
+    const isFileSource = this.isFileSourceType(source.sourceType);
     const fileSheets = isFileSource ? this.getParsedSheetsFromConfig(source.configJson as Record<string, unknown>) : [];
     if (isFileSource && fileSheets.length === 0) {
       throw new BadRequestException("Excel 数据源没有可用工作表，请重新上传文件");
@@ -926,10 +944,21 @@ export class DataService implements OnModuleInit {
 
   private formatDateOutputValue(value: unknown, displayFormat?: string | null): unknown {
     if (value === undefined || value === null || value === "") return value;
+    if (typeof value === "number" && this.isExcelSerialDateValue(value)) {
+      const dateParts = XLSX.SSF.parse_date_code(value);
+      if (dateParts) return this.formatDateOutputText(this.formatExcelDateParts(dateParts), displayFormat);
+    }
     if (value instanceof Date) return this.formatDateValue(value, displayFormat);
     if (typeof value === "string") {
       const text = value.trim();
       if (!text) return value;
+      if (/^\d+(?:\.\d+)?$/.test(text)) {
+        const numeric = Number(text);
+        if (this.isExcelSerialDateValue(numeric)) {
+          const dateParts = XLSX.SSF.parse_date_code(numeric);
+          if (dateParts) return this.formatDateOutputText(this.formatExcelDateParts(dateParts), displayFormat);
+        }
+      }
       const directDate = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|\s|T)/);
       if (!/[T:]/.test(text) && directDate) {
         return `${directDate[1]}-${directDate[2].padStart(2, "0")}-${directDate[3].padStart(2, "0")}`;
@@ -941,6 +970,13 @@ export class DataService implements OnModuleInit {
       }
     }
     return value;
+  }
+
+  private formatDateOutputText(value: string, displayFormat?: string | null): string {
+    const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return value;
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return this.formatDateValue(date, displayFormat) || value;
   }
 
   private formatDateValue(date: Date, displayFormat?: string | null): string | null {
@@ -1298,6 +1334,25 @@ const result = await client.query(sql, whereParams);
     return dataset;
   }
 
+  private async ensureDatabaseDataset(source: DataSourceEntity): Promise<DatasetEntity> {
+    const datasetCode = `${source.sourceCode}_dataset`;
+    let dataset = await this.datasetRepository.findOne({ where: { datasetCode } });
+    if (!dataset) {
+      dataset = this.datasetRepository.create({
+        datasetCode,
+        datasetName: source.sourceName,
+        sourceId: source.id,
+        description: `Auto-created from ${source.sourceName}`,
+        status: DatasetStatus.ACTIVE,
+        latestDataAt: new Date(),
+      });
+    } else {
+      dataset.status = DatasetStatus.ACTIVE;
+      dataset.latestDataAt = new Date();
+    }
+    return this.datasetRepository.save(dataset);
+  }
+
   private async ensureFileDatasetFields(dataset: DatasetEntity, sheets: ParsedFileSheet[]) {
     let sortNo = await this.getMaxSortNo(dataset.id);
     for (const sheet of sheets) {
@@ -1305,7 +1360,18 @@ const result = await client.query(sql, whereParams);
         const fieldType = this.mapFileType(column.type);
         const isNumeric = ["INTEGER", "DECIMAL", "FLOAT"].includes(fieldType);
         const exists = await this.datasetFieldRepository.findOne({ where: { datasetId: dataset.id, physicalFieldName: column.name, sourceTableName: sheet.sheetName } });
-        if (exists) continue;
+        if (exists) {
+          if (exists.fieldType !== fieldType && ["DATE", "DATETIME", "TIMESTAMP"].includes(fieldType)) {
+            exists.fieldType = fieldType;
+            exists.isGroupable = true;
+            exists.isAggregatable = false;
+            exists.defaultAggType = null;
+            exists.displayFormat = this.defaultDisplayFormat(fieldType);
+            exists.numberFormat = this.defaultNumberFormat(fieldType);
+            await this.datasetFieldRepository.save(exists);
+          }
+          continue;
+        }
         const field = this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: column.name, businessFieldCode: column.name, businessFieldName: column.name, fieldType, sourceTableName: sheet.sheetName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, displayFormat: this.defaultDisplayFormat(fieldType), numberFormat: this.defaultNumberFormat(fieldType), isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE });
         await this.datasetFieldRepository.save(field);
       }
@@ -1350,12 +1416,16 @@ const result = await client.query(sql, whereParams);
     return score;
   }
 
-  private readExcelCellValue(cell: XLSX.CellObject | undefined): unknown {
+  private readExcelCellValue(cell: XLSX.CellObject | undefined, columnName?: string): unknown {
     if (!cell || cell.v === undefined || cell.v === null) return null;
     const displayDate = this.parseDisplayedExcelDate(cell.w);
     if (this.isExcelDateCell(cell) && displayDate) return displayDate;
     if (cell.v instanceof Date) return this.formatExcelDate(cell.v);
     if (typeof cell.v === "number" && this.isExcelDateCell(cell)) {
+      const dateParts = XLSX.SSF.parse_date_code(cell.v);
+      if (dateParts) return this.formatExcelDateParts(dateParts);
+    }
+    if (typeof cell.v === "number" && this.isLikelyExcelDateColumn(columnName) && this.isExcelSerialDateValue(cell.v)) {
       const dateParts = XLSX.SSF.parse_date_code(cell.v);
       if (dateParts) return this.formatExcelDateParts(dateParts);
     }
@@ -1399,6 +1469,19 @@ const result = await client.query(sql, whereParams);
     return null;
   }
 
+  private isLikelyExcelDateColumn(columnName?: string): boolean {
+    const text = String(columnName ?? "").trim().toLowerCase();
+    if (!text) return false;
+    if (/year|年度|年份/.test(text)) return false;
+    if (/日期|时间|月份|年月|统计日期/.test(text)) return true;
+    if (/year|年度|年份/.test(text)) return false;
+    return /日期|时间|月份|年月|date|day|month|time/.test(text);
+  }
+
+  private isExcelSerialDateValue(value: number): boolean {
+    return Number.isFinite(value) && value >= 20000 && value <= 80000;
+  }
+
   private parseFileSheets(filePath: string): ParsedFileSheetWithRows[] {
     const workbook = XLSX.readFile(filePath, { cellDates: true });
     const parsedSheets: ParsedFileSheetWithRows[] = [];
@@ -1417,7 +1500,7 @@ const result = await client.query(sql, whereParams);
         headerRow.forEach((columnName, columnOffset) => {
           const colIndex = range.s.c + columnOffset;
           const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex, c: colIndex })];
-          record[columnName] = this.readExcelCellValue(cell);
+          record[columnName] = this.readExcelCellValue(cell, columnName);
         });
         if (Object.values(record).some((value) => value !== null && value !== "")) {
           dataRows.push(record);
@@ -1426,7 +1509,7 @@ const result = await client.query(sql, whereParams);
       const sampleRow = dataRows[0] ?? null;
       const columns = headerRow.map((colName: string) => {
         const sampleVal = sampleRow ? sampleRow[colName] : null;
-        return { name: String(colName), type: this.inferFileFieldType(sampleVal), sampleValue: sampleVal };
+        return { name: String(colName), type: this.inferFileFieldType(sampleVal, String(colName)), sampleValue: sampleVal };
       });
       parsedSheets.push({ sheetName, rowCount: dataRows.length, columns, rows: dataRows });
     }
@@ -1466,11 +1549,13 @@ const result = await client.query(sql, whereParams);
   }
 
   private isFileSourceType(srcType?: string): boolean {
-    return srcType === "excel" || srcType === "csv";
+    const normalized = this.normalizeSourceType(srcType);
+    return normalized === "excel" || normalized === "csv";
   }
 
   private isDatabaseSourceType(srcType?: string): boolean {
-    return srcType === "postgresql" || srcType === "mysql";
+    const normalized = this.normalizeSourceType(srcType);
+    return normalized === "postgresql" || normalized === "mysql";
   }
 
   private async refreshExcelDatasetContent(
@@ -1482,6 +1567,12 @@ const result = await client.query(sql, whereParams);
     const config = source.configJson as Record<string, unknown>;
     const selected = new Set((tableNames ?? []).filter(Boolean));
     const parsed = parsedSheets ?? this.loadExcelRowsForSource(config);
+    const parsedConfigSheets = this.stripSheetRows(parsed);
+    config.sheets = parsedConfigSheets.map((s) => ({ sheetName: s.sheetName, rowCount: s.rowCount, columns: s.columns }));
+    config.parseStatus = parsedConfigSheets.length > 0 ? "success" : "warning";
+    config.parseMessage = parsedConfigSheets.length > 0 ? "Parsed " + parsedConfigSheets.length + " sheets" : "Failed to parse";
+    source.configJson = config;
+    await this.dataSourceRepository.save(source);
     const sheetsToSync = selected.size > 0 ? parsed.filter((sheet) => selected.has(sheet.sheetName)) : parsed;
     if (sheetsToSync.length === 0) {
       await this.ensureFileDatasetFields(dataset, this.getParsedSheetsFromConfig(config));
@@ -1499,13 +1590,22 @@ const result = await client.query(sql, whereParams);
 
   private loadExcelRowsForSource(config: Record<string, unknown>): ParsedFileSheetWithRows[] {
     const filePath = config.filePath as string | undefined;
-    if (filePath && fs.existsSync(filePath)) {
-      return this.parseFileSheets(filePath);
-    }
-    return this.getParsedSheetsFromConfig(config).map((sheet) => ({
-      ...sheet,
-      rows: [],
-    }));
+    const resolvedFilePath = this.resolveUploadedFilePath(filePath);
+    if (resolvedFilePath) return this.parseFileSheets(resolvedFilePath);
+    const fileName = typeof config.fileName === "string" && config.fileName.trim() ? config.fileName : "Excel file";
+    throw new BadRequestException(`Excel source file not found: ${fileName}`);
+  }
+
+  private resolveUploadedFilePath(filePath?: string): string | null {
+    if (!filePath) return null;
+    const candidates = path.isAbsolute(filePath)
+      ? [filePath]
+      : [
+          path.resolve(process.cwd(), filePath),
+          path.resolve(process.cwd(), "apps", "backend", filePath),
+          path.resolve(__dirname, "..", "..", "..", "..", filePath),
+        ];
+    return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
   }
 
   private async applyDatasetRowPermissionWhere(
@@ -1573,7 +1673,8 @@ const result = await client.query(sql, whereParams);
     return { availableFields: [...fieldCodes], fieldMap };
   }
 
-  private inferFileFieldType(value: unknown): string {
+  private inferFileFieldType(value: unknown, columnName?: string): string {
+    if (typeof value === "number" && this.isLikelyExcelDateColumn(columnName) && this.isExcelSerialDateValue(value)) return "date";
     if (typeof value === "number") return Number.isInteger(value) ? "integer" : "number";
     if (typeof value === "boolean") return "boolean";
     if (value instanceof Date) return "date";

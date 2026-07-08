@@ -281,10 +281,27 @@ export class IngestionService {
   private async createTable(pgTable: string, columns: Array<{ name: string; type: string }>, existingClient?: Client): Promise<Client> {
     var client = existingClient || new Client({ connectionString: process.env["DATABASE_URL"] });
     if (!existingClient) await client.connect();
+    if (await this.shouldRecreateTable(client, pgTable, columns)) {
+      await client.query("DROP TABLE IF EXISTS \"" + pgTable + "\"");
+    }
     var colDefs = columns.map((c) => "\"" + c.name + "\" " + c.type).join(",\n  ");
     var sql = "CREATE TABLE IF NOT EXISTS \"" + pgTable + "\" (\n  " + colDefs + "\n)";
     await client.query(sql);
     return client;
+  }
+
+  private async shouldRecreateTable(client: Client, pgTable: string, columns: Array<{ name: string; type: string }>): Promise<boolean> {
+    const result = await client.query(
+      "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+      [pgTable],
+    );
+    if (result.rows.length === 0) return false;
+    const existing = new Map<string, string>();
+    for (const row of result.rows as Array<{ column_name: string; data_type: string }>) {
+      existing.set(this.safeColumnName(row.column_name), this.pgTypeNormalize(row.data_type));
+    }
+    if (existing.size !== columns.length) return true;
+    return columns.some((column) => existing.get(column.name) !== this.pgTypeNormalize(column.type));
   }
 
   private async batchInsert(pgTable: string, columns: Array<{ name: string; type: string }>, rows: Record<string, unknown>[], existingClient?: Client): Promise<void> {

@@ -20,7 +20,7 @@ jest.mock('pg', () => ({
 
 import { Client } from 'pg';
 import { DataService } from './data.service';
-import { CommonStatus, SyncTaskStatus } from '../../database';
+import { CommonStatus, DatasetStatus, SyncTaskStatus } from '../../database';
 
 class MemoryRepository<T extends Record<string, any>> {
   public rows: T[] = [];
@@ -60,10 +60,12 @@ class MemoryRepository<T extends Record<string, any>> {
   }
 }
 
-function createService() {
+function createService(options: { seedDataset?: boolean } = {}) {
   const dataSources = new MemoryRepository<any>();
   const datasets = new MemoryRepository<any>();
-  datasets.rows.push({ id: 'ds1', sourceId: 'src1', datasetName: 'Sales' });
+  if (options.seedDataset !== false) {
+    datasets.rows.push({ id: 'ds1', sourceId: 'src1', datasetName: 'Sales' });
+  }
   const fields = new MemoryRepository<any>();
   const syncTasks = new MemoryRepository<any>();
   const syncLogs = new MemoryRepository<any>();
@@ -88,7 +90,7 @@ function createService() {
     undefined,
     syncLogs as any,
   );
-  return { service, dataSources, fields, syncTasks, syncLogs, ingestion };
+  return { service, dataSources, datasets, fields, syncTasks, syncLogs, ingestion };
 }
 
 describe('DataService sync task status', () => {
@@ -172,5 +174,53 @@ describe('DataService sync task status', () => {
         resultStatus: SyncTaskStatus.SUCCESS,
       }),
     ]);
+  });
+
+  it('creates a default dataset when syncing a database source with no linked datasets', async () => {
+    const { service, dataSources, datasets, fields, syncTasks, ingestion } = createService({ seedDataset: false });
+    const source = await dataSources.save({
+      id: 'src1',
+      sourceCode: 'pg_sales',
+      sourceName: 'Postgres Sales',
+      sourceType: 'postgresql',
+      configJson: {
+        host: 'db.example.com',
+        port: 5432,
+        database: 'sales',
+        username: 'reader',
+        password: '',
+      },
+    });
+    const task = await syncTasks.save({
+      id: 'task1',
+      sourceId: 'src1',
+      status: SyncTaskStatus.RUNNING,
+      progressMessage: 'Starting...',
+    });
+
+    await (service as any).runSyncWork('src1', ['orders'], source, task);
+
+    expect(datasets.rows).toEqual([
+      expect.objectContaining({
+        datasetCode: 'pg_sales_dataset',
+        datasetName: 'Postgres Sales',
+        sourceId: 'src1',
+        status: DatasetStatus.ACTIVE,
+      }),
+    ]);
+    expect(fields.rows).toEqual([
+      expect.objectContaining({
+        datasetId: datasets.rows[0].id,
+        physicalFieldName: 'amount',
+        sourceTableName: 'orders',
+      }),
+    ]);
+    expect(ingestion.ingestFromExternalPg).toHaveBeenCalledWith(
+      datasets.rows[0].id,
+      'orders',
+      expect.objectContaining({ host: 'db.example.com', database: 'sales', user: 'reader' }),
+      'orders',
+    );
+    expect(task.status).toBe(SyncTaskStatus.SUCCESS);
   });
 });

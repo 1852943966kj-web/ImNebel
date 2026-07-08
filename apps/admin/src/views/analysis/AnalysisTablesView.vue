@@ -185,7 +185,7 @@ async function fetchData() {
 
 async function fetchDatasets() {
   try {
-    const result = await get<{ list: DatasetOption[]; total: number }>('/api/admin/datasets?pageNo=1&pageSize=200');
+    const result = await get<{ list: DatasetOption[]; total: number }>('/api/admin/datasets?pageNo=1&pageSize=100');
     datasetOptions.value = result.list;
   } catch (error) {
     // silently fail

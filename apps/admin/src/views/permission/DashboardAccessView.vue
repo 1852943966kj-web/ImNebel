@@ -134,8 +134,8 @@ async function fetchData() {
     const [dashResult, rolesResult, deptsResult, usersResult] = await Promise.all([
       listDashboards(undefined, undefined, undefined, 1, 500),
       listRoles(1, 500),
-      get<{ list?: { id: string; deptName: string }[] } | { id: string; deptName: string }[]>('/api/admin/departments?pageNo=1&pageSize=500'),
-      get<{ list?: { id: string; username: string }[] } | { id: string; username: string }[]>('/api/admin/users?pageNo=1&pageSize=500'),
+      get<{ list?: { id: string; deptName: string }[] } | { id: string; deptName: string }[]>('/api/admin/departments?pageNo=1&pageSize=100'),
+      get<{ list?: { id: string; username: string }[] } | { id: string; username: string }[]>('/api/admin/users?pageNo=1&pageSize=100'),
     ]);
     dashboardOptions.value = dashResult.list;
     roleOptions.value = rolesResult.list;

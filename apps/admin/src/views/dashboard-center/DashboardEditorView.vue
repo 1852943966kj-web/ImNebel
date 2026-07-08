@@ -505,7 +505,7 @@ async function ensureAnalysisTablesLoaded() {
   if (analysisTables.value.length > 0 || listLoading.value) return;
   listLoading.value = true;
   try {
-    const result = await get<any>("/api/admin/analysis-tables?pageNo=1&pageSize=200");
+    const result = await get<any>("/api/admin/analysis-tables?pageNo=1&pageSize=100");
     analysisTables.value = result.list || [];
   } catch {
     analysisTables.value = [];

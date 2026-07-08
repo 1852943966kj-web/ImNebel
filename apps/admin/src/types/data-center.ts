@@ -77,6 +77,7 @@ export interface DatasetPreview {
   fields: DatasetField[];
   rows: Array<Record<string, string | number | boolean | null>>;
   tables?: string[];
+  tableRowCounts?: Record<string, number>;
   total?: number;
   pageNo?: number;
   pageSize?: number;

@@ -165,7 +165,7 @@ const formRules = {
 
 async function fetchUsers() {
   try {
-    const result = await get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=500');
+    const result = await get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=100');
     userOptions.value = result.list;
   } catch (error) {
     userOptions.value = [];

@@ -206,9 +206,9 @@ async function fetchDatasets() {
 async function fetchSubjectOptions() {
   try {
     const [usersResult, departmentsResult, rolesResult] = await Promise.all([
-      get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=500'),
-      get<{ list: DepartmentOption[]; total: number }>('/api/admin/departments?pageNo=1&pageSize=500'),
-      get<RoleOption[] | { list: RoleOption[]; total: number }>('/api/admin/roles?pageNo=1&pageSize=500'),
+      get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=100'),
+      get<{ list: DepartmentOption[]; total: number }>('/api/admin/departments?pageNo=1&pageSize=100'),
+      get<RoleOption[] | { list: RoleOption[]; total: number }>('/api/admin/roles?pageNo=1&pageSize=100'),
     ]);
     userOptions.value = usersResult.list;
     departmentOptions.value = departmentsResult.list;

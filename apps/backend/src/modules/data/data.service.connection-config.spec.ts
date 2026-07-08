@@ -134,6 +134,35 @@ describe('DataService database connection config validation', () => {
     expect(Client).not.toHaveBeenCalled();
   });
 
+  it('redacts sensitive connection values when listing data sources', async () => {
+    const { service, dataSources } = createService();
+    const configJson = {
+      host: 'db.example.com',
+      username: 'reader',
+      password: 'secret-password',
+      nested: { token: 'secret-token' },
+    };
+    await dataSources.save({
+      id: 'src1',
+      sourceCode: 'pg1',
+      sourceName: 'Postgres',
+      sourceType: 'postgresql',
+      connectionMode: 'direct',
+      configJson,
+    });
+
+    const result = await service.getDataSources({ pageNo: 1, pageSize: 20 } as any);
+
+    expect(result.list[0].configJson).toEqual(expect.objectContaining({
+      host: 'db.example.com',
+      username: 'reader',
+      password: '******',
+      nested: { token: '******' },
+    }));
+    expect(dataSources.rows[0].configJson).toBe(configJson);
+    expect(dataSources.rows[0].configJson.password).toBe('secret-password');
+  });
+
   it('writes data source operation logs with the current operator', async () => {
     const { service, dataSources, operationLogs } = createService();
 

@@ -75,7 +75,11 @@
             row-key="__row_idx"
             size="small"
             @change="handleBrowsePageChange"
-          />
+          >
+            <template #bodyCell="{ column, record }">
+              {{ formatBrowseCell(record[column.dataIndex as string], column.dataIndex as string) }}
+            </template>
+          </a-table>
         </a-tab-pane>
 
         <!-- Tab 3: 字段目录 -->
@@ -128,12 +132,32 @@ import {
 import { getDataset, getDatasetPreview, getDatasetFields, queryDataset } from '@/services/dataCenter'
 import type { Dataset, DatasetField, DatasetPreview } from '@/types/data-center'
 import dayjs from 'dayjs'
+import { formatFieldValue } from '@/utils/fieldFormat'
 
 const route = useRoute()
 const router = useRouter()
 const datasetId = computed(() => route.params.id as string)
 const activeTab = ref('overview')
 const dataset = ref<Dataset | null>(null)
+
+type DatasetDetailCache = {
+  dataset?: Dataset | null
+  fields?: DatasetField[]
+  preview?: DatasetPreview
+  browseRowsByTable: Record<string, Record<string, unknown>[]>
+}
+
+const datasetDetailCache = new Map<string, DatasetDetailCache>()
+
+function getDetailCache(): DatasetDetailCache {
+  const key = datasetId.value
+  let cache = datasetDetailCache.get(key)
+  if (!cache) {
+    cache = { browseRowsByTable: {} }
+    datasetDetailCache.set(key, cache)
+  }
+  return cache
+}
 
 // ---- Overview stats ----
 const statsLoading = ref(false)
@@ -164,6 +188,15 @@ const allBrowseRows = ref<Record<string,unknown>[]>([])
 // ---- Fields ----
 const fieldsLoading = ref(false)
 const fieldList = ref<(DatasetField & { sampleValue?: string; nullCount?: number; uniqueCount?: number })[]>([])
+const browseFieldMap = computed(() => {
+  const map = new Map<string, DatasetField>()
+  for (const field of fieldList.value) {
+    map.set(field.physicalFieldName, field)
+    if (field.businessFieldCode) map.set(field.businessFieldCode, field)
+    if (field.businessFieldName) map.set(field.businessFieldName, field)
+  }
+  return map
+})
 
 const fieldColumns = [
   { title: '业务字段名', key: 'businessFieldName', dataIndex: 'businessFieldName', width: 150 },
@@ -192,8 +225,11 @@ function getFieldTypeColor(type: string) {
 async function loadStats() {
   statsLoading.value = true
   try {
-    const preview = await getDatasetPreview(datasetId.value)
-    const fields = await getDatasetFields(datasetId.value)
+    const cache = getDetailCache()
+    const preview = cache.preview ?? await getDatasetPreview(datasetId.value)
+    cache.preview = preview
+    const fields = cache.fields ?? await getDatasetFields(datasetId.value)
+    cache.fields = fields
     const tables = preview.tables || []
     
     // Per-table row counts
@@ -210,8 +246,7 @@ async function loadStats() {
       // Get row count from preview
       let rowCount = 0
       try {
-        const tp = tableName ? await getDatasetPreview(datasetId.value, tableName) : preview
-        rowCount = tp.rows?.length || 0
+        rowCount = preview.tableRowCounts?.[tableName] ?? 0
       } catch { /* use 0 */ }
       totalRows += rowCount
       tableStats.push({ name: tableName, rowCount, fieldCount: tableFields.length })
@@ -230,8 +265,8 @@ async function loadStats() {
         if (vals.length > 0) {
           dateRange.push({
             field: df.businessFieldName || df.businessFieldCode || df.physicalFieldName,
-            min: dayjs(vals[0]).format('YYYY-MM-DD'),
-            max: dayjs(vals[vals.length - 1]).format('YYYY-MM-DD'),
+            min: formatFieldValue(vals[0], { fieldType: 'DATE', displayFormat: 'YYYY-MM-DD' }),
+            max: formatFieldValue(vals[vals.length - 1], { fieldType: 'DATE', displayFormat: 'YYYY-MM-DD' }),
           })
         }
       } catch { /* skip */ }
@@ -261,6 +296,15 @@ async function loadBrowseData() {
   }
   browseLoading.value = true
   try {
+    const cache = getDetailCache()
+    const cachedRows = cache.browseRowsByTable[selectedTableName.value]
+    if (cachedRows) {
+      allBrowseRows.value = cachedRows
+      browseTotal.value = cachedRows.length
+      updateBrowseColumns(cachedRows)
+      applyBrowseFilter()
+      return
+    }
     const qr = await queryDataset(datasetId.value, {
       tableName: selectedTableName.value,
       dimensions: [],
@@ -268,22 +312,26 @@ async function loadBrowseData() {
       limit: 10000,
     })
     allBrowseRows.value = qr.rows || []
+    cache.browseRowsByTable[selectedTableName.value] = allBrowseRows.value
     browseTotal.value = qr.total || allBrowseRows.value.length
-    
-    // Build columns from first row
-    if (allBrowseRows.value.length > 0) {
-      const firstRow = allBrowseRows.value[0]
-      browseColumns.value = Object.keys(firstRow).map(k => ({
-        title: k, dataIndex: k, key: k, width: 140, ellipsis: true
-      }))
-    }
-    
+    updateBrowseColumns(allBrowseRows.value)
     applyBrowseFilter()
   } catch (e: any) {
     message.error(e?.message || '加载数据失败')
   } finally {
     browseLoading.value = false
   }
+}
+
+function updateBrowseColumns(rows: Record<string, unknown>[]) {
+  if (rows.length === 0) {
+    browseColumns.value = []
+    return
+  }
+  const firstRow = rows[0]
+  browseColumns.value = Object.keys(firstRow).map(k => ({
+    title: k, dataIndex: k, key: k, width: 140, ellipsis: true
+  }))
 }
 
 function applyBrowseFilter() {
@@ -306,10 +354,16 @@ function handleBrowsePageChange(pag: { current: number; pageSize: number }) {
   applyBrowseFilter()
 }
 
+function formatBrowseCell(value: unknown, key: string): string {
+  return formatFieldValue(value, browseFieldMap.value.get(key))
+}
+
 async function loadFields() {
   fieldsLoading.value = true
   try {
-    const fields = await getDatasetFields(datasetId.value)
+    const cache = getDetailCache()
+    const fields = cache.fields ?? await getDatasetFields(datasetId.value)
+    cache.fields = fields
     fieldList.value = fields.map(f => ({ ...f, sampleValue: undefined, nullCount: undefined, uniqueCount: undefined }))
   } catch { /* ignore */ }
   finally { fieldsLoading.value = false }
@@ -368,7 +422,9 @@ async function loadQuality() {
 // Init
 onMounted(async () => {
   try {
-    dataset.value = await getDataset(datasetId.value)
+    const cache = getDetailCache()
+    dataset.value = cache.dataset ?? await getDataset(datasetId.value)
+    cache.dataset = dataset.value
   } catch { /* ignore */ }
   
   await loadStats()
@@ -376,7 +432,9 @@ onMounted(async () => {
   
   // Also set up browse tables
   try {
-    const preview = await getDatasetPreview(datasetId.value)
+    const cache = getDetailCache()
+    const preview = cache.preview ?? await getDatasetPreview(datasetId.value)
+    cache.preview = preview
     browseTables.value = preview.tables || []
     if (browseTables.value.length > 0 && !selectedTableName.value) {
       selectedTableName.value = browseTables.value[0]

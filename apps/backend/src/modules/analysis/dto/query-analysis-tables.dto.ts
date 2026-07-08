@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Min } from 'class-validator';
 
 export class QueryAnalysisTablesDto {
   @IsOptional()
@@ -12,7 +12,6 @@ export class QueryAnalysisTablesDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(100)
   pageSize: number = 20;
 
   @IsOptional()

@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import { DatasetStatus } from '../../../database';
 
 export class QueryDatasetsDto {
@@ -13,7 +13,6 @@ export class QueryDatasetsDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(100)
   pageSize: number = 20;
 
   @IsOptional()

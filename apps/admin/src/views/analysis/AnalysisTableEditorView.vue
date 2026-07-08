@@ -5366,7 +5366,7 @@ async function loadMergeDatasets() {
   if (mergeDatasetList.value.length > 0 || mergeDatasetLoading.value) return;
   mergeDatasetLoading.value = true;
   try {
-    const result = await listDatasets('', undefined, 1, 500, 'active');
+    const result = await listDatasets('', undefined, 1, 100, 'active');
     mergeDatasetList.value = result.list || [];
   } catch {
     mergeDatasetList.value = datasetId.value ? [{ id: datasetId.value, datasetName: '当前数据集' }] : [];
