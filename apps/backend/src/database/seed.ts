@@ -26,9 +26,30 @@ import { CommonStatus, DashboardStatus, DatasetStatus } from './enums/common.enu
 
 const SALT_ROUNDS = 10;
 
+function requiredEnv(name: string) {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`[Seed] ${name} must be set before running seed`);
+  }
+  return value;
+}
+
+const seedDatabaseUrl = requiredEnv('DATABASE_URL');
+
+function connectionConfigFromUrl(value: string) {
+  const parsed = new URL(value);
+  return {
+    host: parsed.hostname,
+    database: parsed.pathname.replace(/^\//, ''),
+    port: Number(parsed.port || 5432),
+    username: decodeURIComponent(parsed.username),
+    ...(parsed.password ? { password: decodeURIComponent(parsed.password) } : {}),
+  };
+}
+
 const AppDataSource = new DataSource({
   type: 'postgres',
-  url: process.env.DATABASE_URL || 'postgresql://postgres:123456@localhost:5432/sanqingqi_bi',
+  url: seedDatabaseUrl,
   entities: [
     DepartmentEntity,
     UserEntity,
@@ -282,13 +303,14 @@ async function seed() {
   // 9. DataSources
   // ========================================================================
   const dataSourceRepo = AppDataSource.getRepository(DataSourceEntity);
+  const erpSalesConfig = connectionConfigFromUrl(process.env.SEED_ERP_DATABASE_URL || seedDatabaseUrl);
   const dataSources = await dataSourceRepo.save([
     dataSourceRepo.create({
       sourceCode: 'erp_sales_db',
       sourceName: 'ERP销售数据库',
       sourceType: 'postgresql',
       connectionMode: 'database',
-      configJson: { host: 'localhost', database: 'sanqingqi_bi', port: 5432, username: 'postgres', password: '123456' },
+      configJson: erpSalesConfig,
       status: CommonStatus.ACTIVE,
     }),
     dataSourceRepo.create({
@@ -522,7 +544,7 @@ async function seed() {
   // 12. AnalysisTables
   // ========================================================================
   const analysisTableRepo = AppDataSource.getRepository(AnalysisTableEntity);
-  await analysisTableRepo.save([
+  const analysisTables = await analysisTableRepo.save([
     analysisTableRepo.create({
       tableCode: 'sales_trend_analysis',
       tableName: '销售趋势分析表',
@@ -530,16 +552,47 @@ async function seed() {
       flowConfig: [
         { stepId: 'step_filter', stepType: 'filter', config: {} },
         { stepId: 'step_group', stepType: 'group', config: { field: 'orderDate' } },
-      ],
-      chartDefs: [
         {
-          chartCode: 'chart_sales_line',
+          stepId: 'chart_sales_line',
+          stepType: 'chart',
+          inputNodeId: 'step_group',
           chartType: 'line',
-          title: '销售额趋势',
-          xField: 'orderDate',
-          yFields: ['salesAmount'],
-          legendField: null,
-          displayFormat: null,
+          config: {
+            chartType: 'line',
+            title: '销售额趋势',
+            xField: ['orderDate'],
+            yFields: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+            roles: {
+              dimensions: ['orderDate'],
+              measures: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+            },
+          },
+        },
+      ],
+      status: CommonStatus.ACTIVE,
+    }),
+    analysisTableRepo.create({
+      tableCode: 'expense_monthly_analysis_table',
+      tableName: '费用月度分析表',
+      datasetId: datasetMap.get('expense_monthly_analysis')!.id,
+      flowConfig: [
+        { stepId: 'step_filter', stepType: 'filter', config: {} },
+        { stepId: 'step_group', stepType: 'group', config: { field: 'month' } },
+        {
+          stepId: 'chart_expense_bar',
+          stepType: 'chart',
+          inputNodeId: 'step_group',
+          chartType: 'bar',
+          config: {
+            chartType: 'bar',
+            title: '费用月度对比',
+            xField: ['month'],
+            yFields: [{ field: 'actualExpense', aggregation: 'SUM', alias: 'actualExpense' }],
+            roles: {
+              dimensions: ['month'],
+              measures: [{ field: 'actualExpense', aggregation: 'SUM', alias: 'actualExpense' }],
+            },
+          },
         },
       ],
       status: CommonStatus.ACTIVE,
@@ -551,22 +604,32 @@ async function seed() {
       flowConfig: [
         { stepId: 'step_filter', stepType: 'filter', config: {} },
         { stepId: 'step_group', stepType: 'group', config: { field: 'region' } },
-      ],
-      chartDefs: [
         {
-          chartCode: 'chart_regional_bar',
+          stepId: 'chart_regional_bar',
+          stepType: 'chart',
+          inputNodeId: 'step_group',
           chartType: 'bar',
-          title: '区域销售额对比',
-          xField: 'region',
-          yFields: ['salesAmount'],
-          legendField: null,
-          displayFormat: null,
+          config: {
+            chartType: 'bar',
+            title: '区域销售额对比',
+            xField: ['region'],
+            yFields: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+            roles: {
+              dimensions: ['region'],
+              measures: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+            },
+          },
         },
       ],
       status: CommonStatus.ACTIVE,
     }),
   ]);
-  console.log('[Seed] AnalysisTables created: 2');
+  console.log('[Seed] AnalysisTables created: %d', analysisTables.length);
+
+  const analysisTableMap = new Map<string, AnalysisTableEntity>();
+  for (const table of analysisTables) {
+    analysisTableMap.set(table.tableCode, table);
+  }
 
   // ========================================================================
   // 13. Dashboards
@@ -615,20 +678,27 @@ async function seed() {
     layout: [],
     components: [
       {
+        id: 'chart_sales_trend',
         componentCode: 'chart_sales_trend',
         componentType: 'chart',
         title: '销售趋势',
-        chartType: 'line',
-        datasetId: datasetMap.get('sales_analysis')!.id,
-        fields: ['date', 'amount'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('sales_trend_analysis')!.id,
+          chartType: 'line',
+          xField: ['orderDate'],
+          yFields: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+        },
       },
       {
+        id: 'table_sales_detail',
         componentCode: 'table_sales_detail',
-        componentType: 'table',
+        componentType: 'chart',
         title: '销售明细',
-        chartType: 'table',
-        datasetId: datasetMap.get('sales_analysis')!.id,
-        fields: ['date', 'product', 'amount', 'region'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('sales_trend_analysis')!.id,
+          chartType: 'table',
+          tableFields: ['orderDate', 'productName', 'salesAmount', 'region'],
+        },
       },
     ],
     filters: [],
@@ -641,20 +711,27 @@ async function seed() {
     layout: [],
     components: [
       {
+        id: 'chart_expense_bar',
         componentCode: 'chart_expense_bar',
         componentType: 'chart',
         title: '费用月度对比',
-        chartType: 'bar',
-        datasetId: datasetMap.get('expense_monthly_analysis')!.id,
-        fields: ['month', 'amount', 'category'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('expense_monthly_analysis_table')!.id,
+          chartType: 'bar',
+          xField: ['month'],
+          yFields: [{ field: 'actualExpense', aggregation: 'SUM', alias: 'actualExpense' }],
+        },
       },
       {
+        id: 'table_expense_detail',
         componentCode: 'table_expense_detail',
-        componentType: 'table',
+        componentType: 'chart',
         title: '费用明细',
-        chartType: 'table',
-        datasetId: datasetMap.get('expense_monthly_analysis')!.id,
-        fields: ['month', 'category', 'amount', 'department'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('expense_monthly_analysis_table')!.id,
+          chartType: 'table',
+          tableFields: ['month', 'department', 'actualExpense', 'budgetAmount'],
+        },
       },
     ],
     filters: [],
@@ -667,20 +744,28 @@ async function seed() {
     layout: [],
     components: [
       {
+        id: 'chart_regional_bar',
         componentCode: 'chart_regional_bar',
         componentType: 'chart',
         title: '区域销售对比',
-        chartType: 'bar',
-        datasetId: datasetMap.get('regional_sales')!.id,
-        fields: ['region', 'amount'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('regional_compare_analysis')!.id,
+          chartType: 'bar',
+          xField: ['region'],
+          yFields: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+        },
       },
       {
+        id: 'chart_regional_pie',
         componentCode: 'chart_regional_pie',
         componentType: 'chart',
         title: '区域占比',
-        chartType: 'pie',
-        datasetId: datasetMap.get('regional_sales')!.id,
-        fields: ['region', 'amount'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('regional_compare_analysis')!.id,
+          chartType: 'pie',
+          xField: ['region'],
+          yFields: [{ field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' }],
+        },
       },
     ],
     filters: [],

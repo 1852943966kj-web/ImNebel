@@ -76,10 +76,12 @@ describe('PortalService real dashboard data', () => {
       filters: { region: '华东' },
     });
 
-    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', {
+    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', expect.objectContaining({
       filters: { region: '华东' },
       userId: 'u1',
-    });
+      accessContext: 'portal',
+      dataRuleMode: 'inherit',
+    }));
     expect(result.components).toEqual([
       expect.objectContaining({
         componentCode: 'chart_1',
@@ -88,6 +90,46 @@ describe('PortalService real dashboard data', () => {
     ]);
     expect(JSON.stringify(result)).not.toContain('演示数据');
   });
+
+  it('drops simulateUserId from portal dashboard data payload and keeps current token user', async () => {
+    const dashboardService = {
+      previewDashboard: jest.fn().mockResolvedValue({
+        dashboardId: 'dash1',
+        filters: {},
+        components: [],
+      }),
+    };
+    const service = new PortalService(
+      createRepository([{ id: 'dash1', dashboardName: '看板', status: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'user', subjectId: 'u1', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository([{ dashboardId: 'dash1', isCurrent: true, configJson: {} }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([{ id: 'u1', deptId: null, adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      dashboardService as any,
+    );
+
+    await service.getPortalDashboardData('dash1', 'u1', {
+      filters: { region: '华东' },
+      simulateUserId: 'admin-user',
+      accessContext: 'adminDesign',
+    });
+
+    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', expect.objectContaining({
+      filters: { region: '华东' },
+      userId: 'u1',
+      accessContext: 'portal',
+      dataRuleMode: 'inherit',
+    }));
+    expect(dashboardService.previewDashboard.mock.calls[0][1]).not.toHaveProperty('simulateUserId');
+  });
+
   it('reuses DashboardService filter options with current portal user', async () => {
     const dashboardService = {
       getDashboardFilterOptions: jest.fn().mockResolvedValue({
@@ -144,6 +186,81 @@ describe('PortalService real dashboard data', () => {
         dashboardName: 'permission-center-dashboard',
       }),
     ]);
+  });
+
+  it('blocks portal visibility across departments when allowCrossDept is disabled', async () => {
+    const service = new PortalService(
+      createRepository([{ id: 'dash1', dashboardName: 'dept-a-dashboard', status: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, allowCrossDept: false }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'dept', subjectId: 'dept-a', status: CommonStatus.ACTIVE }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'user', subjectId: 'u2', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([{ id: 'u2', deptId: 'dept-b', adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      { previewDashboard: jest.fn() } as any,
+    );
+
+    const result = await service.getPortalDashboards('u2');
+
+    expect(result.list).toEqual([]);
+  });
+
+  it('allows portal visibility across departments when allowCrossDept is enabled', async () => {
+    const service = new PortalService(
+      createRepository([{ id: 'dash1', dashboardName: 'dept-a-dashboard', status: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, allowCrossDept: true }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'dept', subjectId: 'dept-a', status: CommonStatus.ACTIVE }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'user', subjectId: 'u2', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([{ id: 'u2', deptId: 'dept-b', adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      { previewDashboard: jest.fn() } as any,
+    );
+
+    const result = await service.getPortalDashboards('u2');
+
+    expect(result.list).toEqual([
+      expect.objectContaining({ dashboardId: 'dash1', dashboardName: 'dept-a-dashboard' }),
+    ]);
+  });
+
+  it('marks portal dashboard data queries to skip row rules when publish config does not inherit them', async () => {
+    const dashboardService = {
+      previewDashboard: jest.fn().mockResolvedValue({ dashboardId: 'dash1', filters: {}, components: [] }),
+    };
+    const service = new PortalService(
+      createRepository([{ id: 'dash1', dashboardName: 'no-inherit-dashboard', status: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, inheritDataRule: false }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'user', subjectId: 'u1', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository([{ dashboardId: 'dash1', isCurrent: true, configJson: {} }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([{ id: 'u1', deptId: null, adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      dashboardService as any,
+    );
+
+    await service.getPortalDashboardData('dash1', 'u1', {});
+
+    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', expect.objectContaining({
+      userId: 'u1',
+      accessContext: 'portal',
+      dataRuleMode: 'skip',
+    }));
   });
 
   it('ignores disabled publish scope rules when calculating portal visibility', async () => {

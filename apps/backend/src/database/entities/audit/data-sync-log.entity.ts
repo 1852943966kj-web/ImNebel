@@ -13,6 +13,10 @@ export class DataSyncLogEntity extends AppBaseEntity {
   @Column({ name: 'task_id', type: 'bigint', nullable: true })
   taskId!: string | null;
 
+  @Index()
+  @Column({ name: 'operator_user_id', type: 'bigint', nullable: true })
+  operatorUserId!: string | null;
+
   @Column({ name: 'result_status', type: 'varchar', length: 32 })
   resultStatus!: string;
 

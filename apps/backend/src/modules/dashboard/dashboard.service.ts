@@ -1,4 +1,5 @@
 import {
+  Optional,
   BadRequestException,
   ConflictException,
   Injectable,
@@ -28,6 +29,7 @@ import {
   DatasetStatus,
   FieldMappingEntity,
   ComputedFieldEntity,
+  OperationLogEntity,
 } from '../../database';
 import { CreateDashboardDto } from './dto/create-dashboard.dto';
 import { PreviewDashboardDto } from './dto/preview-dashboard.dto';
@@ -138,6 +140,9 @@ export class DashboardService {
     private readonly fieldMappingRepository: Repository<FieldMappingEntity>,
     @InjectRepository(ComputedFieldEntity)
     private readonly computedFieldRepository: Repository<ComputedFieldEntity>,
+    @Optional()
+    @InjectRepository(OperationLogEntity)
+    private readonly operationLogRepository?: Repository<OperationLogEntity>,
   ) {}
 
   async getDashboards(query: QueryDashboardsDto) {
@@ -343,6 +348,9 @@ export class DashboardService {
               queryPayload.orderBy = [{ field: vc.sortField, direction: vc.sortDirection }];
             }
             const result = await this.analysisService.queryAnalysisData(vc.analysisTableId, queryPayload);
+            if ((result as any)?.error) {
+              throw new Error(String((result as any).error));
+            }
             const rows = result.rows || [];
             base.rows = rows;
             base.total = result.total ?? rows.length;
@@ -354,7 +362,9 @@ export class DashboardService {
               data: rows.map((r: any) => Number(r[m.field]) || 0),
             }));
           } catch (err: any) {
-            this.logger.warn(`Failed to query chart data for component ${base.componentCode}: ${err.message}`);
+            const message = err?.message || '图表数据查询失败';
+            this.logger.warn(`Failed to query chart data for component ${base.componentCode}: ${message}`);
+            (base as any).error = message;
           }
         }
 
@@ -774,7 +784,7 @@ export class DashboardService {
       }
     }
   }
-    async deleteDashboard(id: string): Promise<void> {
+    async deleteDashboard(id: string, operatorUserId?: string): Promise<void> {
     const dashboard = await this.dashboardRepository.findOne({ where: { id } });
     if (!dashboard) {
       throw new NotFoundException('看板不存在');
@@ -792,19 +802,35 @@ export class DashboardService {
       this.dashboardPublishLogRepository.delete({ dashboardId: id }),
     ]);
     await this.dashboardRepository.remove(dashboard);
+    await this.writeOperationLog(operatorUserId, 'dashboard', 'delete', 'dashboard', dashboard.id, dashboard.dashboardName, {
+      dashboardCode: dashboard.dashboardCode,
+    });
+  }
 
-    // 检查该数据集是否还被其他看板引用，如无则级联清理孤儿数据集
-    if (dashboard.datasetId) {
-      const otherDashboardsCount = await this.dashboardRepository.count({
-        where: { datasetId: dashboard.datasetId },
-      });
-      if (otherDashboardsCount === 0) {
-        await this.fieldMappingRepository.delete({ datasetId: dashboard.datasetId });
-        await this.computedFieldRepository.delete({ datasetId: dashboard.datasetId });
-        await this.datasetFieldRepository.delete({ datasetId: dashboard.datasetId });
-        await this.datasetRepository.delete({ id: dashboard.datasetId });
-      }
-    }
+  private normalizeOperatorUserId(operatorUserId?: string) {
+    return String(operatorUserId || '').trim() || 'system';
+  }
+
+  private async writeOperationLog(
+    operatorUserId: string | undefined,
+    moduleCode: string,
+    actionCode: string,
+    objectType: string,
+    objectId: string | null,
+    objectName: string | null,
+    requestSnapshot: Record<string, unknown> = {},
+  ) {
+    if (!this.operationLogRepository) return;
+    await this.operationLogRepository.save(this.operationLogRepository.create({
+      operatorUserId: this.normalizeOperatorUserId(operatorUserId),
+      moduleCode,
+      actionCode,
+      objectType,
+      objectId,
+      objectName,
+      resultStatus: 'success',
+      requestSnapshot,
+    }));
   }
 
 }

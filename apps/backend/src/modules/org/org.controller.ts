@@ -11,6 +11,7 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { OrgService } from './org.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
+import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 @UseGuards(JwtAuthGuard, AdminGuard)
@@ -19,117 +20,140 @@ export class OrgController {
   constructor(private readonly orgService: OrgService) {}
 
   @Get('users')
+  @RequirePermission('user:manage')
   getUsers(@Query() query: QueryUsersDto) {
     return this.orgService.getUsers(query);
   }
 
   @Post('org/internal-bi-accounts/ensure')
+  @RequirePermission('user:manage')
   ensureInternalBiAccounts() {
     return this.orgService.ensureInternalBiAccounts();
   }
 
   @Post('users')
-  createUser(@Body() payload: CreateUserDto) {
-    return this.orgService.createUser(payload);
+  @RequirePermission('user:manage')
+  createUser(@Body() payload: CreateUserDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.createUser(payload, userId);
   }
 
   @Put('users/:id')
-  updateUser(@Param('id') id: string, @Body() payload: UpdateUserDto) {
-    return this.orgService.updateUser(id, payload);
+  @RequirePermission('user:manage')
+  updateUser(@Param('id') id: string, @Body() payload: UpdateUserDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.updateUser(id, payload, userId);
   }
 
   @Patch('users/:id/disable')
-  disableUser(@Param('id') id: string) {
-    return this.orgService.disableUser(id);
+  @RequirePermission('user:manage')
+  disableUser(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.disableUser(id, userId);
   }
 
   @Patch('users/:id/enable')
-  enableUser(@Param('id') id: string) {
-    return this.orgService.enableUser(id);
+  @RequirePermission('user:manage')
+  enableUser(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.enableUser(id, userId);
   }
 
   @Delete('users/:id')
-  deleteUser(@Param('id') id: string) {
-    return this.orgService.deleteUser(id);
+  @RequirePermission('user:manage')
+  deleteUser(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.deleteUser(id, userId);
   }
 
   @Get('departments')
+  @RequirePermission('user:manage')
   getDepartments(@Query() query: QueryDepartmentsDto) {
     return this.orgService.getDepartments(query);
   }
 
   @Get('departments/tree')
+  @RequirePermission('user:manage')
   getDepartmentTree() {
     return this.orgService.getDepartmentTree();
   }
 
   @Post('departments')
-  createDepartment(@Body() payload: CreateDepartmentDto) {
-    return this.orgService.createDepartment(payload);
+  @RequirePermission('user:manage')
+  createDepartment(@Body() payload: CreateDepartmentDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.createDepartment(payload, userId);
   }
 
   @Put('departments/:id')
-  updateDepartment(@Param('id') id: string, @Body() payload: UpdateDepartmentDto) {
-    return this.orgService.updateDepartment(id, payload);
+  @RequirePermission('user:manage')
+  updateDepartment(@Param('id') id: string, @Body() payload: UpdateDepartmentDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.updateDepartment(id, payload, userId);
   }
 
   @Patch('departments/:id/disable')
-  disableDepartment(@Param('id') id: string) {
-    return this.orgService.disableDepartment(id);
+  @RequirePermission('user:manage')
+  disableDepartment(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.disableDepartment(id, userId);
   }
 
   @Patch('departments/:id/enable')
-  enableDepartment(@Param('id') id: string) {
-    return this.orgService.enableDepartment(id);
+  @RequirePermission('user:manage')
+  enableDepartment(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.enableDepartment(id, userId);
   }
 
   @Delete('departments/:id')
-  deleteDepartment(@Param('id') id: string) {
-    return this.orgService.deleteDepartment(id);
+  @RequirePermission('user:manage')
+  deleteDepartment(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.deleteDepartment(id, userId);
   }
 
   @Get('roles')
+  @RequirePermission('role:manage')
   getRoles() {
     return this.orgService.getRoles();
   }
 
   @Post('roles')
-  createRole(@Body() payload: CreateRoleDto) {
-    return this.orgService.createRole(payload);
+  @RequirePermission('role:manage')
+  createRole(@Body() payload: CreateRoleDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.createRole(payload, userId);
   }
 
   @Put('roles/:id')
-  updateRole(@Param('id') id: string, @Body() payload: UpdateRoleDto) {
-    return this.orgService.updateRole(id, payload);
+  @RequirePermission('role:manage')
+  updateRole(@Param('id') id: string, @Body() payload: UpdateRoleDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.updateRole(id, payload, userId);
   }
 
   @Patch('roles/:id/disable')
-  disableRole(@Param('id') id: string) {
-    return this.orgService.disableRole(id);
+  @RequirePermission('role:manage')
+  disableRole(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.disableRole(id, userId);
   }
 
   @Patch('roles/:id/enable')
-  enableRole(@Param('id') id: string) {
-    return this.orgService.enableRole(id);
+  @RequirePermission('role:manage')
+  enableRole(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.enableRole(id, userId);
   }
 
   @Delete('roles/:id')
-  deleteRole(@Param('id') id: string) {
-    return this.orgService.deleteRole(id);
+  @RequirePermission('role:manage')
+  deleteRole(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.deleteRole(id, userId);
   }
 
   @Get('user-owner-relations')
+  @RequirePermission('user:manage')
   getUserOwnerRelations() {
     return this.orgService.getUserOwnerRelations();
   }
 
   @Post('user-owner-relations')
-  createUserOwnerRelation(@Body() payload: CreateUserOwnerRelationDto) {
-    return this.orgService.createUserOwnerRelation(payload);
+  @RequirePermission('user:manage')
+  createUserOwnerRelation(@Body() payload: CreateUserOwnerRelationDto, @CurrentUser('userId') userId: string) {
+    return this.orgService.createUserOwnerRelation(payload, userId);
   }
 
   @Delete('user-owner-relations/:id')
-  deleteUserOwnerRelation(@Param('id') id: string) {
-    return this.orgService.deleteUserOwnerRelation(id);
+  @RequirePermission('user:manage')
+  deleteUserOwnerRelation(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.orgService.deleteUserOwnerRelation(id, userId);
   }
 }

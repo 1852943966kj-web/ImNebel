@@ -5,6 +5,7 @@ import { extname } from 'path';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { CreateComputedFieldDto } from './dto/create-computed-field.dto';
 import { CreateDatasetDto } from './dto/create-dataset.dto';
 import { CreateDataSourceDto } from './dto/create-data-source.dto';
@@ -24,48 +25,58 @@ export class DataController {
   constructor(private readonly dataService: DataService) {}
 
   @Get('data-sources')
+  @RequirePermission('data-source:manage')
   getDataSources(@Query() query: QueryDataSourcesDto) {
     return this.dataService.getDataSources(query);
   }
 
   @Get('data-sources/:id')
+  @RequirePermission('data-source:manage')
   getDataSource(@Param('id') id: string) {
     return this.dataService.getDataSource(id);
   }
 
   @Post('data-sources')
-  createDataSource(@Body() payload: CreateDataSourceDto) {
-    return this.dataService.createDataSource(payload);
+  @RequirePermission('data-source:manage')
+  createDataSource(@Body() payload: CreateDataSourceDto, @CurrentUser('userId') userId: string) {
+    return this.dataService.createDataSource(payload, userId);
   }
 
   @Put('data-sources/:id')
-  updateDataSource(@Param('id') id: string, @Body() payload: UpdateDataSourceDto) {
-    return this.dataService.updateDataSource(id, payload);
+  @RequirePermission('data-source:manage')
+  updateDataSource(@Param('id') id: string, @Body() payload: UpdateDataSourceDto, @CurrentUser('userId') userId: string) {
+    return this.dataService.updateDataSource(id, payload, userId);
   }
 
   @Patch('data-sources/:id/toggle-status')
+  @RequirePermission('data-source:manage')
   toggleDataSourceStatus(@Param('id') id: string) {
     return this.dataService.toggleDataSourceStatus(id);
   }
 
   @Delete('data-sources/:id')
-  deleteDataSource(@Param('id') id: string) {
-    return this.dataService.deleteDataSource(id);
+  @RequirePermission('data-source:manage')
+  deleteDataSource(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    return this.dataService.deleteDataSource(id, userId);
   }
 
   @Post('data-sources/test-connection')
+  @RequirePermission('data-source:manage')
   testConnection(@Body('sourceId') sourceId: string) {
     return this.dataService.testConnection(sourceId);
   }
 
   @Post('data-sources/:id/sync')
+  @RequirePermission('data-source:manage')
   syncDataSource(
     @Param('id') id: string,
     @Body('tableNames') tableNames?: string[],
+    @CurrentUser('userId') userId?: string,
   ) {
-    return this.dataService.syncDataSource(id, tableNames);
+    return this.dataService.syncDataSource(id, tableNames, userId);
   }
   @Post('data-sources/upload')
+  @RequirePermission('data-source:manage')
   @UseInterceptors(FileInterceptor('file', {
     storage: diskStorage({
       destination: './uploads/data-sources',
@@ -92,6 +103,7 @@ export class DataController {
     @Body('sourceType') sourceType: string,
     @Body('connectionMode') connectionMode: string,
     @Body('syncMode') syncMode: string,
+    @CurrentUser('userId') userId: string,
   ) {
     return this.dataService.createDataSourceWithFile({
       sourceCode,
@@ -102,56 +114,66 @@ export class DataController {
       filePath: file.path,
       fileName: file.originalname,
       fileSize: file.size,
-    });
+    }, userId);
   }
 
   @Post('data-sources/cleanup-orphans')
+  @RequirePermission('data-source:manage')
   cleanupOrphanDatasets() {
     return this.dataService.cleanupOrphanDatasets();
   }
 
   @Get('datasets')
+  @RequirePermission('dataset:view')
   getDatasets(@Query() query: QueryDatasetsDto) {
     return this.dataService.getDatasets(query);
   }
 
   @Get('datasets/:id')
+  @RequirePermission('dataset:view')
   getDataset(@Param('id') id: string) {
     return this.dataService.getDataset(id);
   }
 
   @Post('datasets')
+  @RequirePermission('dataset:create')
   createDataset(@Body() payload: CreateDatasetDto) {
     return this.dataService.createDataset(payload);
   }
 
   @Put('datasets/:id')
+  @RequirePermission('dataset:edit')
   updateDataset(@Param('id') id: string, @Body() payload: UpdateDatasetDto) {
     return this.dataService.updateDataset(id, payload);
   }
 
   @Patch('datasets/:id/toggle-status')
+  @RequirePermission('dataset:edit')
   toggleDatasetStatus(@Param('id') id: string) {
     return this.dataService.toggleDatasetStatus(id);
   }
 
   @Delete('datasets/:id')
+  @RequirePermission('dataset:delete')
   deleteDataset(@Param('id') id: string) {
     return this.dataService.deleteDataset(id);
   }
 
   @Get('datasets/:id/preview')
+  @RequirePermission('dataset:view')
   previewDataset(
     @Param('id') id: string,
     @Query('tableName') tableName?: string,
     @Query('previewMode') previewMode?: string,
     @Query('pageNo') pageNo?: string,
     @Query('pageSize') pageSize?: string,
+    @CurrentUser('userId') userId?: string,
   ) {
-    return this.dataService.previewDataset(id, tableName, { previewMode, pageNo: Number(pageNo), pageSize: Number(pageSize) });
+    return this.dataService.previewDataset(id, tableName, { previewMode, pageNo: Number(pageNo), pageSize: Number(pageSize), userId });
   }
 
   @Post('datasets/:id/query')
+  @RequirePermission('dataset:view')
   queryDataset(
     @Param('id') id: string,
     @Body() payload: Record<string, unknown>,
@@ -161,6 +183,7 @@ export class DataController {
   }
 
   @Get('datasets/:id/full-data')
+  @RequirePermission('dataset:view')
   getFullData(
     @Param('id') id: string,
     @Query('tableName') tableName?: string,
@@ -182,6 +205,7 @@ export class DataController {
 
   
   @Get('datasets/:id/stats')
+  @RequirePermission('dataset:view')
   getDatasetStats(
     @Param('id') id: string,
     @Query('tableName') tableName?: string,
@@ -189,11 +213,13 @@ export class DataController {
     return this.dataService.getDatasetStats(id, tableName);
   }
 @Get('datasets/:datasetId/fields')
+  @RequirePermission('dataset:view')
   getDatasetFields(@Param('datasetId') datasetId: string) {
     return this.dataService.getDatasetFields(datasetId);
   }
 
   @Put('datasets/:datasetId/fields')
+  @RequirePermission('dataset:edit')
   updateDatasetFields(
     @Param('datasetId') datasetId: string,
     @Body() payload: UpdateDatasetFieldsDto,
@@ -202,11 +228,13 @@ export class DataController {
   }
 
   @Get('datasets/:datasetId/field-mappings')
+  @RequirePermission('dataset:view')
   getFieldMappings(@Param('datasetId') datasetId: string) {
     return this.dataService.getFieldMappings(datasetId);
   }
 
   @Put('datasets/:datasetId/field-mappings')
+  @RequirePermission('dataset:edit')
   updateFieldMappings(
     @Param('datasetId') datasetId: string,
     @Body() payload: UpdateFieldMappingsDto,
@@ -215,11 +243,13 @@ export class DataController {
   }
 
   @Get('datasets/:datasetId/computed-fields')
+  @RequirePermission('dataset:view')
   getComputedFields(@Param('datasetId') datasetId: string) {
     return this.dataService.getComputedFields(datasetId);
   }
 
   @Post('datasets/:datasetId/computed-fields')
+  @RequirePermission('dataset:edit')
   createComputedField(
     @Param('datasetId') datasetId: string,
     @Body() payload: CreateComputedFieldDto,
@@ -228,6 +258,7 @@ export class DataController {
   }
 
   @Put('datasets/:datasetId/computed-fields/:id')
+  @RequirePermission('dataset:edit')
   updateComputedField(
     @Param('datasetId') _datasetId: string,
     @Param('id') id: string,
@@ -237,6 +268,7 @@ export class DataController {
   }
 
   @Post('datasets/:datasetId/computed-fields/validate')
+  @RequirePermission('dataset:edit')
   validateComputedField(
     @Param('datasetId') _datasetId: string,
     @Body() payload: ValidateComputedFieldDto,
@@ -245,6 +277,7 @@ export class DataController {
   }
 
   @Delete('datasets/:datasetId/computed-fields/:id')
+  @RequirePermission('dataset:edit')
   deleteComputedField(
     @Param('datasetId') _datasetId: string,
     @Param('id') id: string,
@@ -253,11 +286,13 @@ export class DataController {
   }
 
   @Get('data-sync-tasks')
+  @RequirePermission('data-source:manage')
   getSyncTasks() {
     return this.dataService.getSyncTasks();
   }
 
   @Get('data-sync-tasks/:id')
+  @RequirePermission('data-source:manage')
   getSyncTask(@Param('id') id: string) {
     return this.dataService.getSyncTask(id);
   }

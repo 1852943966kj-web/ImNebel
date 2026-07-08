@@ -1,6 +1,8 @@
 ﻿import {
   BadRequestException,
+  Optional,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -12,6 +14,7 @@ import { In, Like, Repository } from 'typeorm';
 import {
   CommonStatus,
   DepartmentEntity,
+  OperationLogEntity,
   RoleEntity,
   UserEntity,
   UserOwnerRelEntity,
@@ -62,9 +65,17 @@ export class OrgService implements OnModuleInit {
     private readonly userOwnerRelRepository: Repository<UserOwnerRelEntity>,
     @InjectRepository(UserRoleRelEntity)
     private readonly userRoleRelRepository?: Repository<UserRoleRelEntity>,
+    @Optional()
+    @InjectRepository(OperationLogEntity)
+    private readonly operationLogRepository?: Repository<OperationLogEntity>,
   ) {}
 
   async onModuleInit() {
+    if (!this.isInternalBiAccountInitializationEnabled()) {
+      this.logger.warn('生产环境未启用内部测试账号初始化，已跳过自动创建');
+      return;
+    }
+
     try {
       await this.ensureInternalBiAccounts();
     } catch (error: any) {
@@ -118,6 +129,10 @@ export class OrgService implements OnModuleInit {
   }
 
   async ensureInternalBiAccounts() {
+    if (!this.isInternalBiAccountInitializationEnabled()) {
+      throw new ForbiddenException('生产环境未启用内部测试账号初始化');
+    }
+
     const departments: DepartmentEntity[] = [];
     for (const item of INTERNAL_BI_DEPARTMENTS) {
       const department = await this.ensureDepartment(item);
@@ -162,7 +177,7 @@ export class OrgService implements OnModuleInit {
     };
   }
 
-  async createUser(payload: CreateUserDto) {
+  async createUser(payload: CreateUserDto, operatorUserId?: string) {
     const exists = await this.userRepository.findOne({ where: { userCode: payload.userCode } });
     if (exists) {
       throw new ConflictException('User code already exists');
@@ -180,10 +195,12 @@ export class OrgService implements OnModuleInit {
       adminLevel: payload.adminLevel ?? 'user',
     });
 
-    return this.userRepository.save(entity);
+    const saved = await this.userRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'create_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    return saved;
   }
 
-  async updateUser(id: string, payload: UpdateUserDto) {
+  async updateUser(id: string, payload: UpdateUserDto, operatorUserId?: string) {
     const entity = await this.userRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('User not found');
@@ -197,30 +214,36 @@ export class OrgService implements OnModuleInit {
       adminLevel: payload.adminLevel ?? entity.adminLevel,
     });
 
-    return this.userRepository.save(entity);
+    const saved = await this.userRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'update_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    return saved;
   }
 
-  async disableUser(id: string) {
+  async disableUser(id: string, operatorUserId?: string) {
     const entity = await this.userRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('User not found');
     }
 
     entity.status = CommonStatus.INACTIVE;
-    return this.userRepository.save(entity);
+    const saved = await this.userRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'disable_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    return saved;
   }
 
-  async enableUser(id: string) {
+  async enableUser(id: string, operatorUserId?: string) {
     const entity = await this.userRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('User not found');
     }
 
     entity.status = CommonStatus.ACTIVE;
-    return this.userRepository.save(entity);
+    const saved = await this.userRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'enable_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    return saved;
   }
 
-  async deleteUser(id: string) {
+  async deleteUser(id: string, operatorUserId?: string) {
     const entity = await this.userRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('User not found');
@@ -231,6 +254,7 @@ export class OrgService implements OnModuleInit {
     }
     await this.userOwnerRelRepository.delete({ userId: id });
     await this.userRepository.delete({ id });
+    await this.writeOperationLog(operatorUserId, 'delete_user', 'user', entity.id, entity.username, { userCode: entity.userCode });
     return { success: true };
   }
 
@@ -267,7 +291,7 @@ export class OrgService implements OnModuleInit {
     });
   }
 
-  async createDepartment(payload: CreateDepartmentDto) {
+  async createDepartment(payload: CreateDepartmentDto, operatorUserId?: string) {
     const exists = await this.departmentRepository.findOne({ where: { deptCode: payload.deptCode } });
     if (exists) {
       throw new ConflictException('Department code already exists');
@@ -280,10 +304,12 @@ export class OrgService implements OnModuleInit {
       deptPath: payload.deptPath ?? null,
     });
 
-    return this.departmentRepository.save(entity);
+    const saved = await this.departmentRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'create_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    return saved;
   }
 
-  async updateDepartment(id: string, payload: UpdateDepartmentDto) {
+  async updateDepartment(id: string, payload: UpdateDepartmentDto, operatorUserId?: string) {
     const entity = await this.departmentRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Department not found');
@@ -295,36 +321,43 @@ export class OrgService implements OnModuleInit {
       deptPath: payload.deptPath ?? entity.deptPath,
     });
 
-    return this.departmentRepository.save(entity);
+    const saved = await this.departmentRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'update_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    return saved;
   }
 
-  async disableDepartment(id: string) {
+  async disableDepartment(id: string, operatorUserId?: string) {
     const entity = await this.departmentRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Department not found');
     }
 
     entity.status = CommonStatus.INACTIVE;
-    return this.departmentRepository.save(entity);
+    const saved = await this.departmentRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'disable_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    return saved;
   }
 
-  async enableDepartment(id: string) {
+  async enableDepartment(id: string, operatorUserId?: string) {
     const entity = await this.departmentRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Department not found');
     }
 
     entity.status = CommonStatus.ACTIVE;
-    return this.departmentRepository.save(entity);
+    const saved = await this.departmentRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'enable_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    return saved;
   }
 
-  async deleteDepartment(id: string) {
+  async deleteDepartment(id: string, operatorUserId?: string) {
     const entity = await this.departmentRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Department not found');
     }
 
     await this.departmentRepository.delete({ id });
+    await this.writeOperationLog(operatorUserId, 'delete_department', 'department', entity.id, entity.deptName, { deptCode: entity.deptCode });
     return { success: true };
   }
 
@@ -334,7 +367,7 @@ export class OrgService implements OnModuleInit {
     });
   }
 
-  async createRole(payload: CreateRoleDto) {
+  async createRole(payload: CreateRoleDto, operatorUserId?: string) {
     const exists = await this.roleRepository.findOne({ where: { roleCode: payload.roleCode } });
     if (exists) {
       throw new ConflictException('Role code already exists');
@@ -347,10 +380,12 @@ export class OrgService implements OnModuleInit {
       description: payload.description ?? null,
     });
 
-    return this.roleRepository.save(entity);
+    const saved = await this.roleRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'create_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
+    return saved;
   }
 
-  async updateRole(id: string, payload: UpdateRoleDto) {
+  async updateRole(id: string, payload: UpdateRoleDto, operatorUserId?: string) {
     const entity = await this.roleRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Role not found');
@@ -362,36 +397,43 @@ export class OrgService implements OnModuleInit {
       description: payload.description ?? entity.description,
     });
 
-    return this.roleRepository.save(entity);
+    const saved = await this.roleRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'update_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
+    return saved;
   }
 
-  async disableRole(id: string) {
+  async disableRole(id: string, operatorUserId?: string) {
     const entity = await this.roleRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Role not found');
     }
 
     entity.status = CommonStatus.INACTIVE;
-    return this.roleRepository.save(entity);
+    const saved = await this.roleRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'disable_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
+    return saved;
   }
 
-  async enableRole(id: string) {
+  async enableRole(id: string, operatorUserId?: string) {
     const entity = await this.roleRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Role not found');
     }
 
     entity.status = CommonStatus.ACTIVE;
-    return this.roleRepository.save(entity);
+    const saved = await this.roleRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'enable_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
+    return saved;
   }
 
-  async deleteRole(id: string) {
+  async deleteRole(id: string, operatorUserId?: string) {
     const entity = await this.roleRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Role not found');
     }
 
     await this.roleRepository.delete({ id });
+    await this.writeOperationLog(operatorUserId, 'delete_role', 'role', entity.id, entity.roleName, { roleCode: entity.roleCode });
     return { success: true };
   }
 
@@ -416,7 +458,7 @@ export class OrgService implements OnModuleInit {
     });
   }
 
-  async createUserOwnerRelation(payload: CreateUserOwnerRelationDto) {
+  async createUserOwnerRelation(payload: CreateUserOwnerRelationDto, operatorUserId?: string) {
     const normalized = this.normalizeUserOwnerPayload(payload);
     const user = await this.userRepository.findOne({ where: { id: payload.userId } });
     if (!user) {
@@ -449,7 +491,13 @@ export class OrgService implements OnModuleInit {
       throw new BadRequestException('Invalid effective date range');
     }
 
-    return this.userOwnerRelRepository.save(entity);
+    const saved = await this.userOwnerRelRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, 'create_user_owner_relation', 'user_owner_relation', saved.id, saved.ownerObjectName, {
+      userId: saved.userId,
+      ownerType: saved.ownerType,
+      ownerObjectCode: saved.ownerObjectCode,
+    });
+    return saved;
   }
 
   private normalizeUserOwnerPayload(payload: CreateUserOwnerRelationDto) {
@@ -477,14 +525,44 @@ export class OrgService implements OnModuleInit {
     };
   }
 
-  async deleteUserOwnerRelation(id: string) {
+  async deleteUserOwnerRelation(id: string, operatorUserId?: string) {
     const entity = await this.userOwnerRelRepository.findOne({ where: { id } });
     if (!entity) {
       throw new NotFoundException('Owner relation not found');
     }
 
     await this.userOwnerRelRepository.delete({ id });
+    await this.writeOperationLog(operatorUserId, 'delete_user_owner_relation', 'user_owner_relation', entity.id, entity.ownerObjectName, {
+      userId: entity.userId,
+      ownerType: entity.ownerType,
+      ownerObjectCode: entity.ownerObjectCode,
+    });
     return { success: true };
+  }
+
+  private normalizeOperatorUserId(operatorUserId?: string) {
+    return String(operatorUserId || '').trim() || 'system';
+  }
+
+  private async writeOperationLog(
+    operatorUserId: string | undefined,
+    actionCode: string,
+    objectType: string,
+    objectId: string | null,
+    objectName: string | null,
+    requestSnapshot: Record<string, unknown> = {},
+  ) {
+    if (!this.operationLogRepository) return;
+    await this.operationLogRepository.save(this.operationLogRepository.create({
+      operatorUserId: this.normalizeOperatorUserId(operatorUserId),
+      moduleCode: 'org',
+      actionCode,
+      objectType,
+      objectId,
+      objectName,
+      resultStatus: 'success',
+      requestSnapshot,
+    }));
   }
 
   private async ensureDepartment(item: { deptCode: string; deptName: string; sortNo: number }) {
@@ -568,6 +646,13 @@ export class OrgService implements OnModuleInit {
 
   private async getDefaultViewerRole() {
     return this.roleRepository.findOne({ where: { roleCode: 'user' } });
+  }
+
+  private isInternalBiAccountInitializationEnabled() {
+    const explicit = String(process.env.ENABLE_INTERNAL_BI_ACCOUNTS ?? '').trim().toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(explicit)) return true;
+    if (['false', '0', 'no', 'off'].includes(explicit)) return false;
+    return String(process.env.NODE_ENV ?? '').trim().toLowerCase() !== 'production';
   }
 
   private normalizeCommonStatus(status?: string): CommonStatus | undefined {

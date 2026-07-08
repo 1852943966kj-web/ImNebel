@@ -30,7 +30,7 @@ describe('DataService row permission', () => {
     };
   }
 
-  function createService(permissionResolver?: any) {
+  function createService(permissionResolver?: any, permissionService?: any) {
     const dataset = {
       id: 'ds1',
       datasetCode: 'sales',
@@ -55,6 +55,22 @@ describe('DataService row permission', () => {
         sourceTableName: 'Sales',
         status: CommonStatus.ACTIVE,
       },
+      {
+        datasetId: 'ds1',
+        physicalFieldName: 'cost',
+        businessFieldCode: 'cost',
+        businessFieldName: '成本',
+        sourceTableName: 'Sales',
+        status: CommonStatus.ACTIVE,
+      },
+      {
+        datasetId: 'ds1',
+        physicalFieldName: 'mobile',
+        businessFieldCode: 'mobile',
+        businessFieldName: '手机号',
+        sourceTableName: 'Sales',
+        status: CommonStatus.ACTIVE,
+      },
     ];
     const ingestion = {
       getIngestedTableName: jest.fn(() => 'ds_ds1__sales'),
@@ -72,6 +88,7 @@ describe('DataService row permission', () => {
       createRepository() as any,
       ingestion as any,
       permissionResolver,
+      permissionService,
     );
 
     return { service, ingestion, fields };
@@ -80,6 +97,17 @@ describe('DataService row permission', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
+
+  function allowAllRowPermissionResolver() {
+    return {
+      resolveRowPermission: jest.fn().mockResolvedValue({
+        whereSql: '',
+        params: [],
+        matchedRules: [],
+        denied: false,
+      }),
+    };
+  }
 
   it('queryDataset appends row permission conditions for the current user', async () => {
     const query = jest.fn().mockResolvedValue({ rows: [{ region: '华东', amount: 120 }] });
@@ -129,6 +157,95 @@ describe('DataService row permission', () => {
       }),
     );
     expect(end).toHaveBeenCalled();
+  });
+
+  it('queryDataset hides and masks fields for the current user', async () => {
+    const query = jest.fn().mockResolvedValue({ rows: [{ region: '华东', amount: 120, cost: 80, mobile: '13812345678' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+    const permissionService = {
+      resolveFieldPermissions: jest.fn().mockResolvedValue({
+        hiddenFields: ['cost'],
+        maskRules: [{ fieldCode: 'mobile', maskPattern: 'keep3_4' }],
+      }),
+    };
+    const { service } = createService(allowAllRowPermissionResolver(), permissionService);
+
+    const result = await service.queryDataset('ds1', {
+      tableName: 'Sales',
+      dimensions: [],
+      measures: [],
+      userId: 'u1',
+    } as any);
+
+    expect(result.rows).toEqual([{ region: '华东', amount: 120, mobile: '138****5678' }]);
+    expect(JSON.stringify(result.rows)).not.toContain('cost');
+  });
+
+  it('getFullData hides and masks fields for the current user', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({ rows: [{ cnt: '1' }] })
+      .mockResolvedValueOnce({ rows: [{ region: '华东', cost: 80, mobile: '13812345678' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+    const permissionService = {
+      resolveFieldPermissions: jest.fn().mockResolvedValue({
+        hiddenFields: ['cost'],
+        maskRules: [{ fieldCode: 'mobile', maskPattern: 'keep3_4' }],
+      }),
+    };
+    const { service } = createService(allowAllRowPermissionResolver(), permissionService);
+
+    const result = await service.getFullData('ds1', 'Sales', 1, 500, 'u1');
+
+    expect(result.rows).toEqual([{ region: '华东', mobile: '138****5678' }]);
+  });
+
+  it('clamps getFullData page size before building SQL', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({ rows: [{ cnt: '1' }] })
+      .mockResolvedValueOnce({ rows: [{ region: '华东' }] });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const { service } = createService(allowAllRowPermissionResolver());
+
+    const result = await service.getFullData('ds1', 'Sales', 1, 50000, 'u1');
+
+    expect(query.mock.calls[1][0]).toContain('LIMIT 1000 OFFSET 0');
+    expect(result.pageSize).toBe(1000);
+  });
+
+  it('previewDataset hides fields and masks rows for the current user', async () => {
+    const query = jest.fn().mockResolvedValue({ rows: [{ region: '华东', cost: 80, mobile: '13812345678' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+    const permissionService = {
+      resolveFieldPermissions: jest.fn().mockResolvedValue({
+        hiddenFields: ['cost'],
+        maskRules: [{ fieldCode: 'mobile', maskPattern: 'keep3_4' }],
+      }),
+    };
+    const { service } = createService(undefined, permissionService);
+
+    const result = await service.previewDataset('ds1', 'Sales', { userId: 'u1' } as any);
+
+    expect(result.rows).toEqual([{ region: '华东', mobile: '138****5678' }]);
+    expect(result.fields.map((field: any) => field.physicalFieldName)).not.toContain('cost');
   });
 
   it('getFullData fails closed when a scoped user has no matching row permission rule', async () => {

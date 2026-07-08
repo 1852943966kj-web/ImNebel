@@ -67,13 +67,16 @@ describe('OrgService user owner relations', () => {
   function createService(ownerRows: any[] = []) {
     const userRepository = createRepository([{ id: 'u1', userCode: 'U001', username: 'User One' }]);
     const ownerRepository = createRepository(ownerRows);
+    const operationLogRepository = createRepository([]);
     const service = new OrgService(
       userRepository as any,
       createRepository() as any,
       createRepository() as any,
       ownerRepository as any,
+      undefined,
+      operationLogRepository as any,
     );
-    return { service, ownerRepository };
+    return { service, ownerRepository, operationLogRepository };
   }
 
   it('returns user display fields with owner relations', async () => {
@@ -244,6 +247,54 @@ describe('OrgService user owner relations', () => {
     ]);
   });
 
+  it('does not auto-create internal BI test accounts in production by default', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const userRepository = createRepository([]);
+    const departmentRepository = createRepository([]);
+    const service = new OrgService(
+      userRepository as any,
+      departmentRepository as any,
+      createRepository([{ id: 'role_user', roleCode: 'user', roleName: 'viewer' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+    );
+
+    try {
+      await (service as any).onModuleInit();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+
+    expect(departmentRepository.items).toEqual([]);
+    expect(userRepository.items).toEqual([]);
+  });
+
+  it('blocks manual internal BI test account initialization in production by default', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const userRepository = createRepository([]);
+    const departmentRepository = createRepository([]);
+    const service = new OrgService(
+      userRepository as any,
+      departmentRepository as any,
+      createRepository([{ id: 'role_user', roleCode: 'user', roleName: 'viewer' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+    );
+
+    try {
+      await expect(service.ensureInternalBiAccounts()).rejects.toThrow(
+        '生产环境未启用内部测试账号初始化',
+      );
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+
+    expect(departmentRepository.items).toEqual([]);
+    expect(userRepository.items).toEqual([]);
+  });
+
   it('filters users by department and status', async () => {
     const userRepository = createRepository([
       { id: 'u1', userCode: 'a', username: 'A', deptId: 'd1', status: CommonStatus.ACTIVE },
@@ -407,6 +458,53 @@ describe('OrgService user owner relations', () => {
     const result = await service.getUsers({ pageNo: 1, pageSize: 20, keyword: '13900000002' } as any);
 
     expect(result.list.map((item: any) => item.userCode)).toEqual(['beta']);
+  });
+
+  it('writes organization operation logs with the current operator', async () => {
+    const userRepository = createRepository([]);
+    const departmentRepository = createRepository([]);
+    const operationLogRepository = createRepository([]);
+    const service = new OrgService(
+      userRepository as any,
+      departmentRepository as any,
+      createRepository() as any,
+      createRepository() as any,
+      undefined,
+      operationLogRepository as any,
+    );
+
+    const user = await service.createUser({
+      userCode: 'new_user',
+      username: 'New User',
+      password: 'custom123',
+    } as any, 'admin1');
+    const dept = await service.createDepartment({
+      deptCode: 'sales',
+      deptName: 'Sales',
+    } as any, 'admin1');
+    await service.disableUser(user.id, 'admin1');
+    await service.deleteDepartment(dept.id, 'admin1');
+
+    expect(operationLogRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operatorUserId: 'admin1',
+        moduleCode: 'org',
+        actionCode: 'create_user',
+        objectType: 'user',
+        objectId: user.id,
+        objectName: 'New User',
+        resultStatus: 'success',
+      }),
+    );
+    expect(operationLogRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operatorUserId: 'admin1',
+        moduleCode: 'org',
+        actionCode: 'delete_department',
+        objectType: 'department',
+        objectId: dept.id,
+      }),
+    );
   });
 
   it('enables and deletes roles', async () => {

@@ -90,9 +90,10 @@ export class AuditService {
   }
 
   async getSyncLogs(query: QueryAuditLogDto) {
-    const { pageNo = 1, pageSize = 20, startTime, endTime, status } = query;
+    const { pageNo = 1, pageSize = 20, startTime, endTime, userId, status } = query;
 
     const where: Record<string, unknown> = {};
+    if (userId) where.operatorUserId = userId;
     if (status) where.resultStatus = status;
     if (startTime && endTime) {
       where.createdAt = Between(new Date(startTime), new Date(endTime));

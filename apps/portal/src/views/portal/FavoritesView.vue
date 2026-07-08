@@ -72,14 +72,6 @@ function formatDate(dateStr: string): string {
   }
 }
 
-function useMockData() {
-  favorites.value = [
-    { dashboardId: 1, dashboardName: '销售业绩概览', createdAt: '2026-06-05T10:30:00Z' },
-    { dashboardId: 3, dashboardName: '生产质量看板', createdAt: '2026-06-04T09:15:00Z' },
-    { dashboardId: 4, dashboardName: '财务收支报表', createdAt: '2026-06-03T16:45:00Z' },
-  ];
-  loading.value = false;
-}
 </script>
 
 <template>
@@ -106,7 +98,6 @@ function useMockData() {
       <a-result status="error" title="加载失败" :sub-title="error">
         <template #extra>
           <a-button type="primary" @click="fetchFavorites">重新加载</a-button>
-          <a-button @click="useMockData">查看示例数据</a-button>
         </template>
       </a-result>
     </div>

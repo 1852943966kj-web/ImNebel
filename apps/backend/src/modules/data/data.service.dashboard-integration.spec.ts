@@ -120,6 +120,73 @@ function writeWorkbook(rows: Array<Record<string, unknown>>): string {
   return filePath;
 }
 
+describe('DataService data source secret handling', () => {
+  it('redacts connection secrets from data source list and detail responses', async () => {
+    const { service, dataSources } = createService();
+    await dataSources.save({
+      sourceCode: 'pg_sales',
+      sourceName: 'PG Sales',
+      sourceType: 'postgres',
+      connectionMode: 'direct',
+      syncMode: 'manual',
+      configJson: {
+        host: '127.0.0.1',
+        user: 'bi_user',
+        password: 'plain-secret',
+        nested: { apiKey: 'nested-secret' },
+      },
+    });
+
+    const list = await service.getDataSources({ pageNo: 1, pageSize: 20 } as any);
+    const detail = await service.getDataSource('1');
+
+    expect(JSON.stringify(list)).not.toContain('plain-secret');
+    expect(JSON.stringify(detail)).not.toContain('plain-secret');
+    expect(list.list[0].configJson).toEqual(
+      expect.objectContaining({
+        password: '******',
+        nested: { apiKey: '******' },
+      }),
+    );
+    expect(detail.configJson).toEqual(
+      expect.objectContaining({
+        password: '******',
+        nested: { apiKey: '******' },
+      }),
+    );
+  });
+
+  it('keeps the stored password when an update submits the redacted placeholder', async () => {
+    const { service, dataSources } = createService();
+    await dataSources.save({
+      sourceCode: 'pg_sales',
+      sourceName: 'PG Sales',
+      sourceType: 'postgres',
+      connectionMode: 'direct',
+      syncMode: 'manual',
+      configJson: {
+        host: '127.0.0.1',
+        user: 'bi_user',
+        password: 'plain-secret',
+      },
+    });
+
+    await service.updateDataSource('1', {
+      config: {
+        host: '10.0.0.2',
+        user: 'bi_user',
+        password: '******',
+      },
+    } as any);
+
+    expect(dataSources.rows[0].configJson).toEqual({
+      host: '10.0.0.2',
+      user: 'bi_user',
+      password: 'plain-secret',
+    });
+  });
+});
+
 describe('DataService dashboard integration', () => {
   it('updates dataset field display and number formats', async () => {
     const { service, datasets, fields } = createService();

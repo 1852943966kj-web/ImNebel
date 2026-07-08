@@ -2,11 +2,13 @@ import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import {
   ComputedFieldEntity,
+  DataSyncLogEntity,
   DashboardEntity,
   DataSourceEntity,
   DatasetEntity,
   DatasetFieldEntity,
   FieldMappingEntity,
+  OperationLogEntity,
   SyncTaskEntity,
 } from "../../database";
 import { DataController } from "./data.controller";
@@ -25,6 +27,8 @@ import { PermissionModule } from "../permission/permission.module";
       ComputedFieldEntity,
       DashboardEntity,
       SyncTaskEntity,
+      DataSyncLogEntity,
+      OperationLogEntity,
     ]),
   ],
   controllers: [DataController],

@@ -1,4 +1,5 @@
 import {
+  Optional,
   BadRequestException,
   ConflictException,
   Injectable,
@@ -20,6 +21,8 @@ import {
   DatasetFieldEntity,
   DatasetStatus,
   FieldMappingEntity,
+  DataSyncLogEntity,
+  OperationLogEntity,
   SyncTaskEntity,
   SyncTaskStatus,
 } from "../../database";
@@ -36,6 +39,8 @@ import { UpdateFieldMappingsDto } from "./dto/update-field-mappings.dto";
 import { ValidateComputedFieldDto } from "./dto/validate-computed-field.dto";
 import { IngestionService } from "./ingestion.service";
 import { PermissionResolverService } from "../permission/permission-resolver.service";
+import { PermissionService } from "../permission/permission.service";
+import { assertSafeExpression } from "../../common/utils/expression-safety";
 
 type ParsedFileColumn = {
   name: string;
@@ -85,7 +90,32 @@ type DatasetPreviewOptions = {
   previewMode?: string;
   pageNo?: number;
   pageSize?: number;
+  userId?: string;
 };
+
+type DatabaseConnectionConfig = {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+};
+
+const REDACTED_SECRET_VALUE = "******";
+const SENSITIVE_CONFIG_KEYS = new Set([
+  "password",
+  "pwd",
+  "token",
+  "secret",
+  "apikey",
+  "api_key",
+  "accesskey",
+  "access_key",
+  "secretkey",
+  "secret_key",
+  "clientsecret",
+  "client_secret",
+]);
 
 @Injectable()
 export class DataService implements OnModuleInit {
@@ -106,9 +136,123 @@ export class DataService implements OnModuleInit {
     private readonly dashboardRepository: Repository<DashboardEntity>,
     private readonly ingestion: IngestionService,
     private readonly permissionResolverService?: PermissionResolverService,
+    private readonly permissionService?: PermissionService,
+    @Optional()
+    @InjectRepository(DataSyncLogEntity)
+    private readonly dataSyncLogRepository?: Repository<DataSyncLogEntity>,
+    @Optional()
+    @InjectRepository(OperationLogEntity)
+    private readonly operationLogRepository?: Repository<OperationLogEntity>,
   ) {}
 
   private readonly logger = new Logger(DataService.name);
+
+  private async getDataSourceEntity(id: string) {
+    const entity = await this.dataSourceRepository.findOne({ where: { id } });
+    if (!entity) throw new NotFoundException("Data source not found");
+    return entity;
+  }
+
+  private toSafeDataSource<T extends DataSourceEntity>(entity: T) {
+    return {
+      ...entity,
+      configJson: this.redactConfigSecrets(entity.configJson),
+    };
+  }
+
+  private redactConfigSecrets(value: unknown): unknown {
+    if (Array.isArray(value)) {
+      return value.map((item) => this.redactConfigSecrets(item));
+    }
+    if (!value || typeof value !== "object") {
+      return value;
+    }
+
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        this.isSensitiveConfigKey(key) && item !== undefined && item !== null && item !== ""
+          ? REDACTED_SECRET_VALUE
+          : this.redactConfigSecrets(item),
+      ]),
+    );
+  }
+
+  private mergeDataSourceConfig(
+    currentConfig: Record<string, unknown> | null | undefined,
+    nextConfig: Record<string, unknown>,
+  ) {
+    return this.preserveRedactedSecrets(currentConfig ?? {}, nextConfig) as Record<string, unknown>;
+  }
+
+  private preserveRedactedSecrets(currentValue: unknown, nextValue: unknown): unknown {
+    if (Array.isArray(nextValue)) {
+      return nextValue.map((item, index) => this.preserveRedactedSecrets((currentValue as unknown[])?.[index], item));
+    }
+    if (!nextValue || typeof nextValue !== "object") {
+      return nextValue;
+    }
+
+    return Object.fromEntries(
+      Object.entries(nextValue as Record<string, unknown>).map(([key, item]) => {
+        const currentItem =
+          currentValue && typeof currentValue === "object"
+            ? (currentValue as Record<string, unknown>)[key]
+            : undefined;
+        if (this.isSensitiveConfigKey(key) && item === REDACTED_SECRET_VALUE) {
+          return [key, currentItem];
+        }
+        return [key, this.preserveRedactedSecrets(currentItem, item)];
+      }),
+    );
+  }
+
+  private isSensitiveConfigKey(key: string) {
+    return SENSITIVE_CONFIG_KEYS.has(key.trim().toLowerCase());
+  }
+
+  private validateDataSourceConfig(sourceType: string, config: Record<string, unknown>) {
+    const srcType = sourceType?.toLowerCase();
+    if (!this.isDatabaseSourceType(srcType)) return config;
+    this.requireDatabaseConnectionConfig(srcType, config);
+    return config;
+  }
+
+  private requireDatabaseConnectionConfig(
+    srcType: string | undefined,
+    config: Record<string, unknown>,
+  ): DatabaseConnectionConfig {
+    const host = this.requiredString(config.host);
+    const database = this.requiredString(config.database);
+    const user = this.requiredString(config.username ?? config.user);
+    const portValue = config.port;
+    const port = typeof portValue === "number" ? portValue : Number(this.requiredString(portValue));
+    const missing: string[] = [];
+    if (!host) missing.push("host");
+    if (!Number.isInteger(port) || port <= 0) missing.push("port");
+    if (!database) missing.push("database");
+    if (!user) missing.push("username");
+    if (missing.length) {
+      throw new BadRequestException(`缺少数据库连接配置: ${missing.join(", ")}`);
+    }
+
+    return {
+      host,
+      port,
+      database,
+      user,
+      password: this.optionalString(config.password) ?? "",
+    };
+  }
+
+  private requiredString(value: unknown) {
+    return typeof value === "string" ? value.trim() : value === undefined || value === null ? "" : String(value).trim();
+  }
+
+  private optionalString(value: unknown) {
+    const trimmed = this.requiredString(value);
+    return trimmed || undefined;
+  }
 
   // ========== DataSources CRUD ==========
 
@@ -121,31 +265,35 @@ export class DataService implements OnModuleInit {
       skip: (query.pageNo - 1) * query.pageSize,
       take: query.pageSize,
     });
-    return { list, total, pageNo: query.pageNo, pageSize: query.pageSize };
+    return { list: list.map((item) => this.toSafeDataSource(item)), total, pageNo: query.pageNo, pageSize: query.pageSize };
   }
 
   async getDataSource(id: string) {
-    const entity = await this.dataSourceRepository.findOne({ where: { id } });
-    if (!entity) throw new NotFoundException("Data source not found");
-    return entity;
+    return this.toSafeDataSource(await this.getDataSourceEntity(id));
   }
 
-  async createDataSource(payload: CreateDataSourceDto) {
+  async createDataSource(payload: CreateDataSourceDto, operatorUserId?: string) {
     const exists = await this.dataSourceRepository.findOne({ where: { sourceCode: payload.sourceCode } });
     if (exists) throw new ConflictException("Source code already exists");
+    const configJson = this.validateDataSourceConfig(payload.sourceType, payload.config);
     const entity = this.dataSourceRepository.create({
       sourceCode: payload.sourceCode, sourceName: payload.sourceName,
       sourceType: payload.sourceType, connectionMode: payload.connectionMode,
-      configJson: payload.config, syncMode: payload.syncMode ?? "manual",
+      configJson, syncMode: payload.syncMode ?? "manual",
     });
-    return this.dataSourceRepository.save(entity);
+    const saved = await this.dataSourceRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, "data-source", "create", "data_source", saved.id, saved.sourceName, {
+      sourceCode: saved.sourceCode,
+      sourceType: saved.sourceType,
+    });
+    return this.toSafeDataSource(saved);
   }
 
   async createDataSourceWithFile(payload: {
     sourceCode: string; sourceName: string; sourceType: string;
     connectionMode: string; syncMode: string;
     filePath: string; fileName: string; fileSize: number;
-  }) {
+  }, operatorUserId?: string) {
     const exists = await this.dataSourceRepository.findOne({ where: { sourceCode: payload.sourceCode } });
     if (exists) throw new ConflictException("Source code already exists");
     let parsedSheets: ParsedFileSheetWithRows[] = [];
@@ -168,6 +316,11 @@ export class DataService implements OnModuleInit {
       syncMode: payload.syncMode ?? "manual",
     });
     const savedSource = await this.dataSourceRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, "data-source", "create", "data_source", savedSource.id, savedSource.sourceName, {
+      sourceCode: savedSource.sourceCode,
+      sourceType: savedSource.sourceType,
+      fileName: this.repairMojibake(payload.fileName),
+    });
     if (sheets.length > 0) {
       const dataset = await this.ensureFileDataset(savedSource, sheets);
       await this.refreshExcelDatasetContent(savedSource, dataset, undefined, parsedSheets);
@@ -175,26 +328,36 @@ export class DataService implements OnModuleInit {
     return savedSource;
   }
 
-  async updateDataSource(id: string, payload: UpdateDataSourceDto) {
-    const entity = await this.getDataSource(id);
+  async updateDataSource(id: string, payload: UpdateDataSourceDto, operatorUserId?: string) {
+    const entity = await this.getDataSourceEntity(id);
+    const sourceType = payload.sourceType ?? entity.sourceType;
+    const configJson = payload.config
+      ? this.mergeDataSourceConfig(entity.configJson, payload.config)
+      : entity.configJson;
+    const validatedConfig = this.validateDataSourceConfig(sourceType, configJson as Record<string, unknown>);
     Object.assign(entity, {
       sourceName: payload.sourceName ?? entity.sourceName,
-      sourceType: payload.sourceType ?? entity.sourceType,
+      sourceType,
       connectionMode: payload.connectionMode ?? entity.connectionMode,
-      configJson: payload.config ?? entity.configJson,
+      configJson: validatedConfig,
       syncMode: payload.syncMode ?? entity.syncMode,
     });
-    return this.dataSourceRepository.save(entity);
+    const saved = await this.dataSourceRepository.save(entity);
+    await this.writeOperationLog(operatorUserId, "data-source", "update", "data_source", saved.id, saved.sourceName, {
+      sourceCode: saved.sourceCode,
+      sourceType: saved.sourceType,
+    });
+    return this.toSafeDataSource(saved);
   }
 
   async toggleDataSourceStatus(id: string) {
-    const entity = await this.getDataSource(id);
+    const entity = await this.getDataSourceEntity(id);
     entity.status = entity.status === CommonStatus.ACTIVE ? CommonStatus.INACTIVE : CommonStatus.ACTIVE;
-    return this.dataSourceRepository.save(entity);
+    return this.toSafeDataSource(await this.dataSourceRepository.save(entity));
   }
 
-  async deleteDataSource(id: string) {
-    const entity = await this.getDataSource(id);
+  async deleteDataSource(id: string, operatorUserId?: string) {
+    const entity = await this.getDataSourceEntity(id);
     const dependentDatasets = await this.datasetRepository.find({ where: { sourceId: id }, order: { createdAt: "DESC" } });
     if (dependentDatasets.length > 0) {
       const datasetIds = dependentDatasets.map((d) => d.id);
@@ -216,18 +379,17 @@ export class DataService implements OnModuleInit {
       }
     }
     await this.dataSourceRepository.remove(entity);
+    await this.writeOperationLog(operatorUserId, "data-source", "delete", "data_source", entity.id, entity.sourceName, {
+      sourceCode: entity.sourceCode,
+      sourceType: entity.sourceType,
+    });
     return { success: true, message: "数据源已删除" };
   }
 
   async testConnection(sourceId: string) {
-    const source = await this.getDataSource(sourceId);
+    const source = await this.getDataSourceEntity(sourceId);
     const config = source.configJson as Record<string, unknown>;
     const srcType = source.sourceType?.toLowerCase();
-    const user = (config.username as string) || "postgres";
-    const password = (config.password as string) || "123456";
-    const host = (config.host as string) || "localhost";
-    const port = Number(config.port) || (srcType === "mysql" ? 3306 : 5432);
-    const database = (config.database as string) || "sanqingqi_bi";
     if (this.isFileSourceType(srcType)) {
       const sheets = this.getParsedSheetsFromConfig(config);
       if (sheets.length === 0) {
@@ -241,6 +403,17 @@ export class DataService implements OnModuleInit {
         tableCount: sheets.length,
       };
     }
+    if (!this.isDatabaseSourceType(srcType)) {
+      return { success: false, message: `不支持的数据源类型：${source.sourceType}` };
+    }
+
+    let connectionConfig: DatabaseConnectionConfig;
+    try {
+      connectionConfig = this.requireDatabaseConnectionConfig(srcType, config);
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : "缺少数据库连接配置" };
+    }
+    const { host, port, database, user, password } = connectionConfig;
     if (srcType === "postgresql") {
       try {
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 5000 });
@@ -264,8 +437,8 @@ export class DataService implements OnModuleInit {
     return { success: false, message: `不支持的数据源类型：${source.sourceType}` };
   }
 
-  async syncDataSource(id: string, tableNames?: string[]) {
-    const source = await this.getDataSource(id);
+  async syncDataSource(id: string, tableNames?: string[], operatorUserId?: string) {
+    const source = await this.getDataSourceEntity(id);
 
     // Prevent duplicate syncs
     const existingRunning = await this.syncTaskRepository.findOne({
@@ -275,11 +448,11 @@ export class DataService implements OnModuleInit {
       throw new ConflictException("A sync task is already running");
     }
 
-    const task = this.syncTaskRepository.create({ sourceId: id, taskType: "sync", triggerType: "manual", status: SyncTaskStatus.RUNNING, startedAt: new Date(), progressMessage: "Starting..." });
+    const task = this.syncTaskRepository.create({ sourceId: id, taskType: "sync", triggerType: "manual", operatorUserId: this.normalizeOperatorUserId(operatorUserId), status: SyncTaskStatus.RUNNING, startedAt: new Date(), progressMessage: "Starting..." });
     const savedTask = await this.syncTaskRepository.save(task);
 
     // Fire and forget: run sync in background, return task immediately for polling
-    this.runSyncWork(id, tableNames, source, savedTask).catch((err: unknown) => {
+    this.runSyncWork(id, tableNames, source, savedTask, operatorUserId).catch((err: unknown) => {
       this.logger.error("Background sync failed", err instanceof Error ? err.message : "unknown");
     });
 
@@ -291,26 +464,36 @@ export class DataService implements OnModuleInit {
     tableNames: string[] | undefined,
     source: DataSourceEntity,
     savedTask: SyncTaskEntity,
+    operatorUserId?: string,
   ) {
 
     try {
       const config = source.configJson as Record<string, unknown>;
       const srcType = source.sourceType?.toLowerCase();
-      const user = (config.username as string) || "postgres";
-      const password = (config.password as string) || "123456";
-      const host = (config.host as string) || "localhost";
-      const port = Number(config.port) || (srcType === "mysql" ? 3306 : 5432);
-      const database = (config.database as string) || "sanqingqi_bi";
       const datasets = await this.datasetRepository.find({ where: { sourceId: id } });
+      const tableSync = {
+        successCount: 0,
+        failureCount: 0,
+        errors: [] as string[],
+      };
 
       // Step 1: Schema discovery + data ingestion
       if (this.isFileSourceType(srcType)) {
         for (const dataset of datasets) {
-          await this.refreshExcelDatasetContent(source, dataset, tableNames);
+          try {
+            await this.refreshExcelDatasetContent(source, dataset, tableNames);
+            tableSync.successCount += 1;
+          } catch (ingestErr: unknown) {
+            const message = ingestErr instanceof Error ? ingestErr.message : "unknown";
+            tableSync.failureCount += 1;
+            tableSync.errors.push(`${dataset.datasetName || dataset.id}: ${message}`);
+            this.logger.error("Excel sync failed for " + dataset.id + ": " + message);
+          }
         }
         savedTask.progressMessage = "Excel 同步完成，共刷新 " + datasets.length + " 个数据集";
         await this.syncTaskRepository.save(savedTask);
       } else if (srcType === "postgresql") {
+        const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 10000 });
         await client.connect();
         for (const dataset of datasets) {
@@ -339,9 +522,13 @@ export class DataService implements OnModuleInit {
               const _it = this.ingestion.getIngestedTableName(dataset.id, tableName); try { await dropClient.query("TRUNCATE TABLE \"" + _it + "\"") } catch (_e) {}
               await dropClient.end();
               const result = await this.ingestion.ingestFromExternalPg(dataset.id, tableName, { host, port, user, password, database }, tableName);
+              tableSync.successCount += 1;
               savedTask.progressMessage = tableName + ": " + result.rowCount + " rows ingested";
             } catch (ingestErr: unknown) {
-              this.logger.error("Ingest failed for " + tableName + ": " + (ingestErr instanceof Error ? ingestErr.message : "unknown"));
+              const message = ingestErr instanceof Error ? ingestErr.message : "unknown";
+              tableSync.failureCount += 1;
+              tableSync.errors.push(`${tableName}: ${message}`);
+              this.logger.error("Ingest failed for " + tableName + ": " + message);
               savedTask.progressMessage = tableName + ": ingest failed";
             }
             await this.syncTaskRepository.save(savedTask);
@@ -349,6 +536,7 @@ export class DataService implements OnModuleInit {
         }
         await client.end();
       } else if (srcType === "mysql") {
+        const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
         const mysql = require("mysql2/promise");
         const conn = await mysql.createConnection({ host, port, user, password, database, connectTimeout: 10000 });
         for (const dataset of datasets) {
@@ -378,9 +566,13 @@ export class DataService implements OnModuleInit {
               const _it = this.ingestion.getIngestedTableName(dataset.id, tableName); try { await dropClient.query("TRUNCATE TABLE \"" + _it + "\"") } catch (_e) {}
               await dropClient.end();
               const result = await this.ingestion.ingestFromMySql(dataset.id, tableName, mysqlConfig, tableName);
+              tableSync.successCount += 1;
               savedTask.progressMessage = tableName + ": " + result.rowCount + " rows ingested";
             } catch (ingestErr: unknown) {
-              this.logger.error("Ingest failed for " + tableName + ": " + (ingestErr instanceof Error ? ingestErr.message : "unknown"));
+              const message = ingestErr instanceof Error ? ingestErr.message : "unknown";
+              tableSync.failureCount += 1;
+              tableSync.errors.push(`${tableName}: ${message}`);
+              this.logger.error("Ingest failed for " + tableName + ": " + message);
               savedTask.progressMessage = tableName + ": ingest failed";
             }
             await this.syncTaskRepository.save(savedTask);
@@ -389,15 +581,28 @@ export class DataService implements OnModuleInit {
         await conn.end();
       }
 
-      savedTask.status = SyncTaskStatus.SUCCESS; savedTask.endedAt = new Date();
-      savedTask.progressMessage = savedTask.progressMessage || "Sync complete";
+      if (tableSync.failureCount > 0 && tableSync.successCount > 0) {
+        savedTask.status = SyncTaskStatus.PARTIAL;
+        savedTask.errorMessage = tableSync.errors.join("; ");
+        savedTask.progressMessage = `同步部分成功：成功 ${tableSync.successCount} 项，失败 ${tableSync.failureCount} 项`;
+      } else if (tableSync.failureCount > 0) {
+        savedTask.status = SyncTaskStatus.FAILED;
+        savedTask.errorMessage = tableSync.errors.join("; ");
+        savedTask.progressMessage = `同步失败：失败 ${tableSync.failureCount} 项`;
+      } else {
+        savedTask.status = SyncTaskStatus.SUCCESS;
+        savedTask.progressMessage = savedTask.progressMessage || "Sync complete";
+      }
+      savedTask.endedAt = new Date();
       await this.syncTaskRepository.save(savedTask);
       source.lastSyncAt = new Date(); await this.dataSourceRepository.save(source);
+      await this.writeDataSyncLog(source.id, savedTask.datasetId ?? null, savedTask.id, savedTask.status, savedTask.progressMessage, operatorUserId);
     } catch (syncErr: unknown) {
       savedTask.status = SyncTaskStatus.FAILED; savedTask.endedAt = new Date();
       savedTask.errorMessage = "Sync failed: " + (syncErr instanceof Error ? syncErr.message : "unknown");
-      savedTask.progressMessage = "Sync failed";
+      savedTask.progressMessage = savedTask.errorMessage;
       await this.syncTaskRepository.save(savedTask);
+      await this.writeDataSyncLog(source.id, savedTask.datasetId ?? null, savedTask.id, savedTask.status, savedTask.errorMessage, operatorUserId);
     }
     return savedTask;
   }
@@ -444,7 +649,7 @@ export class DataService implements OnModuleInit {
   async createDataset(payload: CreateDatasetDto) {
     const exists = await this.datasetRepository.findOne({ where: { datasetCode: payload.datasetCode } });
     if (exists) throw new ConflictException("Dataset code already exists");
-    const source = await this.getDataSource(payload.sourceId);
+    const source = await this.getDataSourceEntity(payload.sourceId);
     const isFileSource = this.isFileSourceType(source.sourceType?.toLowerCase());
     const fileSheets = isFileSource ? this.getParsedSheetsFromConfig(source.configJson as Record<string, unknown>) : [];
     if (isFileSource && fileSheets.length === 0) {
@@ -544,15 +749,20 @@ export class DataService implements OnModuleInit {
                 `SELECT * FROM "${pgTable}"${whereSql} ORDER BY ${quotedDateField}::date DESC NULLS LAST LIMIT ${pageSize} OFFSET ${offset}`,
                 params,
               );
-              rows = this.formatDatasetRowsForOutput(
-                result.rows.map((r: Record<string, unknown>) => r),
-                fields,
-                effectiveTable,
+              rows = await this.applyDatasetFieldPermissions(
+                id,
+                options.userId,
+                this.formatDatasetRowsForOutput(
+                  result.rows.map((r: Record<string, unknown>) => r),
+                  fields,
+                  effectiveTable,
+                ),
               );
+              const safeFields = await this.filterDatasetFieldsForPermissions(id, options.userId, fields);
               return {
                 datasetId: id,
                 datasetName: dataset.datasetName,
-                fields,
+                fields: safeFields,
                 rows,
                 tables,
                 tableRowCounts,
@@ -566,15 +776,20 @@ export class DataService implements OnModuleInit {
           }
         }
         const result = await client.query(`SELECT * FROM "${pgTable}" LIMIT 100`);
-        rows = this.formatDatasetRowsForOutput(
-          result.rows.map((r: Record<string, unknown>) => r),
-          fields,
-          effectiveTable,
+        rows = await this.applyDatasetFieldPermissions(
+          id,
+          options.userId,
+          this.formatDatasetRowsForOutput(
+            result.rows.map((r: Record<string, unknown>) => r),
+            fields,
+            effectiveTable,
+          ),
         );
         total = rows.length;
       } finally { await client.end(); }
     } catch { /* table may not exist yet */ }
-    return { datasetId: id, datasetName: dataset.datasetName, fields, rows, tables, tableRowCounts, total, previewDate, warning: null };
+    const safeFields = await this.filterDatasetFieldsForPermissions(id, options.userId, fields);
+    return { datasetId: id, datasetName: dataset.datasetName, fields: safeFields, rows, tables, tableRowCounts, total, previewDate, warning: null };
   }
 
   private getDatasetPreviewDateField(fields: DatasetFieldEntity[], tableName: string): string | null {
@@ -636,6 +851,67 @@ export class DataService implements OnModuleInit {
       }
       return formatted;
     });
+  }
+
+  private async filterDatasetFieldsForPermissions(
+    datasetId: string,
+    userId: string | undefined,
+    fields: DatasetFieldEntity[],
+  ): Promise<DatasetFieldEntity[]> {
+    if (!userId || !this.permissionService) return fields;
+    const resolved = await this.permissionService.resolveFieldPermissions({ datasetId, userId });
+    const fieldIndex = await this.getDatasetFieldIndex(datasetId);
+    const hiddenPhysicalFields = new Set<string>();
+    for (const field of resolved.hiddenFields || []) {
+      hiddenPhysicalFields.add(field);
+      hiddenPhysicalFields.add(fieldIndex.fieldMap[field] || field);
+    }
+    return fields.filter((field) => !field.physicalFieldName || !hiddenPhysicalFields.has(field.physicalFieldName));
+  }
+
+  private async applyDatasetFieldPermissions(
+    datasetId: string,
+    userId: string | undefined,
+    rows: Record<string, unknown>[],
+  ): Promise<Record<string, unknown>[]> {
+    if (!userId || !this.permissionService || rows.length === 0) return rows;
+    const resolved = await this.permissionService.resolveFieldPermissions({ datasetId, userId });
+    const fieldIndex = await this.getDatasetFieldIndex(datasetId);
+    const hiddenPhysicalFields = new Set<string>();
+    for (const field of resolved.hiddenFields || []) {
+      hiddenPhysicalFields.add(field);
+      hiddenPhysicalFields.add(fieldIndex.fieldMap[field] || field);
+    }
+    const maskRuleMap = new Map<string, { fieldCode: string; maskPattern?: string | null }>();
+    for (const rule of resolved.maskRules || []) {
+      maskRuleMap.set(rule.fieldCode, rule);
+      maskRuleMap.set(fieldIndex.fieldMap[rule.fieldCode] || rule.fieldCode, rule);
+    }
+    return rows.map((row) => {
+      const next: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(row)) {
+        if (hiddenPhysicalFields.has(key)) continue;
+        const maskRule = maskRuleMap.get(key);
+        next[key] = maskRule ? this.maskFieldValue(value, maskRule.maskPattern) : value;
+      }
+      return next;
+    });
+  }
+
+  private maskFieldValue(value: unknown, pattern?: string | null) {
+    if (value === undefined || value === null) return value;
+    const text = String(value);
+    if (!text) return text;
+    const keepMatch = String(pattern || '').toLowerCase().match(/keep(\d+)_(\d+)/);
+    if (keepMatch) return this.maskWithKeep(text, Number(keepMatch[1]), Number(keepMatch[2]));
+    if (/^\d{11}$/.test(text)) return this.maskWithKeep(text, 3, 4);
+    if (text.length <= 2) return '*'.repeat(text.length);
+    return this.maskWithKeep(text, 1, 1);
+  }
+
+  private maskWithKeep(text: string, keepStart: number, keepEnd: number) {
+    if (text.length <= keepStart + keepEnd) return '*'.repeat(text.length);
+    return text.slice(0, keepStart) + '*'.repeat(text.length - keepStart - keepEnd) + text.slice(text.length - keepEnd);
   }
 
   private isDateOutputField(field?: DatasetFieldEntity): boolean {
@@ -765,10 +1041,14 @@ const dataset = await this.getDataset(datasetId);
       if (dimensions.length === 0 && measures.length === 0) {
         const limit = Math.min(payload.limit || 500, 2000);
         const result = await client.query(`SELECT "t0".* FROM "${pgTable}" AS "t0"${whereClause} LIMIT ${limit}`, whereParams);
-        const rows = this.formatDatasetRowsForOutput(
-          result.rows.map((r: Record<string, unknown>) => r),
-          fields,
-          tableName,
+        const rows = await this.applyDatasetFieldPermissions(
+          datasetId,
+          payload.userId,
+          this.formatDatasetRowsForOutput(
+            result.rows.map((r: Record<string, unknown>) => r),
+            fields,
+            tableName,
+          ),
         );
         return { datasetId, tableName, rows, total: rows.length, rowPermission };
       }
@@ -779,7 +1059,8 @@ const dataset = await this.getDataset(datasetId);
         }, colExpr));
         const sql = `SELECT ${aggExprs.join(", ")} FROM "${pgTable}" AS "t0"${whereClause}`;
         const result = await client.query(sql, whereParams);
-        return { datasetId, tableName, rows: result.rows, total: result.rows.length, rowPermission };
+        const rows = await this.applyDatasetFieldPermissions(datasetId, payload.userId, result.rows);
+        return { datasetId, tableName, rows, total: rows.length, rowPermission };
       }
       const dimCols = dimensions.map((d) => colExpr(d));
       const aggExprs = measures.map((m) => this.buildMeasureSelectSQL({ alias: m.alias || m.field, ...m }, colExpr));
@@ -787,7 +1068,11 @@ const selectCols = [...dimCols, ...aggExprs].join(", ");
       const groupBy = dimCols.join(", ");
       const sql = `SELECT ${selectCols} FROM "${pgTable}" AS "t0"${whereClause} GROUP BY ${groupBy} ORDER BY ${groupBy}`;
 const result = await client.query(sql, whereParams);
-      const rows = this.formatDatasetRowsForOutput(result.rows, fields, tableName);
+      const rows = await this.applyDatasetFieldPermissions(
+        datasetId,
+        payload.userId,
+        this.formatDatasetRowsForOutput(result.rows, fields, tableName),
+      );
       return { datasetId, tableName, rows, total: rows.length, rowPermission };
     } finally { await client.end(); }
   }
@@ -821,10 +1106,12 @@ const result = await client.query(sql, whereParams);
   }
 
   async getFullData(datasetId: string, tableName?: string, page = 1, pageSize = 500, userId?: string) {
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const safePageSize = Math.min(1000, Math.max(1, Math.floor(Number(pageSize) || 500)));
     const dataset = await this.getDataset(datasetId);
     const tables = await this.getAvailableTables(dataset);
     const effectiveTable = tableName || tables[0];
-    if (!effectiveTable) return { datasetId, tableName: "", rows: [], total: 0, page, pageSize };
+    if (!effectiveTable) return { datasetId, tableName: "", rows: [], total: 0, page: safePage, pageSize: safePageSize };
     const pgTable = this.ingestion.getIngestedTableName(datasetId, effectiveTable);
     const whereParts: string[] = [];
     const params: unknown[] = [];
@@ -840,10 +1127,14 @@ const result = await client.query(sql, whereParams);
     try {
       const countResult = await client.query(`SELECT COUNT(*) AS cnt FROM "${pgTable}" AS "t0"${whereClause}`, params);
       const total = parseInt(countResult.rows[0]?.cnt ?? "0", 10);
-      const offset = (page - 1) * pageSize;
-      const dataResult = await client.query(`SELECT "t0".* FROM "${pgTable}" AS "t0"${whereClause} LIMIT ${pageSize} OFFSET ${offset}`, params);
-      const rows = dataResult.rows.map((r: Record<string, unknown>) => r);
-      return { datasetId, tableName: effectiveTable, rows, total, page, pageSize, rowPermission };
+      const offset = (safePage - 1) * safePageSize;
+      const dataResult = await client.query(`SELECT "t0".* FROM "${pgTable}" AS "t0"${whereClause} LIMIT ${safePageSize} OFFSET ${offset}`, params);
+      const rows = await this.applyDatasetFieldPermissions(
+        datasetId,
+        userId,
+        dataResult.rows.map((r: Record<string, unknown>) => r),
+      );
+      return { datasetId, tableName: effectiveTable, rows, total, page: safePage, pageSize: safePageSize, rowPermission };
     } finally { await client.end(); }
   }
 
@@ -931,6 +1222,51 @@ const result = await client.query(sql, whereParams);
   }
 
   // ========== Private Helpers ==========
+
+  private normalizeOperatorUserId(operatorUserId?: string) {
+    return String(operatorUserId || '').trim() || 'system';
+  }
+
+  private async writeOperationLog(
+    operatorUserId: string | undefined,
+    moduleCode: string,
+    actionCode: string,
+    objectType: string,
+    objectId: string | null,
+    objectName: string | null,
+    requestSnapshot: Record<string, unknown> = {},
+  ) {
+    if (!this.operationLogRepository) return;
+    await this.operationLogRepository.save(this.operationLogRepository.create({
+      operatorUserId: this.normalizeOperatorUserId(operatorUserId),
+      moduleCode,
+      actionCode,
+      objectType,
+      objectId,
+      objectName,
+      resultStatus: 'success',
+      requestSnapshot,
+    }));
+  }
+
+  private async writeDataSyncLog(
+    sourceId: string,
+    datasetId: string | null,
+    taskId: string | null,
+    resultStatus: SyncTaskStatus,
+    summary: string | null | undefined,
+    operatorUserId?: string,
+  ) {
+    if (!this.dataSyncLogRepository) return;
+    await this.dataSyncLogRepository.save(this.dataSyncLogRepository.create({
+      sourceId,
+      datasetId,
+      taskId,
+      operatorUserId: this.normalizeOperatorUserId(operatorUserId),
+      resultStatus,
+      summary: summary ?? null,
+    }));
+  }
 
   private async getAvailableTables(dataset: DatasetEntity): Promise<string[]> {
     const fields = await this.datasetFieldRepository.find({ where: { datasetId: dataset.id }, select: { sourceTableName: true } });
@@ -1112,6 +1448,10 @@ const result = await client.query(sql, whereParams);
     return srcType === "excel" || srcType === "csv";
   }
 
+  private isDatabaseSourceType(srcType?: string): boolean {
+    return srcType === "postgresql" || srcType === "mysql";
+  }
+
   private async refreshExcelDatasetContent(
     source: DataSourceEntity,
     dataset: DatasetEntity,
@@ -1249,8 +1589,7 @@ const result = await client.query(sql, whereParams);
   }
 
   private validateFormula(formula: string) {
-    if (!formula || formula.trim().length === 0) throw new BadRequestException("Formula cannot be empty");
-    if (formula.includes(";") || formula.includes("DROP") || formula.includes("DELETE")) throw new BadRequestException("公式包含不安全内容");
+    assertSafeExpression(formula, "公式");
   }
 
   async onModuleInit() {

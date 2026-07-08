@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   DepartmentEntity,
+  OperationLogEntity,
   RoleEntity,
   UserEntity,
   UserOwnerRelEntity,
@@ -18,6 +19,7 @@ import { OrgService } from './org.service';
       RoleEntity,
       UserOwnerRelEntity,
       UserRoleRelEntity,
+      OperationLogEntity,
     ]),
   ],
   controllers: [OrgController],

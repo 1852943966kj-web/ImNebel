@@ -69,18 +69,6 @@ function formatDate(dateStr: string): string {
   }
 }
 
-// Mock data for development
-function useMockData() {
-  dashboards.value = [
-    { dashboardId: 1, dashboardName: '销售业绩概览', description: '查看各区域、各产品的销售业绩数据，包括销售额、利润等关键指标', categoryName: '销售', updatedAt: '2026-06-01T10:30:00Z' },
-    { dashboardId: 2, dashboardName: '库存周转分析', description: '监控库存周转率、库存天数及异常库存预警', categoryName: '供应链', updatedAt: '2026-06-02T14:20:00Z' },
-    { dashboardId: 3, dashboardName: '生产质量看板', description: '实时监控生产质量指标，包括良品率、缺陷分布等', categoryName: '生产', updatedAt: '2026-06-03T09:15:00Z' },
-    { dashboardId: 4, dashboardName: '财务收支报表', description: '月度收支概览，费用分析及预算执行情况', categoryName: '财务', updatedAt: '2026-06-04T16:45:00Z' },
-    { dashboardId: 5, dashboardName: '客户满意度分析', description: '客户满意度评分趋势及细分维度分析', categoryName: '客服', updatedAt: '2026-06-05T11:00:00Z' },
-    { dashboardId: 6, dashboardName: '人力资源概况', description: '人员编制、流动率及培训完成情况', categoryName: '人力', updatedAt: '2026-06-05T08:30:00Z' },
-  ];
-  loading.value = false;
-}
 </script>
 
 <template>
@@ -111,7 +99,6 @@ function useMockData() {
       >
         <template #extra>
           <a-button type="primary" @click="fetchDashboards">重新加载</a-button>
-          <a-button @click="useMockData">查看示例数据</a-button>
         </template>
       </a-result>
     </div>

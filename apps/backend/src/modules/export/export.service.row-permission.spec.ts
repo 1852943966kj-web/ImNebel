@@ -1,5 +1,5 @@
 import { ExportService } from './export.service';
-import { SyncTaskStatus } from '../../database';
+import { CommonStatus, DashboardStatus, SyncTaskStatus } from '../../database';
 
 describe('ExportService row permission integration', () => {
   function createRepository() {
@@ -46,10 +46,10 @@ describe('ExportService row permission integration', () => {
       filters: { region: '华东' },
     });
 
-    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', {
+    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', expect.objectContaining({
       filters: { region: '华东' },
       userId: 'u1',
-    });
+    }));
     expect(exportRecordRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'u1',
@@ -60,6 +60,7 @@ describe('ExportService row permission integration', () => {
           filters: { region: '华东' },
           rowPermissionApplied: true,
           previewComponentCount: 1,
+          exportedComponents: expect.any(Array),
         }),
       }),
     );
@@ -68,8 +69,66 @@ describe('ExportService row permission integration', () => {
         id: 'export1',
         status: SyncTaskStatus.SUCCESS,
         componentCount: 1,
+        downloadUrl: '/api/portal/export-records/export1/download',
       }),
     );
+    expect(exportRecordRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fileName: expect.stringMatching(/^dashboard-dash1-\d+\.xlsx$/),
+      }),
+    );
+  });
+
+  it('passes publish data rule mode into export preview queries', async () => {
+    const exportRecordRepository = createRepository();
+    const dashboardService = {
+      previewDashboard: jest.fn().mockResolvedValue({ dashboardId: 'dash1', components: [] }),
+    };
+    const service = new ExportService(
+      exportRecordRepository as any,
+      dashboardService as any,
+      createAccessRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, allowExport: true, inheritDataRule: false }]) as any,
+      createAccessRepository([{ dashboardId: 'dash1', status: CommonStatus.ACTIVE, subjectType: 'user', subjectId: 'u1' }]) as any,
+      createAccessRepository([]) as any,
+      createAccessRepository([{ id: 'u1', deptId: 'd1' }]) as any,
+      createAccessRepository([]) as any,
+    );
+
+    await service.createExportTask('u1', 'dash1', 'xlsx', {});
+
+    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', expect.objectContaining({
+      userId: 'u1',
+      accessContext: 'export',
+      dataRuleMode: 'skip',
+    }));
+  });
+
+  it('fails export across departments when allowCrossDept is disabled', async () => {
+    const exportRecordRepository = createRepository();
+    const dashboardService = { previewDashboard: jest.fn() };
+    const service = new ExportService(
+      exportRecordRepository as any,
+      dashboardService as any,
+      createAccessRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, allowExport: true, allowCrossDept: false }]) as any,
+      createAccessRepository([{ dashboardId: 'dash1', status: CommonStatus.ACTIVE, subjectType: 'dept', subjectId: 'dept-a' }]) as any,
+      createAccessRepository([{ dashboardId: 'dash1', status: CommonStatus.ACTIVE, subjectType: 'user', subjectId: 'u2' }]) as any,
+      createAccessRepository([{ id: 'u2', deptId: 'dept-b' }]) as any,
+      createAccessRepository([]) as any,
+    );
+
+    await expect(service.createExportTask('u2', 'dash1', 'xlsx', {})).rejects.toThrow('无权');
+    expect(dashboardService.previewDashboard).not.toHaveBeenCalled();
+    expect(exportRecordRepository.create).not.toHaveBeenCalled();
+  });
+
+    const exportRecordRepository = createRepository();
+  it('rejects unsupported export formats before querying dashboard data', async () => {
+    const dashboardService = { previewDashboard: jest.fn() };
+    const service = new ExportService(exportRecordRepository as any, dashboardService as any);
+
+    await expect(service.createExportTask('u1', 'dash1', 'html', {})).rejects.toThrow('不支持的导出格式');
+    expect(dashboardService.previewDashboard).not.toHaveBeenCalled();
+    expect(exportRecordRepository.create).not.toHaveBeenCalled();
   });
 
   it('only returns export records owned by the current user', async () => {
@@ -90,23 +149,101 @@ describe('ExportService row permission integration', () => {
     expect(result).toEqual(expect.objectContaining({ id: 'export1', userId: 'u1' }));
   });
 
+  it('builds a downloadable file from a successful export record', async () => {
+    const exportRecordRepository = createRepository();
+    exportRecordRepository.findOne.mockResolvedValue({
+      id: 'export1',
+      userId: 'u1',
+      dashboardId: 'dash1',
+      exportType: 'xlsx',
+      fileName: 'dashboard-dash1-1710000000000.xlsx',
+      status: SyncTaskStatus.SUCCESS,
+      exportScope: {
+        exportedComponents: [
+          {
+            componentCode: 'chart1',
+            title: '销售额',
+            rows: [{ region: '华东', amount: 100 }],
+          },
+        ],
+      },
+    });
+    const dashboardService = { previewDashboard: jest.fn() };
+    const operationLogRepository = createRepository();
+    const service = new (ExportService as any)(
+      exportRecordRepository as any,
+      dashboardService as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      operationLogRepository as any,
+    ) as ExportService;
+
+    const result = await service.buildExportDownload('u1', 'export1');
+
+    expect(result.fileName).toBe('dashboard-dash1-1710000000000.xlsx');
+    expect(result.contentType).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    expect(Buffer.isBuffer(result.buffer)).toBe(true);
+    expect(result.buffer.length).toBeGreaterThan(0);
+    expect(operationLogRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+      operatorUserId: 'u1',
+      moduleCode: 'export',
+      actionCode: 'download',
+      objectType: 'export_record',
+      objectId: 'export1',
+      objectName: 'dashboard-dash1-1710000000000.xlsx',
+      resultStatus: 'success',
+    }));
+  });
+
   it('fails export when the current user cannot access the published dashboard', async () => {
     const exportRecordRepository = createRepository();
     const dashboardService = { previewDashboard: jest.fn() };
     const service = new ExportService(
       exportRecordRepository as any,
       dashboardService as any,
-      createAccessRepository([{ dashboardId: 'dash1', publishStatus: 'published' }]) as any,
+      createAccessRepository([{ dashboardId: 'dash1', publishStatus: 'published', allowExport: true }]) as any,
       createAccessRepository([]) as any,
       createAccessRepository([]) as any,
       createAccessRepository([{ id: 'u1', deptId: 'd1' }]) as any,
       createAccessRepository([]) as any,
     );
 
-    const result = await service.createExportTask('u1', 'dash1', 'xlsx', {});
-
+    await expect(service.createExportTask('u1', 'dash1', 'xlsx', {})).rejects.toThrow('无权');
     expect(dashboardService.previewDashboard).not.toHaveBeenCalled();
-    expect(result.status).toBe(SyncTaskStatus.FAILED);
-    expect(result.message).toContain('无权');
+    expect(exportRecordRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('fails export when published dashboard disables allowExport', async () => {
+    const exportRecordRepository = createRepository();
+    const dashboardService = { previewDashboard: jest.fn() };
+    const service = new ExportService(
+      exportRecordRepository as any,
+      dashboardService as any,
+      createAccessRepository([
+        {
+          dashboardId: 'dash1',
+          publishStatus: DashboardStatus.PUBLISHED,
+          allowExport: false,
+        },
+      ]) as any,
+      createAccessRepository([
+        {
+          dashboardId: 'dash1',
+          status: CommonStatus.ACTIVE,
+          subjectType: 'user',
+          subjectId: 'u1',
+        },
+      ]) as any,
+      createAccessRepository([]) as any,
+      createAccessRepository([{ id: 'u1', deptId: 'd1' }]) as any,
+      createAccessRepository([]) as any,
+    );
+
+    await expect(service.createExportTask('u1', 'dash1', 'xlsx', {})).rejects.toThrow('不允许导出');
+    expect(dashboardService.previewDashboard).not.toHaveBeenCalled();
+    expect(exportRecordRepository.create).not.toHaveBeenCalled();
   });
 });

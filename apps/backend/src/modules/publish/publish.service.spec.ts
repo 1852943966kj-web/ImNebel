@@ -1,4 +1,14 @@
-import { CommonStatus, DashboardStatus } from '../../database';
+import {
+  CategoryEntity,
+  CommonStatus,
+  DashboardAccessRuleEntity,
+  DashboardEntity,
+  DashboardPublishEntity,
+  DashboardPublishLogEntity,
+  DashboardScopeRuleEntity,
+  DashboardStatus,
+  CatalogEntity,
+} from '../../database';
 import { PublishService } from './publish.service';
 
 function createRepository(items: any[] = []) {
@@ -48,7 +58,30 @@ function createRepository(items: any[] = []) {
 }
 
 describe('PublishService permission integration', () => {
-  function createService() {
+  function cloneItems(items: any[]) {
+    return JSON.parse(JSON.stringify(items));
+  }
+
+  function createTransactionalDataSource(repositoryMap: Map<unknown, any>) {
+    const repositories = [...repositoryMap.values()];
+    return {
+      transaction: jest.fn(async (callback: any) => {
+        const snapshots = repositories.map((repo) => cloneItems(repo.items));
+        try {
+          return await callback({
+            getRepository: (entity: unknown) => repositoryMap.get(entity),
+          });
+        } catch (error) {
+          repositories.forEach((repo, index) => {
+            repo.items.splice(0, repo.items.length, ...snapshots[index]);
+          });
+          throw error;
+        }
+      }),
+    };
+  }
+
+  function createService(options: { transaction?: boolean } = {}) {
     const catalogRepository = createRepository();
     const categoryRepository = createRepository();
     const dashboardRepository = createRepository([
@@ -66,6 +99,16 @@ describe('PublishService permission integration', () => {
     const dashboardScopeRuleRepository = createRepository([]);
     const dashboardAccessRuleRepository = createRepository([]);
     const publishLogRepository = createRepository([]);
+    const repositoryMap = new Map<unknown, any>([
+      [CatalogEntity, catalogRepository],
+      [CategoryEntity, categoryRepository],
+      [DashboardEntity, dashboardRepository],
+      [DashboardPublishEntity, dashboardPublishRepository],
+      [DashboardScopeRuleEntity, dashboardScopeRuleRepository],
+      [DashboardAccessRuleEntity, dashboardAccessRuleRepository],
+      [DashboardPublishLogEntity, publishLogRepository],
+    ]);
+    const dataSource = options.transaction ? createTransactionalDataSource(repositoryMap) : undefined;
 
     const service = new (PublishService as any)(
       catalogRepository,
@@ -75,6 +118,7 @@ describe('PublishService permission integration', () => {
       dashboardScopeRuleRepository,
       dashboardAccessRuleRepository,
       publishLogRepository,
+      dataSource,
     ) as PublishService;
 
     return {
@@ -82,6 +126,8 @@ describe('PublishService permission integration', () => {
       dashboardPublishRepository,
       dashboardScopeRuleRepository,
       dashboardAccessRuleRepository,
+      publishLogRepository,
+      dataSource,
     };
   }
 
@@ -156,5 +202,91 @@ describe('PublishService permission integration', () => {
 
     expect(result.deptIds).toEqual(['dept_tmall']);
     expect(result.userIds).toEqual(['u1']);
+  });
+
+  it('rolls back publish config and distribution rules when access rule saving fails', async () => {
+    const {
+      service,
+      dashboardPublishRepository,
+      dashboardScopeRuleRepository,
+      dashboardAccessRuleRepository,
+      dataSource,
+    } = createService({ transaction: true });
+    dashboardScopeRuleRepository.items.push({
+      id: 'scope-old',
+      dashboardId: 'dash1',
+      subjectType: 'dept',
+      subjectId: 'dept_old',
+      status: CommonStatus.ACTIVE,
+    });
+    dashboardAccessRuleRepository.items.push({
+      id: 'access-old',
+      dashboardId: 'dash1',
+      subjectType: 'dept',
+      subjectId: 'dept_old',
+      status: CommonStatus.ACTIVE,
+    });
+    dashboardAccessRuleRepository.save.mockRejectedValueOnce(new Error('access save failed'));
+
+    await expect(
+      service.savePublishConfig('dash1', {
+        allowExport: false,
+        inheritDataRule: false,
+        deptIds: ['dept_new'],
+      }),
+    ).rejects.toThrow('access save failed');
+
+    expect(dataSource?.transaction).toHaveBeenCalledTimes(1);
+    expect(dashboardPublishRepository.items[0]).toEqual(
+      expect.objectContaining({
+        allowExport: true,
+        inheritDataRule: true,
+      }),
+    );
+    expect(dashboardScopeRuleRepository.items).toEqual([
+      expect.objectContaining({ id: 'scope-old', subjectId: 'dept_old' }),
+    ]);
+    expect(dashboardAccessRuleRepository.items).toEqual([
+      expect.objectContaining({ id: 'access-old', subjectId: 'dept_old' }),
+    ]);
+  });
+
+  it('writes real operator user when saving publish config', async () => {
+    const { service, publishLogRepository } = createService();
+
+    await service.savePublishConfig('dash1', {
+      allowExport: false,
+      inheritDataRule: false,
+      deptIds: ['dept_new'],
+    }, 'admin1');
+
+    expect(publishLogRepository.items).toEqual([
+      expect.objectContaining({
+        dashboardId: 'dash1',
+        operatorUserId: 'admin1',
+        actionType: 'config_update',
+        resultStatus: 'success',
+      }),
+    ]);
+  });
+
+  it('writes real operator user when publishing and taking dashboard offline', async () => {
+    const { service, publishLogRepository } = createService();
+
+    await service.publishDashboard('dash1', 'admin1');
+    await service.offlineDashboard('dash1', 'admin1');
+
+    expect(publishLogRepository.items).toEqual([
+      expect.objectContaining({
+        dashboardId: 'dash1',
+        operatorUserId: 'admin1',
+        actionType: 'publish',
+      }),
+      expect.objectContaining({
+        dashboardId: 'dash1',
+        operatorUserId: 'admin1',
+        actionType: 'offline',
+      }),
+    ]);
   });
 });

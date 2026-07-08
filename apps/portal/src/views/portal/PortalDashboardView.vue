@@ -188,7 +188,6 @@ use([
 ]);
 
 const route = useRoute();
-const API_BASE = "http://localhost:3000";
 
 interface CanvasStyle {
   width: number;
@@ -889,19 +888,14 @@ async function handleExport() {
   if (!dashboard.value) return;
   exporting.value = true;
   try {
-    const res = await fetch(`${API_BASE}/api/portal/dashboards/${dashboard.value.dashboardId}/export`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${localStorage.getItem("accessToken")}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ format: "xlsx", filters: buildPreviewFilterPayload(), ...buildInteractionPayload() }),
-    });
-    const result = await res.json().catch(() => null);
-    if (res.ok && result?.code === 0) {
+    const result = await apiPost<{ message?: string; downloadUrl?: string }>(
+      `/api/portal/dashboards/${dashboard.value.dashboardId}/export`,
+      { format: "xlsx", filters: buildPreviewFilterPayload(), ...buildInteractionPayload() },
+    );
+    if (result.code === 0) {
       message.success(result.data?.message || "导出任务已创建");
     } else {
-      throw new Error(result?.message || "导出失败");
+      throw new Error(result.message || "导出失败");
     }
   } catch (err: any) {
     message.error(err?.message || "导出失败");

@@ -40,6 +40,29 @@ describe('AnalysisService', () => {
     ].join(' ');
   }
 
+  it('skips row permission resolver when publish config does not inherit data rules', async () => {
+    const permissionResolver = {
+      resolveRowPermission: jest.fn(),
+    };
+    const service = createService({
+      id: '8',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    }, permissionResolver);
+
+    const result = await (service as any).applyRowPermissionWhere(
+      { id: '8', datasetId: '1' },
+      { userId: 'u1', dashboardId: 'dash1', accessContext: 'portal', dataRuleMode: 'skip' },
+      [],
+      [],
+    );
+
+    expect(result).toEqual({ denied: false, matchedRules: [] });
+    expect(permissionResolver.resolveRowPermission).not.toHaveBeenCalled();
+  });
+
   it('physically removes deleted analysis tables so their code can be reused', async () => {
     const staleEntity = {
       id: 'old',
@@ -3675,15 +3698,12 @@ describe('AnalysisService', () => {
       flowConfig: [],
     });
 
-    const result = await service.queryAnalysisData('8', {
+    await expect(service.queryAnalysisData('8', {
       userId: 'u1',
       dimensions: ['region'],
       measures: [{ field: 'amount', aggregation: 'SUM' }],
-    });
+    })).rejects.toThrow('行权限解析服务未初始化');
 
-    expect(result.rows).toEqual([]);
-    expect(result.total).toBe(0);
-    expect(result.error).toContain('行权限解析服务未初始化');
     expect(query).toHaveBeenCalledTimes(1);
     expect(end).toHaveBeenCalled();
   });

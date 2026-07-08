@@ -89,6 +89,66 @@ describe('DashboardService row permission forwarding', () => {
     });
   });
 
+  it('returns component error when chart data query fails instead of silently succeeding as an empty chart', async () => {
+    const dashboardRepository = createRepository({
+      findOne: jest.fn().mockResolvedValue({ id: 'dash1', datasetId: 'ds1' }),
+    });
+    const dashboardVersionRepository = createRepository({
+      findOne: jest.fn().mockResolvedValue({
+        dashboardId: 'dash1',
+        isCurrent: true,
+        configJson: {
+          components: [
+            {
+              id: 'chart1',
+              componentCode: 'chart_1',
+              componentType: 'chart',
+              title: '区域销售',
+              viewConfig: {
+                analysisTableId: 'analysis1',
+                chartType: 'bar',
+                xField: ['region'],
+                yFields: [{ field: 'amount', aggregation: 'SUM' }],
+              },
+            },
+          ],
+          filters: [],
+          layout: [],
+          interactions: [],
+          drilldowns: [],
+        },
+      }),
+    });
+    const analysisService = {
+      queryAnalysisData: jest.fn().mockRejectedValue(new Error('字段 amount 不存在')),
+    };
+    const service = new DashboardService(
+      dashboardRepository as any,
+      dashboardVersionRepository as any,
+      analysisService as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+    );
+
+    const preview = await service.previewDashboard('dash1', { userId: 'u1' } as any);
+
+    expect(preview.components[0]).toMatchObject({
+      componentCode: 'chart_1',
+      error: '字段 amount 不存在',
+    });
+  });
+
   it('builds filter options from permission-filtered analysis data for linked charts', async () => {
     const dashboardRepository = createRepository({
       findOne: jest.fn().mockResolvedValue({ id: 'dash1', datasetId: 'ds1' }),

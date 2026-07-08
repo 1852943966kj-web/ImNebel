@@ -61,15 +61,6 @@ function formatDateTime(dateStr: string): string {
   }
 }
 
-function useMockData() {
-  recents.value = [
-    { dashboardId: 1, dashboardName: '销售业绩概览', lastViewedAt: new Date(Date.now() - 5 * 60000).toISOString() },
-    { dashboardId: 2, dashboardName: '库存周转分析', lastViewedAt: new Date(Date.now() - 2 * 3600000).toISOString() },
-    { dashboardId: 4, dashboardName: '财务收支报表', lastViewedAt: new Date(Date.now() - 86400000).toISOString() },
-    { dashboardId: 6, dashboardName: '人力资源概况', lastViewedAt: new Date(Date.now() - 2 * 86400000).toISOString() },
-  ];
-  loading.value = false;
-}
 </script>
 
 <template>
@@ -88,7 +79,6 @@ function useMockData() {
       <a-result status="error" title="加载失败" :sub-title="error">
         <template #extra>
           <a-button type="primary" @click="fetchRecents">重新加载</a-button>
-          <a-button @click="useMockData">查看示例数据</a-button>
         </template>
       </a-result>
     </div>

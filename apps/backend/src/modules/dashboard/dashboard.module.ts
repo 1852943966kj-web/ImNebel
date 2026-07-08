@@ -16,6 +16,7 @@ import {
   DatasetFieldEntity,
   FieldMappingEntity,
   ComputedFieldEntity,
+  OperationLogEntity,
 } from '../../database';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
@@ -40,6 +41,7 @@ import { AnalysisModule } from '../analysis/analysis.module';
       DatasetFieldEntity,
       FieldMappingEntity,
       ComputedFieldEntity,
+      OperationLogEntity,
     ]),
   ],
   controllers: [DashboardController],

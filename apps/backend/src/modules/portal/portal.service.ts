@@ -18,6 +18,7 @@ import {
   UserRoleRelEntity,
 } from '../../database';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { evaluateDashboardPublishAccess } from '../publish/publish-access.helper';
 
 @Injectable()
 export class PortalService {
@@ -153,8 +154,10 @@ export class PortalService {
     }
 
     const preview = await this.getDashboardService().previewDashboard(id, {
-      ...(payload ?? {}),
+      ...this.sanitizePortalPreviewPayload(payload),
       userId: currentUser.id,
+      accessContext: 'portal',
+      dataRuleMode: await this.resolveDashboardDataRuleMode(id),
     } as any);
 
     return {
@@ -301,10 +304,6 @@ export class PortalService {
     const currentUser = await this.resolveCurrentUser(userId);
     const roleIds = await this.resolveRoleIds(currentUser.id);
 
-    const subjectIds = new Set<string>([currentUser.id]);
-    if (currentUser.deptId) subjectIds.add(currentUser.deptId);
-    roleIds.forEach((roleId) => subjectIds.add(roleId));
-
     const publishes = await this.dashboardPublishRepository.find({
       where: { publishStatus: DashboardStatus.PUBLISHED },
     });
@@ -319,25 +318,36 @@ export class PortalService {
     });
 
     const matchedDashboardIds = new Set<string>();
-    for (const rule of [...scopeRules, ...accessRules]) {
-      if (
-        (rule.subjectType === 'user' && subjectIds.has(rule.subjectId)) ||
-        (rule.subjectType === 'dept' && subjectIds.has(rule.subjectId)) ||
-        (rule.subjectType === 'role' && subjectIds.has(rule.subjectId))
-      ) {
-        matchedDashboardIds.add(rule.dashboardId);
-      }
+    const publishesByDashboardId = new Map(publishes.map((item) => [item.dashboardId, item]));
+    for (const dashboardId of publishIds) {
+      const decision = evaluateDashboardPublishAccess({
+        publish: publishesByDashboardId.get(dashboardId),
+        scopeRules: scopeRules.filter((rule) => rule.dashboardId === dashboardId),
+        accessRules: accessRules.filter((rule) => rule.dashboardId === dashboardId),
+        user: {
+          userId: currentUser.id,
+          deptId: currentUser.deptId,
+          roleIds,
+        },
+      });
+      if (decision.visible) matchedDashboardIds.add(dashboardId);
     }
 
     return publishIds.filter((item) => matchedDashboardIds.has(item));
   }
 
   private async resolveCurrentUser(userId?: string) {
+
     if (userId) {
       const entity = await this.userRepository.findOne({ where: { id: userId } });
       if (entity) return entity;
     }
     throw new NotFoundException('用户不存在');
+  }
+
+  private async resolveDashboardDataRuleMode(dashboardId: string): Promise<'inherit' | 'skip'> {
+    const publish = await this.dashboardPublishRepository.findOne({ where: { dashboardId } });
+    return publish?.inheritDataRule === false ? 'skip' : 'inherit';
   }
 
   private async resolveRoleIds(userId: string) {
@@ -368,6 +378,17 @@ export class PortalService {
   private resolveCategoryName(categoryId: string | null | undefined, categoryMap: Map<string, string>) {
     if (!categoryId) return '未分类';
     return categoryMap.get(categoryId) || '未分类';
+  }
+
+  private sanitizePortalPreviewPayload(payload?: Record<string, unknown>) {
+    const {
+      simulateUserId: _simulateUserId,
+      userId: _userId,
+      currentUserId: _currentUserId,
+      accessContext: _accessContext,
+      ...safePayload
+    } = payload ?? {};
+    return safePayload;
   }
 
   private getDashboardService() {
