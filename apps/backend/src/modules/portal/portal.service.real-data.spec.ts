@@ -79,6 +79,7 @@ describe('PortalService real dashboard data', () => {
     expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', {
       filters: { region: '华东' },
       userId: 'u1',
+      accessContext: 'portal',
     });
     expect(result.components).toEqual([
       expect.objectContaining({
@@ -88,6 +89,45 @@ describe('PortalService real dashboard data', () => {
     ]);
     expect(JSON.stringify(result)).not.toContain('演示数据');
   });
+
+  it('drops simulateUserId from portal dashboard data payload and keeps current token user', async () => {
+    const dashboardService = {
+      previewDashboard: jest.fn().mockResolvedValue({
+        dashboardId: 'dash1',
+        filters: {},
+        components: [],
+      }),
+    };
+    const service = new PortalService(
+      createRepository([{ id: 'dash1', dashboardName: '看板', status: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED }]) as any,
+      createRepository([{ dashboardId: 'dash1', subjectType: 'user', subjectId: 'u1', status: CommonStatus.ACTIVE }]) as any,
+      createRepository() as any,
+      createRepository([{ dashboardId: 'dash1', isCurrent: true, configJson: {} }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository([{ id: 'u1', deptId: null, adminLevel: 'user' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      createRepository() as any,
+      dashboardService as any,
+    );
+
+    await service.getPortalDashboardData('dash1', 'u1', {
+      filters: { region: '华东' },
+      simulateUserId: 'admin-user',
+      accessContext: 'adminDesign',
+    });
+
+    expect(dashboardService.previewDashboard).toHaveBeenCalledWith('dash1', {
+      filters: { region: '华东' },
+      userId: 'u1',
+      accessContext: 'portal',
+    });
+    expect(dashboardService.previewDashboard.mock.calls[0][1]).not.toHaveProperty('simulateUserId');
+  });
+
   it('reuses DashboardService filter options with current portal user', async () => {
     const dashboardService = {
       getDashboardFilterOptions: jest.fn().mockResolvedValue({

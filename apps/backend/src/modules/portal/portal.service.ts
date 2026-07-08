@@ -153,8 +153,9 @@ export class PortalService {
     }
 
     const preview = await this.getDashboardService().previewDashboard(id, {
-      ...(payload ?? {}),
+      ...this.sanitizePortalPreviewPayload(payload),
       userId: currentUser.id,
+      accessContext: 'portal',
     } as any);
 
     return {
@@ -368,6 +369,17 @@ export class PortalService {
   private resolveCategoryName(categoryId: string | null | undefined, categoryMap: Map<string, string>) {
     if (!categoryId) return '未分类';
     return categoryMap.get(categoryId) || '未分类';
+  }
+
+  private sanitizePortalPreviewPayload(payload?: Record<string, unknown>) {
+    const {
+      simulateUserId: _simulateUserId,
+      userId: _userId,
+      currentUserId: _currentUserId,
+      accessContext: _accessContext,
+      ...safePayload
+    } = payload ?? {};
+    return safePayload;
   }
 
   private getDashboardService() {

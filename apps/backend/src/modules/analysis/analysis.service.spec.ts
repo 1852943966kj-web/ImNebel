@@ -3675,15 +3675,12 @@ describe('AnalysisService', () => {
       flowConfig: [],
     });
 
-    const result = await service.queryAnalysisData('8', {
+    await expect(service.queryAnalysisData('8', {
       userId: 'u1',
       dimensions: ['region'],
       measures: [{ field: 'amount', aggregation: 'SUM' }],
-    });
+    })).rejects.toThrow('行权限解析服务未初始化');
 
-    expect(result.rows).toEqual([]);
-    expect(result.total).toBe(0);
-    expect(result.error).toContain('行权限解析服务未初始化');
     expect(query).toHaveBeenCalledTimes(1);
     expect(end).toHaveBeenCalled();
   });

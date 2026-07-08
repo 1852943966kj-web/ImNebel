@@ -343,6 +343,9 @@ export class DashboardService {
               queryPayload.orderBy = [{ field: vc.sortField, direction: vc.sortDirection }];
             }
             const result = await this.analysisService.queryAnalysisData(vc.analysisTableId, queryPayload);
+            if ((result as any)?.error) {
+              throw new Error(String((result as any).error));
+            }
             const rows = result.rows || [];
             base.rows = rows;
             base.total = result.total ?? rows.length;
@@ -354,7 +357,9 @@ export class DashboardService {
               data: rows.map((r: any) => Number(r[m.field]) || 0),
             }));
           } catch (err: any) {
-            this.logger.warn(`Failed to query chart data for component ${base.componentCode}: ${err.message}`);
+            const message = err?.message || '图表数据查询失败';
+            this.logger.warn(`Failed to query chart data for component ${base.componentCode}: ${message}`);
+            (base as any).error = message;
           }
         }
 
@@ -792,19 +797,6 @@ export class DashboardService {
       this.dashboardPublishLogRepository.delete({ dashboardId: id }),
     ]);
     await this.dashboardRepository.remove(dashboard);
-
-    // 检查该数据集是否还被其他看板引用，如无则级联清理孤儿数据集
-    if (dashboard.datasetId) {
-      const otherDashboardsCount = await this.dashboardRepository.count({
-        where: { datasetId: dashboard.datasetId },
-      });
-      if (otherDashboardsCount === 0) {
-        await this.fieldMappingRepository.delete({ datasetId: dashboard.datasetId });
-        await this.computedFieldRepository.delete({ datasetId: dashboard.datasetId });
-        await this.datasetFieldRepository.delete({ datasetId: dashboard.datasetId });
-        await this.datasetRepository.delete({ id: dashboard.datasetId });
-      }
-    }
   }
 
 }

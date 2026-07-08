@@ -1,6 +1,7 @@
 ﻿import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -65,6 +66,11 @@ export class OrgService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (!this.isInternalBiAccountInitializationEnabled()) {
+      this.logger.warn('生产环境未启用内部测试账号初始化，已跳过自动创建');
+      return;
+    }
+
     try {
       await this.ensureInternalBiAccounts();
     } catch (error: any) {
@@ -118,6 +124,10 @@ export class OrgService implements OnModuleInit {
   }
 
   async ensureInternalBiAccounts() {
+    if (!this.isInternalBiAccountInitializationEnabled()) {
+      throw new ForbiddenException('生产环境未启用内部测试账号初始化');
+    }
+
     const departments: DepartmentEntity[] = [];
     for (const item of INTERNAL_BI_DEPARTMENTS) {
       const department = await this.ensureDepartment(item);
@@ -568,6 +578,13 @@ export class OrgService implements OnModuleInit {
 
   private async getDefaultViewerRole() {
     return this.roleRepository.findOne({ where: { roleCode: 'user' } });
+  }
+
+  private isInternalBiAccountInitializationEnabled() {
+    const explicit = String(process.env.ENABLE_INTERNAL_BI_ACCOUNTS ?? '').trim().toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(explicit)) return true;
+    if (['false', '0', 'no', 'off'].includes(explicit)) return false;
+    return String(process.env.NODE_ENV ?? '').trim().toLowerCase() !== 'production';
   }
 
   private normalizeCommonStatus(status?: string): CommonStatus | undefined {

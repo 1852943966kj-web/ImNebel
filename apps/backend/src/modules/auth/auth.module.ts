@@ -5,13 +5,16 @@ import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   DepartmentEntity,
+  PermissionEntity,
   RoleEntity,
+  RolePermissionRelEntity,
   UserEntity,
   UserRoleRelEntity,
 } from '../../database';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
+import { resolveJwtSecret } from './jwt-secret';
 
 @Module({
   imports: [
@@ -20,12 +23,14 @@ import { JwtStrategy } from './jwt.strategy';
       DepartmentEntity,
       RoleEntity,
       UserRoleRelEntity,
+      PermissionEntity,
+      RolePermissionRelEntity,
     ]),
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        secret: configService.get<string>('JWT_SECRET') || 'sanqingqi-bi-jwt-secret',
+        secret: resolveJwtSecret(configService),
         signOptions: { expiresIn: '24h' },
       }),
     }),

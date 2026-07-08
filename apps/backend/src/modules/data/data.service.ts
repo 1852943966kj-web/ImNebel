@@ -36,6 +36,7 @@ import { UpdateFieldMappingsDto } from "./dto/update-field-mappings.dto";
 import { ValidateComputedFieldDto } from "./dto/validate-computed-field.dto";
 import { IngestionService } from "./ingestion.service";
 import { PermissionResolverService } from "../permission/permission-resolver.service";
+import { assertSafeExpression } from "../../common/utils/expression-safety";
 
 type ParsedFileColumn = {
   name: string;
@@ -87,6 +88,30 @@ type DatasetPreviewOptions = {
   pageSize?: number;
 };
 
+type DatabaseConnectionConfig = {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+};
+
+const REDACTED_SECRET_VALUE = "******";
+const SENSITIVE_CONFIG_KEYS = new Set([
+  "password",
+  "pwd",
+  "token",
+  "secret",
+  "apikey",
+  "api_key",
+  "accesskey",
+  "access_key",
+  "secretkey",
+  "secret_key",
+  "clientsecret",
+  "client_secret",
+]);
+
 @Injectable()
 export class DataService implements OnModuleInit {
   constructor(
@@ -110,6 +135,113 @@ export class DataService implements OnModuleInit {
 
   private readonly logger = new Logger(DataService.name);
 
+  private async getDataSourceEntity(id: string) {
+    const entity = await this.dataSourceRepository.findOne({ where: { id } });
+    if (!entity) throw new NotFoundException("Data source not found");
+    return entity;
+  }
+
+  private toSafeDataSource<T extends DataSourceEntity>(entity: T) {
+    return {
+      ...entity,
+      configJson: this.redactConfigSecrets(entity.configJson),
+    };
+  }
+
+  private redactConfigSecrets(value: unknown): unknown {
+    if (Array.isArray(value)) {
+      return value.map((item) => this.redactConfigSecrets(item));
+    }
+    if (!value || typeof value !== "object") {
+      return value;
+    }
+
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        this.isSensitiveConfigKey(key) && item !== undefined && item !== null && item !== ""
+          ? REDACTED_SECRET_VALUE
+          : this.redactConfigSecrets(item),
+      ]),
+    );
+  }
+
+  private mergeDataSourceConfig(
+    currentConfig: Record<string, unknown> | null | undefined,
+    nextConfig: Record<string, unknown>,
+  ) {
+    return this.preserveRedactedSecrets(currentConfig ?? {}, nextConfig) as Record<string, unknown>;
+  }
+
+  private preserveRedactedSecrets(currentValue: unknown, nextValue: unknown): unknown {
+    if (Array.isArray(nextValue)) {
+      return nextValue.map((item, index) => this.preserveRedactedSecrets((currentValue as unknown[])?.[index], item));
+    }
+    if (!nextValue || typeof nextValue !== "object") {
+      return nextValue;
+    }
+
+    return Object.fromEntries(
+      Object.entries(nextValue as Record<string, unknown>).map(([key, item]) => {
+        const currentItem =
+          currentValue && typeof currentValue === "object"
+            ? (currentValue as Record<string, unknown>)[key]
+            : undefined;
+        if (this.isSensitiveConfigKey(key) && item === REDACTED_SECRET_VALUE) {
+          return [key, currentItem];
+        }
+        return [key, this.preserveRedactedSecrets(currentItem, item)];
+      }),
+    );
+  }
+
+  private isSensitiveConfigKey(key: string) {
+    return SENSITIVE_CONFIG_KEYS.has(key.trim().toLowerCase());
+  }
+
+  private validateDataSourceConfig(sourceType: string, config: Record<string, unknown>) {
+    const srcType = sourceType?.toLowerCase();
+    if (!this.isDatabaseSourceType(srcType)) return config;
+    this.requireDatabaseConnectionConfig(srcType, config);
+    return config;
+  }
+
+  private requireDatabaseConnectionConfig(
+    srcType: string | undefined,
+    config: Record<string, unknown>,
+  ): DatabaseConnectionConfig {
+    const host = this.requiredString(config.host);
+    const database = this.requiredString(config.database);
+    const user = this.requiredString(config.username ?? config.user);
+    const portValue = config.port;
+    const port = typeof portValue === "number" ? portValue : Number(this.requiredString(portValue));
+    const missing: string[] = [];
+    if (!host) missing.push("host");
+    if (!Number.isInteger(port) || port <= 0) missing.push("port");
+    if (!database) missing.push("database");
+    if (!user) missing.push("username");
+    if (missing.length) {
+      throw new BadRequestException(`缺少数据库连接配置: ${missing.join(", ")}`);
+    }
+
+    return {
+      host,
+      port,
+      database,
+      user,
+      password: this.optionalString(config.password) ?? "",
+    };
+  }
+
+  private requiredString(value: unknown) {
+    return typeof value === "string" ? value.trim() : value === undefined || value === null ? "" : String(value).trim();
+  }
+
+  private optionalString(value: unknown) {
+    const trimmed = this.requiredString(value);
+    return trimmed || undefined;
+  }
+
   // ========== DataSources CRUD ==========
 
   async getDataSources(query: QueryDataSourcesDto) {
@@ -121,24 +253,23 @@ export class DataService implements OnModuleInit {
       skip: (query.pageNo - 1) * query.pageSize,
       take: query.pageSize,
     });
-    return { list, total, pageNo: query.pageNo, pageSize: query.pageSize };
+    return { list: list.map((item) => this.toSafeDataSource(item)), total, pageNo: query.pageNo, pageSize: query.pageSize };
   }
 
   async getDataSource(id: string) {
-    const entity = await this.dataSourceRepository.findOne({ where: { id } });
-    if (!entity) throw new NotFoundException("Data source not found");
-    return entity;
+    return this.toSafeDataSource(await this.getDataSourceEntity(id));
   }
 
   async createDataSource(payload: CreateDataSourceDto) {
     const exists = await this.dataSourceRepository.findOne({ where: { sourceCode: payload.sourceCode } });
     if (exists) throw new ConflictException("Source code already exists");
+    const configJson = this.validateDataSourceConfig(payload.sourceType, payload.config);
     const entity = this.dataSourceRepository.create({
       sourceCode: payload.sourceCode, sourceName: payload.sourceName,
       sourceType: payload.sourceType, connectionMode: payload.connectionMode,
-      configJson: payload.config, syncMode: payload.syncMode ?? "manual",
+      configJson, syncMode: payload.syncMode ?? "manual",
     });
-    return this.dataSourceRepository.save(entity);
+    return this.toSafeDataSource(await this.dataSourceRepository.save(entity));
   }
 
   async createDataSourceWithFile(payload: {
@@ -176,25 +307,30 @@ export class DataService implements OnModuleInit {
   }
 
   async updateDataSource(id: string, payload: UpdateDataSourceDto) {
-    const entity = await this.getDataSource(id);
+    const entity = await this.getDataSourceEntity(id);
+    const sourceType = payload.sourceType ?? entity.sourceType;
+    const configJson = payload.config
+      ? this.mergeDataSourceConfig(entity.configJson, payload.config)
+      : entity.configJson;
+    const validatedConfig = this.validateDataSourceConfig(sourceType, configJson as Record<string, unknown>);
     Object.assign(entity, {
       sourceName: payload.sourceName ?? entity.sourceName,
-      sourceType: payload.sourceType ?? entity.sourceType,
+      sourceType,
       connectionMode: payload.connectionMode ?? entity.connectionMode,
-      configJson: payload.config ?? entity.configJson,
+      configJson: validatedConfig,
       syncMode: payload.syncMode ?? entity.syncMode,
     });
-    return this.dataSourceRepository.save(entity);
+    return this.toSafeDataSource(await this.dataSourceRepository.save(entity));
   }
 
   async toggleDataSourceStatus(id: string) {
-    const entity = await this.getDataSource(id);
+    const entity = await this.getDataSourceEntity(id);
     entity.status = entity.status === CommonStatus.ACTIVE ? CommonStatus.INACTIVE : CommonStatus.ACTIVE;
-    return this.dataSourceRepository.save(entity);
+    return this.toSafeDataSource(await this.dataSourceRepository.save(entity));
   }
 
   async deleteDataSource(id: string) {
-    const entity = await this.getDataSource(id);
+    const entity = await this.getDataSourceEntity(id);
     const dependentDatasets = await this.datasetRepository.find({ where: { sourceId: id }, order: { createdAt: "DESC" } });
     if (dependentDatasets.length > 0) {
       const datasetIds = dependentDatasets.map((d) => d.id);
@@ -220,14 +356,9 @@ export class DataService implements OnModuleInit {
   }
 
   async testConnection(sourceId: string) {
-    const source = await this.getDataSource(sourceId);
+    const source = await this.getDataSourceEntity(sourceId);
     const config = source.configJson as Record<string, unknown>;
     const srcType = source.sourceType?.toLowerCase();
-    const user = (config.username as string) || "postgres";
-    const password = (config.password as string) || "123456";
-    const host = (config.host as string) || "localhost";
-    const port = Number(config.port) || (srcType === "mysql" ? 3306 : 5432);
-    const database = (config.database as string) || "sanqingqi_bi";
     if (this.isFileSourceType(srcType)) {
       const sheets = this.getParsedSheetsFromConfig(config);
       if (sheets.length === 0) {
@@ -241,6 +372,17 @@ export class DataService implements OnModuleInit {
         tableCount: sheets.length,
       };
     }
+    if (!this.isDatabaseSourceType(srcType)) {
+      return { success: false, message: `不支持的数据源类型：${source.sourceType}` };
+    }
+
+    let connectionConfig: DatabaseConnectionConfig;
+    try {
+      connectionConfig = this.requireDatabaseConnectionConfig(srcType, config);
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : "缺少数据库连接配置" };
+    }
+    const { host, port, database, user, password } = connectionConfig;
     if (srcType === "postgresql") {
       try {
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 5000 });
@@ -265,7 +407,7 @@ export class DataService implements OnModuleInit {
   }
 
   async syncDataSource(id: string, tableNames?: string[]) {
-    const source = await this.getDataSource(id);
+    const source = await this.getDataSourceEntity(id);
 
     // Prevent duplicate syncs
     const existingRunning = await this.syncTaskRepository.findOne({
@@ -296,21 +438,30 @@ export class DataService implements OnModuleInit {
     try {
       const config = source.configJson as Record<string, unknown>;
       const srcType = source.sourceType?.toLowerCase();
-      const user = (config.username as string) || "postgres";
-      const password = (config.password as string) || "123456";
-      const host = (config.host as string) || "localhost";
-      const port = Number(config.port) || (srcType === "mysql" ? 3306 : 5432);
-      const database = (config.database as string) || "sanqingqi_bi";
       const datasets = await this.datasetRepository.find({ where: { sourceId: id } });
+      const tableSync = {
+        successCount: 0,
+        failureCount: 0,
+        errors: [] as string[],
+      };
 
       // Step 1: Schema discovery + data ingestion
       if (this.isFileSourceType(srcType)) {
         for (const dataset of datasets) {
-          await this.refreshExcelDatasetContent(source, dataset, tableNames);
+          try {
+            await this.refreshExcelDatasetContent(source, dataset, tableNames);
+            tableSync.successCount += 1;
+          } catch (ingestErr: unknown) {
+            const message = ingestErr instanceof Error ? ingestErr.message : "unknown";
+            tableSync.failureCount += 1;
+            tableSync.errors.push(`${dataset.datasetName || dataset.id}: ${message}`);
+            this.logger.error("Excel sync failed for " + dataset.id + ": " + message);
+          }
         }
         savedTask.progressMessage = "Excel 同步完成，共刷新 " + datasets.length + " 个数据集";
         await this.syncTaskRepository.save(savedTask);
       } else if (srcType === "postgresql") {
+        const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
         const client = new Client({ host, port, database, user, password, connectionTimeoutMillis: 10000 });
         await client.connect();
         for (const dataset of datasets) {
@@ -339,9 +490,13 @@ export class DataService implements OnModuleInit {
               const _it = this.ingestion.getIngestedTableName(dataset.id, tableName); try { await dropClient.query("TRUNCATE TABLE \"" + _it + "\"") } catch (_e) {}
               await dropClient.end();
               const result = await this.ingestion.ingestFromExternalPg(dataset.id, tableName, { host, port, user, password, database }, tableName);
+              tableSync.successCount += 1;
               savedTask.progressMessage = tableName + ": " + result.rowCount + " rows ingested";
             } catch (ingestErr: unknown) {
-              this.logger.error("Ingest failed for " + tableName + ": " + (ingestErr instanceof Error ? ingestErr.message : "unknown"));
+              const message = ingestErr instanceof Error ? ingestErr.message : "unknown";
+              tableSync.failureCount += 1;
+              tableSync.errors.push(`${tableName}: ${message}`);
+              this.logger.error("Ingest failed for " + tableName + ": " + message);
               savedTask.progressMessage = tableName + ": ingest failed";
             }
             await this.syncTaskRepository.save(savedTask);
@@ -349,6 +504,7 @@ export class DataService implements OnModuleInit {
         }
         await client.end();
       } else if (srcType === "mysql") {
+        const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
         const mysql = require("mysql2/promise");
         const conn = await mysql.createConnection({ host, port, user, password, database, connectTimeout: 10000 });
         for (const dataset of datasets) {
@@ -378,9 +534,13 @@ export class DataService implements OnModuleInit {
               const _it = this.ingestion.getIngestedTableName(dataset.id, tableName); try { await dropClient.query("TRUNCATE TABLE \"" + _it + "\"") } catch (_e) {}
               await dropClient.end();
               const result = await this.ingestion.ingestFromMySql(dataset.id, tableName, mysqlConfig, tableName);
+              tableSync.successCount += 1;
               savedTask.progressMessage = tableName + ": " + result.rowCount + " rows ingested";
             } catch (ingestErr: unknown) {
-              this.logger.error("Ingest failed for " + tableName + ": " + (ingestErr instanceof Error ? ingestErr.message : "unknown"));
+              const message = ingestErr instanceof Error ? ingestErr.message : "unknown";
+              tableSync.failureCount += 1;
+              tableSync.errors.push(`${tableName}: ${message}`);
+              this.logger.error("Ingest failed for " + tableName + ": " + message);
               savedTask.progressMessage = tableName + ": ingest failed";
             }
             await this.syncTaskRepository.save(savedTask);
@@ -389,14 +549,25 @@ export class DataService implements OnModuleInit {
         await conn.end();
       }
 
-      savedTask.status = SyncTaskStatus.SUCCESS; savedTask.endedAt = new Date();
-      savedTask.progressMessage = savedTask.progressMessage || "Sync complete";
+      if (tableSync.failureCount > 0 && tableSync.successCount > 0) {
+        savedTask.status = SyncTaskStatus.PARTIAL;
+        savedTask.errorMessage = tableSync.errors.join("; ");
+        savedTask.progressMessage = `同步部分成功：成功 ${tableSync.successCount} 项，失败 ${tableSync.failureCount} 项`;
+      } else if (tableSync.failureCount > 0) {
+        savedTask.status = SyncTaskStatus.FAILED;
+        savedTask.errorMessage = tableSync.errors.join("; ");
+        savedTask.progressMessage = `同步失败：失败 ${tableSync.failureCount} 项`;
+      } else {
+        savedTask.status = SyncTaskStatus.SUCCESS;
+        savedTask.progressMessage = savedTask.progressMessage || "Sync complete";
+      }
+      savedTask.endedAt = new Date();
       await this.syncTaskRepository.save(savedTask);
       source.lastSyncAt = new Date(); await this.dataSourceRepository.save(source);
     } catch (syncErr: unknown) {
       savedTask.status = SyncTaskStatus.FAILED; savedTask.endedAt = new Date();
       savedTask.errorMessage = "Sync failed: " + (syncErr instanceof Error ? syncErr.message : "unknown");
-      savedTask.progressMessage = "Sync failed";
+      savedTask.progressMessage = savedTask.errorMessage;
       await this.syncTaskRepository.save(savedTask);
     }
     return savedTask;
@@ -444,7 +615,7 @@ export class DataService implements OnModuleInit {
   async createDataset(payload: CreateDatasetDto) {
     const exists = await this.datasetRepository.findOne({ where: { datasetCode: payload.datasetCode } });
     if (exists) throw new ConflictException("Dataset code already exists");
-    const source = await this.getDataSource(payload.sourceId);
+    const source = await this.getDataSourceEntity(payload.sourceId);
     const isFileSource = this.isFileSourceType(source.sourceType?.toLowerCase());
     const fileSheets = isFileSource ? this.getParsedSheetsFromConfig(source.configJson as Record<string, unknown>) : [];
     if (isFileSource && fileSheets.length === 0) {
@@ -1112,6 +1283,10 @@ const result = await client.query(sql, whereParams);
     return srcType === "excel" || srcType === "csv";
   }
 
+  private isDatabaseSourceType(srcType?: string): boolean {
+    return srcType === "postgresql" || srcType === "mysql";
+  }
+
   private async refreshExcelDatasetContent(
     source: DataSourceEntity,
     dataset: DatasetEntity,
@@ -1249,8 +1424,7 @@ const result = await client.query(sql, whereParams);
   }
 
   private validateFormula(formula: string) {
-    if (!formula || formula.trim().length === 0) throw new BadRequestException("Formula cannot be empty");
-    if (formula.includes(";") || formula.includes("DROP") || formula.includes("DELETE")) throw new BadRequestException("公式包含不安全内容");
+    assertSafeExpression(formula, "公式");
   }
 
   async onModuleInit() {

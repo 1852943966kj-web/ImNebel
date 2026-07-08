@@ -1,4 +1,5 @@
 ﻿import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -19,6 +20,7 @@ import { QueryAnalysisTablesDto } from "./dto/query-analysis-tables.dto";
 import { UpdateAnalysisTableDto } from "./dto/update-analysis-table.dto";
 import { PermissionResolverService } from "../permission/permission-resolver.service";
 import { PermissionService } from "../permission/permission.service";
+import { assertSafeExpression } from "../../common/utils/expression-safety";
 
 type AnalysisFlowNodeType =
   | "source"
@@ -1126,7 +1128,7 @@ export class AnalysisService {
       return { rows: outputRows, total, sql, rowPermission, fieldPermission: fieldPermission.summary };
     } catch (err: any) {
       this.logger.error("queryAnalysisData failed", err.message);
-      return { rows: [], total: 0, error: err.message || "查询失败" };
+      throw new BadRequestException(err.message || "查询失败");
     } finally {
       await client.end();
     }
@@ -2829,6 +2831,7 @@ export class AnalysisService {
     defaultAlias: string,
     fieldResolver?: (field: string) => string,
   ): string {
+    assertSafeExpression(expression);
     const quoteIdent = (value: string) => '"' + String(value).replace(/"/g, '""') + '"';
     const withFields = expression.replace(/`([^`]*)`/g, (_m: string, inner: string) => {
       const trimmed = inner.trim();

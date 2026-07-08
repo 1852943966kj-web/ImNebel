@@ -2,6 +2,7 @@
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { AdminGuard } from "../../common/guards/admin.guard";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
+import { RequirePermission } from "../../common/decorators/require-permission.decorator";
 import { AnalysisService } from "./analysis.service";
 import { CreateAnalysisTableDto } from "./dto/create-analysis-table.dto";
 import { QueryAnalysisTablesDto } from "./dto/query-analysis-tables.dto";
@@ -13,21 +14,25 @@ export class AnalysisController {
   constructor(private readonly analysisService: AnalysisService) {}
 
   @Get()
+  @RequirePermission("dataset:view")
   getAnalysisTables(@Query() query: QueryAnalysisTablesDto) {
     return this.analysisService.getAnalysisTables(query);
   }
 
   @Get(":id")
+  @RequirePermission("dataset:view")
   getAnalysisTable(@Param("id") id: string) {
     return this.analysisService.getAnalysisTable(id);
   }
 
   @Post()
+  @RequirePermission("dataset:create")
   createAnalysisTable(@Body() payload: CreateAnalysisTableDto) {
     return this.analysisService.createAnalysisTable(payload);
   }
 
   @Put(":id")
+  @RequirePermission("dataset:edit")
   updateAnalysisTable(
     @Param("id") id: string,
     @Body() payload: UpdateAnalysisTableDto
@@ -36,11 +41,13 @@ export class AnalysisController {
   }
 
   @Delete(":id")
+  @RequirePermission("dataset:delete")
   deleteAnalysisTable(@Param("id") id: string) {
     return this.analysisService.deleteAnalysisTable(id);
   }
 
   @Post(":id/preview")
+  @RequirePermission("dataset:view")
   previewAnalysisTable(
     @Param("id") id: string,
     @Body() body: any,
@@ -50,11 +57,13 @@ export class AnalysisController {
   }
 
   @Get(":id/fields")
+  @RequirePermission("dataset:view")
   getAnalysisFields(@Param("id") id: string) {
     return this.analysisService.getAnalysisFields(id);
   }
 
   @Post(":id/query")
+  @RequirePermission("dataset:view")
   queryAnalysisData(
     @Param("id") id: string,
     @Body() payload: any,
@@ -64,6 +73,7 @@ export class AnalysisController {
   }
 
   @Post(":id/validate-expression")
+  @RequirePermission("dataset:edit")
   validateExpression(
     @Param("id") id: string,
     @Body() payload: { expression: string; tableName?: string; datasetId?: string; inputNodeId?: string },

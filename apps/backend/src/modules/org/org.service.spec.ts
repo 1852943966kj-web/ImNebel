@@ -244,6 +244,54 @@ describe('OrgService user owner relations', () => {
     ]);
   });
 
+  it('does not auto-create internal BI test accounts in production by default', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const userRepository = createRepository([]);
+    const departmentRepository = createRepository([]);
+    const service = new OrgService(
+      userRepository as any,
+      departmentRepository as any,
+      createRepository([{ id: 'role_user', roleCode: 'user', roleName: 'viewer' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+    );
+
+    try {
+      await (service as any).onModuleInit();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+
+    expect(departmentRepository.items).toEqual([]);
+    expect(userRepository.items).toEqual([]);
+  });
+
+  it('blocks manual internal BI test account initialization in production by default', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const userRepository = createRepository([]);
+    const departmentRepository = createRepository([]);
+    const service = new OrgService(
+      userRepository as any,
+      departmentRepository as any,
+      createRepository([{ id: 'role_user', roleCode: 'user', roleName: 'viewer' }]) as any,
+      createRepository() as any,
+      createRepository() as any,
+    );
+
+    try {
+      await expect(service.ensureInternalBiAccounts()).rejects.toThrow(
+        '生产环境未启用内部测试账号初始化',
+      );
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+
+    expect(departmentRepository.items).toEqual([]);
+    expect(userRepository.items).toEqual([]);
+  });
+
   it('filters users by department and status', async () => {
     const userRepository = createRepository([
       { id: 'u1', userCode: 'a', username: 'A', deptId: 'd1', status: CommonStatus.ACTIVE },

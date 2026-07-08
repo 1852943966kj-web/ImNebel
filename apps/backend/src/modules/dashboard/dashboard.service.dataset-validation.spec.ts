@@ -92,7 +92,7 @@ function createService() {
     fieldMappings as any,
     computedFields as any,
   );
-  return { service, dashboards, versions, datasets, dataSources };
+  return { service, dashboards, versions, datasets, dataSources, fieldMappings, computedFields, datasetFields };
 }
 
 describe('DashboardService dataset validation', () => {
@@ -123,6 +123,33 @@ describe('DashboardService dataset validation', () => {
 
     expect(dashboards.rows).toHaveLength(0);
     expect(datasets.rows).toHaveLength(1);
+  });
+
+  it('deletes only dashboard assets and keeps the referenced dataset assets', async () => {
+    const { service, dashboards, datasets, versions, fieldMappings, computedFields, datasetFields } = createService();
+    const dataset = await datasets.save({
+      datasetName: 'Reusable Dataset',
+      status: DatasetStatus.ACTIVE,
+    });
+    await fieldMappings.save({ datasetId: dataset.id, physicalFieldName: 'amount' });
+    await computedFields.save({ datasetId: dataset.id, fieldCode: 'profit' });
+    await datasetFields.save({ datasetId: dataset.id, fieldCode: 'amount' });
+    const dashboard = await dashboards.save({
+      dashboardCode: 'bound_dashboard',
+      dashboardName: 'Bound Dashboard',
+      datasetId: dataset.id,
+      status: 'DRAFT',
+    });
+    await versions.save({ dashboardId: dashboard.id, versionNo: 1 });
+
+    await service.deleteDashboard(dashboard.id);
+
+    expect(dashboards.rows).toEqual([]);
+    expect(versions.rows).toEqual([]);
+    expect(datasets.rows.map((item) => item.id)).toEqual([dataset.id]);
+    expect(fieldMappings.rows).toHaveLength(1);
+    expect(computedFields.rows).toHaveLength(1);
+    expect(datasetFields.rows).toHaveLength(1);
   });
 
   it('rejects creating a dashboard with an inactive dataset', async () => {

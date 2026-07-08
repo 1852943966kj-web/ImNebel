@@ -418,6 +418,10 @@ async function confirmSync() {
       syncProgress.value = 100;
       syncProgressMessage.value = String(finalTask.progressMessage || '同步完成');
       message.success('同步完成：' + selectedTables.value.length + ' 个表/工作表');
+    } else if (finalTask.status === 'partial') {
+      syncProgress.value = 100;
+      syncProgressMessage.value = String(finalTask.errorMessage || finalTask.progressMessage || '同步部分成功');
+      message.warning(syncProgressMessage.value || '同步部分成功，请查看失败表详情');
     } else {
       syncProgress.value = 0;
       syncProgressMessage.value = String(finalTask.errorMessage || finalTask.progressMessage || '同步失败');
@@ -444,7 +448,7 @@ async function pollSyncTask(taskId: string) {
     const status = String(task.status || '');
     lastMessage = String(task.progressMessage || lastMessage || '同步任务运行中...');
     syncProgressMessage.value = lastMessage;
-    if (status === 'success' || status === 'failed') return task;
+    if (status === 'success' || status === 'partial' || status === 'failed') return task;
     syncProgress.value = Math.min(95, Math.max(5, Math.round(((attempt + 1) / 300) * 95)));
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }

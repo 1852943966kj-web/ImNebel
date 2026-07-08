@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import {
   DashboardAccessRuleEntity,
   CommonStatus,
@@ -63,6 +63,12 @@ type ResolveFieldPermissionPayload = {
   userId: string;
 };
 
+type SaveRolePermissionRepositories = {
+  permissionRepository: Repository<PermissionEntity>;
+  rolePermissionRelRepository: Repository<RolePermissionRelEntity>;
+  permissionChangeLogRepository: Repository<PermissionChangeLogEntity>;
+};
+
 @Injectable()
 export class PermissionService {
   constructor(
@@ -85,6 +91,7 @@ export class PermissionService {
     @InjectRepository(PermissionChangeLogEntity)
     private readonly permissionChangeLogRepository: Repository<PermissionChangeLogEntity>,
     private readonly permissionResolverService?: PermissionResolverService,
+    private readonly dataSource?: DataSource,
   ) {}
 
   async getPermissionTree() {
@@ -108,40 +115,99 @@ export class PermissionService {
     return permissions.map((item) => item.permissionCode);
   }
 
-  async saveRolePermissions(roleId: string, payload: SaveRolePermissionsDto) {
-    const permissions = payload.permissionCodes.length
+  async saveRolePermissions(
+    roleId: string,
+    payload: SaveRolePermissionsDto,
+    operatorUserId: string = 'system',
+  ) {
+    const permissionCodes = [...new Set((payload.permissionCodes ?? []).filter(Boolean))];
+    const permissions = permissionCodes.length
       ? await this.permissionRepository.find({
-          where: { permissionCode: In(payload.permissionCodes) },
+          where: { permissionCode: In(permissionCodes) },
         })
       : [];
+    const permissionByCode = new Map(permissions.map((permission) => [permission.permissionCode, permission]));
+    const missingCodes = permissionCodes.filter((code) => !permissionByCode.has(code));
+    if (missingCodes.length) {
+      throw new BadRequestException(`权限码不存在: ${missingCodes.join(', ')}`);
+    }
+    const orderedPermissions = permissionCodes.map((code) => permissionByCode.get(code)!);
 
-    await this.rolePermissionRelRepository.delete({ roleId });
+    const savePermissions = (repositories: SaveRolePermissionRepositories) =>
+      this.persistRolePermissions(
+        roleId,
+        permissionCodes,
+        orderedPermissions,
+        operatorUserId,
+        repositories,
+      );
 
-    if (permissions.length === 0) {
-      return { roleId, permissionCodes: [] };
+    if (this.dataSource) {
+      await this.dataSource.transaction(async (manager) =>
+        savePermissions({
+          permissionRepository: manager.getRepository(PermissionEntity),
+          rolePermissionRelRepository: manager.getRepository(RolePermissionRelEntity),
+          permissionChangeLogRepository: manager.getRepository(PermissionChangeLogEntity),
+        }),
+      );
+    } else {
+      await savePermissions(this.defaultSaveRolePermissionRepositories());
     }
 
-    const entities = permissions.map((permission) =>
-      this.rolePermissionRelRepository.create({
-        roleId,
-        permissionId: permission.id,
-      }),
+    return { roleId, permissionCodes };
+  }
+
+  private async persistRolePermissions(
+    roleId: string,
+    permissionCodes: string[],
+    permissions: PermissionEntity[],
+    operatorUserId: string,
+    repositories: SaveRolePermissionRepositories,
+  ) {
+    const beforeRelations = await repositories.rolePermissionRelRepository.find({ where: { roleId } });
+    const beforePermissions = beforeRelations.length
+      ? await repositories.permissionRepository.find({
+          where: { id: In(beforeRelations.map((relation) => relation.permissionId)) },
+        })
+      : [];
+    const beforePermissionById = new Map(
+      beforePermissions.map((permission) => [permission.id, permission.permissionCode]),
     );
+    const beforePermissionCodes = beforeRelations
+      .map((relation) => beforePermissionById.get(relation.permissionId))
+      .filter((code): code is string => Boolean(code));
 
-    await this.rolePermissionRelRepository.save(entities);
+    await repositories.rolePermissionRelRepository.delete({ roleId });
 
-    await this.permissionChangeLogRepository.save(
-      this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+    if (permissions.length) {
+      const entities = permissions.map((permission) =>
+        repositories.rolePermissionRelRepository.create({
+          roleId,
+          permissionId: permission.id,
+        }),
+      );
+
+      await repositories.rolePermissionRelRepository.save(entities);
+    }
+
+    await repositories.permissionChangeLogRepository.save(
+      repositories.permissionChangeLogRepository.create({
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'role_permission_update',
         targetType: 'role',
         targetId: roleId,
-        beforeSnapshot: {},
-        afterSnapshot: { permissionCodes: payload.permissionCodes },
+        beforeSnapshot: { permissionCodes: beforePermissionCodes },
+        afterSnapshot: { permissionCodes },
       }),
     );
+  }
 
-    return { roleId, permissionCodes: permissions.map((item) => item.permissionCode) };
+  private defaultSaveRolePermissionRepositories(): SaveRolePermissionRepositories {
+    return {
+      permissionRepository: this.permissionRepository,
+      rolePermissionRelRepository: this.rolePermissionRelRepository,
+      permissionChangeLogRepository: this.permissionChangeLogRepository,
+    };
   }
 
   async getDashboardAccessRules(dashboardId?: string) {
@@ -154,6 +220,7 @@ export class PermissionService {
   async createDashboardAccessRule(
     dashboardId: string,
     payload: CreateDashboardAccessRuleDto,
+    operatorUserId: string = 'system',
   ) {
     const entity = this.dashboardAccessRuleRepository.create({
       dashboardId,
@@ -166,7 +233,7 @@ export class PermissionService {
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'dashboard_access_rule_create',
         targetType: 'dashboard',
         targetId: dashboardId,
@@ -178,12 +245,12 @@ export class PermissionService {
     return saved;
   }
 
-  async deleteDashboardAccessRule(id: string) {
+  async deleteDashboardAccessRule(id: string, operatorUserId: string = 'system') {
     await this.dashboardAccessRuleRepository.delete({ id });
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'dashboard_access_rule_delete',
         targetType: 'dashboard_access_rule',
         targetId: id,
@@ -199,7 +266,7 @@ export class PermissionService {
     return this.getRowPermissionRules({ datasetId });
   }
 
-  async createDataRule(datasetId: string, payload: CreateDataRuleDto) {
+  async createDataRule(datasetId: string, payload: CreateDataRuleDto, operatorUserId: string = 'system') {
     const entity = this.dataRuleRepository.create({
       datasetId,
       subjectType: payload.subjectType,
@@ -214,7 +281,7 @@ export class PermissionService {
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'data_rule_create',
         targetType: 'dataset',
         targetId: datasetId,
@@ -243,14 +310,14 @@ export class PermissionService {
       .map((rule) => this.toRowPermissionRule(rule));
   }
 
-  async createRowPermissionRule(payload: RowPermissionRulePayload) {
+  async createRowPermissionRule(payload: RowPermissionRulePayload, operatorUserId: string = 'system') {
     const normalized = this.normalizeRowPermissionPayload(payload);
     const entity = this.dataRuleRepository.create(normalized);
     const saved = await this.dataRuleRepository.save(entity);
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'row_permission_rule_create',
         targetType: 'row_permission_rule',
         targetId: saved.id,
@@ -262,7 +329,7 @@ export class PermissionService {
     return this.toRowPermissionRule(saved);
   }
 
-  async updateRowPermissionRule(id: string, payload: RowPermissionRulePayload) {
+  async updateRowPermissionRule(id: string, payload: RowPermissionRulePayload, operatorUserId: string = 'system') {
     const entity = await this.dataRuleRepository.findOne({ where: { id } });
     if (!entity) throw new NotFoundException('行权限规则不存在');
 
@@ -273,7 +340,7 @@ export class PermissionService {
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'row_permission_rule_update',
         targetType: 'row_permission_rule',
         targetId: saved.id,
@@ -285,12 +352,12 @@ export class PermissionService {
     return this.toRowPermissionRule(saved);
   }
 
-  async deleteRowPermissionRule(id: string) {
+  async deleteRowPermissionRule(id: string, operatorUserId: string = 'system') {
     await this.dataRuleRepository.delete({ id });
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'row_permission_rule_delete',
         targetType: 'row_permission_rule',
         targetId: id,
@@ -369,7 +436,7 @@ export class PermissionService {
     return { hiddenFields, maskRules, matchedRules };
   }
 
-  async createFieldRule(datasetId: string, payload: CreateFieldRuleDto) {
+  async createFieldRule(datasetId: string, payload: CreateFieldRuleDto, operatorUserId: string = 'system') {
     const entity = this.fieldRuleRepository.create({
       datasetId,
       fieldCode: payload.fieldCode,
@@ -383,7 +450,7 @@ export class PermissionService {
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'field_rule_create',
         targetType: 'dataset',
         targetId: datasetId,
@@ -395,12 +462,12 @@ export class PermissionService {
     return saved;
   }
 
-  async deleteFieldRule(id: string) {
+  async deleteFieldRule(id: string, operatorUserId: string = 'system') {
     await this.fieldRuleRepository.delete({ id });
 
     await this.permissionChangeLogRepository.save(
       this.permissionChangeLogRepository.create({
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         changeType: 'field_rule_delete',
         targetType: 'field_rule',
         targetId: id,
@@ -597,5 +664,9 @@ export class PermissionService {
   private asRecord(value: unknown): Record<string, any> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
     return value as Record<string, any>;
+  }
+
+  private normalizeOperatorUserId(operatorUserId?: string) {
+    return String(operatorUserId || '').trim() || 'system';
   }
 }

@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import router from '../router';
 
-const API_BASE = 'http://localhost:3000';
+const API_BASE = String(import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
 
 export interface UserInfo {
   userId: number;

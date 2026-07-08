@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import {
   CatalogEntity,
   CategoryEntity,
@@ -13,6 +13,12 @@ import {
   DashboardStatus,
 } from '../../database';
 import { SavePublishConfigDto } from './dto/save-publish-config.dto';
+
+type PublishConfigRepositories = {
+  dashboardPublishRepository: Repository<DashboardPublishEntity>;
+  dashboardScopeRuleRepository: Repository<DashboardScopeRuleEntity>;
+  dashboardAccessRuleRepository: Repository<DashboardAccessRuleEntity>;
+};
 
 @Injectable()
 export class PublishService {
@@ -31,6 +37,7 @@ export class PublishService {
     private readonly dashboardAccessRuleRepository: Repository<DashboardAccessRuleEntity>,
     @InjectRepository(DashboardPublishLogEntity)
     private readonly publishLogRepository: Repository<DashboardPublishLogEntity>,
+    private readonly dataSource?: DataSource,
   ) {}
 
   async getCatalogs() {
@@ -82,9 +89,33 @@ export class PublishService {
   async savePublishConfig(dashboardId: string, payload: SavePublishConfigDto) {
     const dashboard = await this.ensureDashboard(dashboardId);
 
+    const saveConfig = (repositories: PublishConfigRepositories) =>
+      this.persistPublishConfig(dashboardId, payload, dashboard, repositories);
+
+    if (this.dataSource) {
+      await this.dataSource.transaction(async (manager) =>
+        saveConfig({
+          dashboardPublishRepository: manager.getRepository(DashboardPublishEntity),
+          dashboardScopeRuleRepository: manager.getRepository(DashboardScopeRuleEntity),
+          dashboardAccessRuleRepository: manager.getRepository(DashboardAccessRuleEntity),
+        }),
+      );
+    } else {
+      await saveConfig(this.defaultPublishConfigRepositories());
+    }
+
+    return this.getPublishConfig(dashboardId);
+  }
+
+  private async persistPublishConfig(
+    dashboardId: string,
+    payload: SavePublishConfigDto,
+    dashboard: DashboardEntity,
+    repositories: PublishConfigRepositories,
+  ) {
     const entity =
-      (await this.dashboardPublishRepository.findOne({ where: { dashboardId } })) ??
-      this.dashboardPublishRepository.create({
+      (await repositories.dashboardPublishRepository.findOne({ where: { dashboardId } })) ??
+      repositories.dashboardPublishRepository.create({
         dashboardId,
       });
 
@@ -97,31 +128,37 @@ export class PublishService {
     entity.allowCrossDept = payload.allowCrossDept ?? false;
     entity.publishStatus = entity.publishStatus ?? DashboardStatus.DRAFT;
 
-    await this.dashboardPublishRepository.save(entity);
+    await repositories.dashboardPublishRepository.save(entity);
     // 使用 find + remove 避免 TypeORM 1.x 复合主键 delete 问题
-    const scopeRules = await this.dashboardScopeRuleRepository.find({
+    const scopeRules = await repositories.dashboardScopeRuleRepository.find({
       where: { dashboardId },
     });
     if (scopeRules.length) {
-      await this.dashboardScopeRuleRepository.remove(scopeRules);
+      await repositories.dashboardScopeRuleRepository.remove(scopeRules);
     }
-    const accessRules = await this.dashboardAccessRuleRepository.find({
+    const accessRules = await repositories.dashboardAccessRuleRepository.find({
       where: { dashboardId },
     });
     if (accessRules.length) {
-      await this.dashboardAccessRuleRepository.remove(accessRules);
+      await repositories.dashboardAccessRuleRepository.remove(accessRules);
     }
-    await this.saveScopeRules(dashboardId, 'role', payload.roleIds ?? []);
-    await this.saveScopeRules(dashboardId, 'dept', payload.deptIds ?? []);
-    await this.saveScopeRules(dashboardId, 'user', payload.userIds ?? []);
-    await this.saveAccessRules(dashboardId, 'role', payload.roleIds ?? []);
-    await this.saveAccessRules(dashboardId, 'dept', payload.deptIds ?? []);
-    await this.saveAccessRules(dashboardId, 'user', payload.userIds ?? []);
-
-    return this.getPublishConfig(dashboardId);
+    await this.saveScopeRules(repositories.dashboardScopeRuleRepository, dashboardId, 'role', payload.roleIds ?? []);
+    await this.saveScopeRules(repositories.dashboardScopeRuleRepository, dashboardId, 'dept', payload.deptIds ?? []);
+    await this.saveScopeRules(repositories.dashboardScopeRuleRepository, dashboardId, 'user', payload.userIds ?? []);
+    await this.saveAccessRules(repositories.dashboardAccessRuleRepository, dashboardId, 'role', payload.roleIds ?? []);
+    await this.saveAccessRules(repositories.dashboardAccessRuleRepository, dashboardId, 'dept', payload.deptIds ?? []);
+    await this.saveAccessRules(repositories.dashboardAccessRuleRepository, dashboardId, 'user', payload.userIds ?? []);
   }
 
-  async publishDashboard(dashboardId: string) {
+  private defaultPublishConfigRepositories(): PublishConfigRepositories {
+    return {
+      dashboardPublishRepository: this.dashboardPublishRepository,
+      dashboardScopeRuleRepository: this.dashboardScopeRuleRepository,
+      dashboardAccessRuleRepository: this.dashboardAccessRuleRepository,
+    };
+  }
+
+  async publishDashboard(dashboardId: string, operatorUserId: string = 'system') {
     const dashboard = await this.ensureDashboard(dashboardId);
     const publish =
       (await this.dashboardPublishRepository.findOne({ where: { dashboardId } })) ??
@@ -139,7 +176,7 @@ export class PublishService {
     await this.publishLogRepository.save(
       this.publishLogRepository.create({
         dashboardId,
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         actionType: 'publish',
         beforeSnapshot: {},
         afterSnapshot: { status: DashboardStatus.PUBLISHED, publishedAt: publish.publishedAt },
@@ -154,7 +191,7 @@ export class PublishService {
     };
   }
 
-  async offlineDashboard(dashboardId: string) {
+  async offlineDashboard(dashboardId: string, operatorUserId: string = 'system') {
     const dashboard = await this.ensureDashboard(dashboardId);
     const publish =
       (await this.dashboardPublishRepository.findOne({ where: { dashboardId } })) ??
@@ -171,7 +208,7 @@ export class PublishService {
     await this.publishLogRepository.save(
       this.publishLogRepository.create({
         dashboardId,
-        operatorUserId: '0',
+        operatorUserId: this.normalizeOperatorUserId(operatorUserId),
         actionType: 'offline',
         beforeSnapshot: { status: DashboardStatus.PUBLISHED },
         afterSnapshot: { status: DashboardStatus.OFFLINE },
@@ -196,6 +233,10 @@ export class PublishService {
     return /^\d+$/.test(trimmed) ? trimmed : null;
   }
 
+  private normalizeOperatorUserId(operatorUserId?: string) {
+    return String(operatorUserId || '').trim() || 'system';
+  }
+
   private mergeSubjectRules<T extends { subjectType: string; subjectId: string }>(rules: T[]) {
     const seen = new Set<string>();
     const result: T[] = [];
@@ -209,6 +250,7 @@ export class PublishService {
   }
 
   private async saveScopeRules(
+    repository: Repository<DashboardScopeRuleEntity>,
     dashboardId: string,
     subjectType: 'role' | 'dept' | 'user',
     subjectIds: string[],
@@ -217,7 +259,7 @@ export class PublishService {
     if (!uniqueIds.length) return;
 
     const entities = uniqueIds.map((subjectId) =>
-      this.dashboardScopeRuleRepository.create({
+      repository.create({
         dashboardId,
         subjectType,
         subjectId,
@@ -226,10 +268,11 @@ export class PublishService {
       }),
     );
 
-    await this.dashboardScopeRuleRepository.save(entities);
+    await repository.save(entities);
   }
 
   private async saveAccessRules(
+    repository: Repository<DashboardAccessRuleEntity>,
     dashboardId: string,
     subjectType: 'role' | 'dept' | 'user',
     subjectIds: string[],
@@ -238,7 +281,7 @@ export class PublishService {
     if (!uniqueIds.length) return;
 
     const entities = uniqueIds.map((subjectId) =>
-      this.dashboardAccessRuleRepository.create({
+      repository.create({
         dashboardId,
         subjectType,
         subjectId,
@@ -247,6 +290,6 @@ export class PublishService {
       }),
     );
 
-    await this.dashboardAccessRuleRepository.save(entities);
+    await repository.save(entities);
   }
 }
