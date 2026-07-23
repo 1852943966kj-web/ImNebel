@@ -221,10 +221,10 @@ export function createCartesianLabelLayoutSolver(input: {
         : 1;
       const isLeftBoundary = markCenterX <= originX + categorySlotWidth;
       const isRightBoundary = markCenterX >= originX + containerWidth - categorySlotWidth;
-      const leftClearance = orientation === 'horizontal' || !isLeftBoundary
+      const leftClearance = !isLeftBoundary
         ? 0
         : requestedLeftClearance * sideClearanceScale;
-      const rightClearance = orientation === 'horizontal' || !isRightBoundary
+      const rightClearance = !isRightBoundary
         ? 0
         : requestedRightClearance * sideClearanceScale;
       const plotCenterMin = originX + placedWidth / 2;
@@ -244,7 +244,6 @@ export function createCartesianLabelLayoutSolver(input: {
           : clamp(markCenterX, hardCenterMin, hardCenterMax);
       const x = labelCenterX;
 
-      const horizontalMarkCenterY = finite(rect.y) + finite(rect.height) / 2;
       const laneStep = placedHeight + 1;
       const maximumLaneIndex = seriesCount - 1;
       const laneIndex = Math.min(maximumLaneIndex, seriesIndex);
@@ -254,12 +253,8 @@ export function createCartesianLabelLayoutSolver(input: {
       const verticalMinimumTop = originY + topClearance;
       const channelBase = clamp(verticalMinimumTop, originY, maximumChannelBase);
       const verticalTop = clamp(channelBase + laneIndex * laneStep, verticalMinimumTop, maximumTop);
-      const top = orientation === 'horizontal'
-        ? clamp(horizontalMarkCenterY - placedHeight / 2, originY, originY + containerHeight - placedHeight)
-        : clamp(verticalTop, verticalMinimumTop, maximumTop);
-      const resolvedX = orientation === 'horizontal'
-        ? clamp(markCenterX, originX + placedWidth / 2, originX + containerWidth - placedWidth / 2)
-        : x;
+      const top = clamp(verticalTop, verticalMinimumTop, maximumTop);
+      const resolvedX = x;
       const labelCenterY = top + placedHeight / 2;
       const anchorY = Number.isFinite(Number(rect.y)) ? finite(rect.y) : top;
 
@@ -274,13 +269,11 @@ export function createCartesianLabelLayoutSolver(input: {
         hideOverlap: false,
         align: 'center',
         verticalAlign: 'middle',
-        labelLinePoints: orientation === 'horizontal'
-          ? undefined
-          : [
-              [markCenterX, anchorY],
-              [(markCenterX + resolvedX) / 2, (anchorY + labelCenterY) / 2],
-              [resolvedX, labelCenterY],
-            ],
+        labelLinePoints: [
+          [markCenterX, anchorY],
+          [(markCenterX + resolvedX) / 2, (anchorY + labelCenterY) / 2],
+          [resolvedX, labelCenterY],
+        ],
       };
     };
   }
