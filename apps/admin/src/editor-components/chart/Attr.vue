@@ -80,10 +80,10 @@
           </a-form-item>
           <template v-if="['bar', 'horizontalBar', 'combo'].includes(vc.chartType)">
             <a-form-item label="类目组间距">
-              <a-input-number :value="percentToNumber(vc.barCategoryGap, 20)" :min="0" :max="80" addon-after="%" style="width:100%" @change="setBarCategoryGapPercent" />
+              <a-input-number :value="percentToNumber(vc.barCategoryGap, 20, 80)" :min="0" :max="80" addon-after="%" style="width:100%" @change="setBarCategoryGapPercent" />
             </a-form-item>
             <a-form-item label="组内系列间距">
-              <a-input-number :value="percentToNumber(vc.barGap, 30)" :min="0" :max="100" addon-after="%" style="width:100%" @change="setBarGapPercent" />
+              <a-input-number :value="percentToNumber(vc.barGap, 30, 100)" :min="0" :max="100" addon-after="%" style="width:100%" @change="setBarGapPercent" />
             </a-form-item>
             <a-form-item label="柱宽模式">
               <a-segmented v-model:value="barWidthMode" :options="barWidthModeOptions" block />
@@ -283,7 +283,7 @@ import { extractChartStepsFromFlowConfig } from "@/utils/analysisFlow";
 import type { EditorComponent } from "@/types/dashboard-center";
 import type { DatasetField } from "@/types/data-center";
 import { chartMeasuresForQuery, normalizeChartViewConfig } from "@shared/chartConfig";
-import { optionalBarMaxWidth, resolveBarWidthMode } from "@shared/chartVisualConfig";
+import { optionalBarMaxWidth, optionalPercentNumber, resolveBarWidthMode } from "@shared/chartVisualConfig";
 import { buildAutomaticClickLinkagePlan, filterFieldsForChartSource } from "@shared/dashboardFilterLinkage";
 import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
 import DashboardFieldMappingModal from "@/views/dashboard-center/DashboardFieldMappingModal.vue";
@@ -625,14 +625,19 @@ function formatMeasureTag(yf: YFieldItem) {
   return yf.field + '(' + yf.aggregation + ')' + (yf.unit ? ' ' + yf.unit : '') + (yf.unitSuffix ? ' / ' + yf.unitSuffix : '') + (yf.decimalPlaces != null ? ' .' + yf.decimalPlaces : '');
 }
 
-function percentToNumber(value: string | number | undefined | null, fallback: number): number {
-  const numeric = Number(String(value ?? '').replace('%', ''));
-  return Number.isFinite(numeric) ? numeric : fallback;
+function percentToNumber(
+  value: string | number | undefined | null,
+  fallback: number,
+  maximum: number,
+): number {
+  return optionalPercentNumber(value, maximum) ?? fallback;
 }
 
 function setPercentConfig(key: 'barGap' | 'barCategoryGap', value: unknown, min: number, max: number) {
-  const raw = Number(value);
-  const safe = Number.isFinite(raw) ? Math.max(min, Math.min(max, raw)) : key === 'barGap' ? 30 : 20;
+  const normalized = optionalPercentNumber(value, max);
+  const safe = normalized === undefined
+    ? key === 'barGap' ? 30 : 20
+    : Math.max(min, normalized);
   (vc.value as any)[key] = safe + '%';
   onChange();
 }

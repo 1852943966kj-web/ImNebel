@@ -53,7 +53,7 @@ import type { DatasetQueryMeasure } from '@/types/data-center';
 import RuntimeChartRenderer from '@shared/components/RuntimeChartRenderer.vue';
 import { chartMeasuresForQuery } from '@shared/chartConfig';
 import { resolveChartLabelVisibility } from '@shared/chartRuntimeOption';
-import { mergeChartVisual, optionalBarMaxWidth, resolveBarWidthMode } from '@shared/chartVisualConfig';
+import { barVisualOverridesFromViewConfig, mergeChartVisual } from '@shared/chartVisualConfig';
 import { activeDrillLevel, defaultClickField, drillBreadcrumbItems } from '@shared/dashboardInteractions';
 import { formatDashboardValue } from '@shared/dashboardValueFormat';
 import { resolveDashboardComponentRenderState } from '@shared/dashboardVisualState';
@@ -192,41 +192,8 @@ function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, any>): 
     visual.axis = { ...(visual.axis || {}), softenAxis };
   }
   if (hasOwn(viewConfig, 'roundedBars')) visual.roundedBars = viewConfig.roundedBars !== false;
-  const barRadiusText = String(viewConfig.barRadius ?? customStyle.barRadius ?? '').trim();
-  const barRadius = Number(barRadiusText);
-  if (barRadiusText && Number.isFinite(barRadius)) {
-    visual.bar = { ...(visual.bar || {}), radius: Math.max(0, barRadius) };
-  }
-  const barGapText = String(viewConfig.barGap ?? customStyle.barGap ?? '').trim();
-  const barGap = Number(barGapText.replace('%', ''));
-  if (barGapText && Number.isFinite(barGap)) {
-    visual.bar = { ...(visual.bar || {}), gapPercent: Math.max(0, Math.min(100, barGap)) };
-  }
-  const barCategoryGapText = String(
-    viewConfig.barCategoryGap ?? customStyle.barCategoryGap ?? '',
-  ).trim();
-  const barCategoryGap = Number(barCategoryGapText.replace('%', ''));
-  if (barCategoryGapText && Number.isFinite(barCategoryGap)) {
-    visual.bar = {
-      ...(visual.bar || {}),
-      categoryGapPercent: Math.max(0, Math.min(80, barCategoryGap)),
-    };
-  }
-  const rawBarMaxWidth = viewConfig.barMaxWidth ?? customStyle.barMaxWidth;
-  const barWidthMode = resolveBarWidthMode(
-    viewConfig.barWidthMode ?? customStyle.barWidthMode,
-    rawBarMaxWidth,
-  );
-  const barMaxWidth = optionalBarMaxWidth(rawBarMaxWidth);
-  if (barWidthMode === 'auto') {
-    visual.bar = { ...(visual.bar || {}), maxWidth: 'auto' };
-  } else if (barMaxWidth !== undefined) {
-    visual.bar = { ...(visual.bar || {}), maxWidth: barMaxWidth };
-  }
-  const barFillMode = String(viewConfig.barFillMode ?? customStyle.barFillMode ?? '').trim();
-  if (barFillMode === 'solid' || barFillMode === 'gradient' || barFillMode === 'glass') {
-    visual.bar = { ...(visual.bar || {}), fillMode: barFillMode };
-  }
+  const barOverrides = barVisualOverridesFromViewConfig(viewConfig);
+  if (barOverrides) visual.bar = { ...(visual.bar || {}), ...barOverrides };
   if (hasOwn(viewConfig, 'lineSmooth')) {
     const smooth = viewConfig.lineSmooth !== false;
     visual.lineSmooth = smooth;

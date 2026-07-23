@@ -67,8 +67,10 @@ await build({
   target: 'node20',
 });
 const {
+  barVisualOverridesFromViewConfig,
   mergeChartVisual,
   optionalBarMaxWidth,
+  optionalPercentNumber,
   resolveBarWidthMode,
 } = await import(pathToFileURL(fileURLToPath(visualConfigOutfile)).href);
 
@@ -102,6 +104,42 @@ for (const emptyWidth of [undefined, null, '', ' ', 'bad', Number.POSITIVE_INFIN
 assert.equal(optionalBarMaxWidth('24'), 24);
 assert.equal(resolveBarWidthMode(undefined, '24'), 'fixed');
 assert.equal(resolveBarWidthMode('auto', '24'), 'auto');
+assert.equal(barVisualOverridesFromViewConfig({}), undefined);
+const emptyBarOverrides = barVisualOverridesFromViewConfig({});
+assert.equal(
+  mergeChartVisual(
+    { bar: { radius: 8, maxWidth: 72, fillMode: 'gradient' } },
+    emptyBarOverrides ? { bar: emptyBarOverrides } : undefined,
+  ).bar.maxWidth,
+  72,
+  '空 current view config 不得生成 auto override 覆盖已有 fixed ChartSpec',
+);
+for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
+  assert.equal(optionalPercentNumber(emptyPercent, 100), undefined);
+  assert.equal(
+    barVisualOverridesFromViewConfig({ barGap: emptyPercent, barCategoryGap: emptyPercent }),
+    undefined,
+  );
+}
+assert.deepEqual(
+  barVisualOverridesFromViewConfig({
+    barGap: '12%',
+    barCategoryGap: '8%',
+    barWidthMode: 'fixed',
+    customStyle: { barMaxWidth: 72, barRadius: 6, barFillMode: 'glass' },
+  }),
+  {
+    radius: 6,
+    maxWidth: 72,
+    gapPercent: 12,
+    categoryGapPercent: 8,
+    fillMode: 'glass',
+  },
+);
+assert.deepEqual(
+  barVisualOverridesFromViewConfig({ barWidthMode: 'auto' }),
+  { maxWidth: 'auto' },
+);
 
 for (const [value, expected] of [
   [undefined, true],
@@ -837,14 +875,9 @@ assert.match(chartAttrSource, /:min=["']0["'][^>]*:max=["']100["'][^>]*@change=[
 assert.match(chartAttrSource, /:min=["']0["'][^>]*:max=["']80["'][^>]*@change=["']setBarCategoryGapPercent["']/);
 assert.match(chartAttrSource, /:min=["']8["'][^>]*:max=["']96["'][^>]*addon-after=["']px["']/);
 assert.doesNotMatch(chartAttrSource, /@change=["']setBarGapPercent["'][\s\S]{0,160}:min=["']-100["']/);
-assert.match(chartComponentSource, /gapPercent/);
-assert.match(chartComponentSource, /categoryGapPercent/);
-assert.match(chartComponentSource, /maxWidth/);
-assert.match(chartComponentSource, /if \(barRadiusText && Number\.isFinite\(barRadius\)\)/);
-assert.match(chartComponentSource, /if \(barGapText && Number\.isFinite\(barGap\)\)/);
-assert.match(chartComponentSource, /if \(barCategoryGapText && Number\.isFinite\(barCategoryGap\)\)/);
 assert.match(chartComponentSource, /mergeChartVisual/);
-assert.match(chartComponentSource, /optionalBarMaxWidth/);
+assert.match(chartComponentSource, /barVisualOverridesFromViewConfig/);
+assert.match(chartAttrSource, /optionalPercentNumber/);
 
 const nestedVisualOnlySpec = {
   ...typedVisualSpec,
