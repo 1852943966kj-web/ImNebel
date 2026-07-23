@@ -1,83 +1,120 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { nextTick, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { LockOutlined, UserOutlined } from '@ant-design/icons-vue';
+import ProductBrand from '@shared/components/ProductBrand.vue';
+import { createPortalLoginSubmission } from '../composables/useLoginSubmission';
 import { useAuthStore } from '../stores/auth';
 
 const router = useRouter();
+const route = useRoute();
 const auth = useAuthStore();
 
-const username = ref('');
-const password = ref('');
+const formState = reactive({
+  username: '',
+  password: '',
+});
 const loading = ref(false);
 const errorMsg = ref('');
+const navigationPending = ref(false);
+const errorSummaryRef = ref<{ $el?: HTMLElement } | null>(null);
 
-async function handleLogin() {
-  if (!username.value || !password.value) {
-    errorMsg.value = '请输入用户名和密码';
-    return;
-  }
-  errorMsg.value = '';
-  loading.value = true;
-  try {
-    await auth.login(username.value, password.value);
-    router.push('/dashboards');
-  } catch (e: unknown) {
-    errorMsg.value = e instanceof Error ? e.message : '登录失败，请检查用户名和密码';
-  } finally {
-    loading.value = false;
-  }
+const formRules = {
+  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+};
+
+const handleLogin = createPortalLoginSubmission({
+  loading,
+  errorMessage: errorMsg,
+  navigationPending,
+  getReturnTarget: () => route.query.returnTo ?? route.query.redirect,
+  isAuthenticated: () => auth.isLoggedIn,
+  login: (username, password) => auth.login(username, password),
+  router,
+});
+
+function retryNavigation() {
+  return handleLogin(formState);
 }
+
+watch(errorMsg, async (message) => {
+  if (!message) return;
+  await nextTick();
+  errorSummaryRef.value?.$el?.focus();
+});
 </script>
 
 <template>
   <div class="login-wrapper">
     <div class="login-card">
       <div class="login-header">
-        <div class="brand-icon">&#9670;</div>
-        <h1 class="brand-name">三青漆BI</h1>
-        <p class="brand-desc">内部看板发布与管理平台</p>
+        <ProductBrand
+          as="h1"
+          align="center"
+          subtitle="内部看板发布与管理平台"
+        />
       </div>
-      <a-form layout="vertical" @submit.prevent="handleLogin">
-        <a-form-item label="用户名">
+      <a-form :model="formState" :rules="formRules" layout="vertical" @finish="handleLogin">
+        <a-form-item label="用户名" name="username">
           <a-input
-            v-model:value="username"
+            v-model:value="formState.username"
             placeholder="请输入用户名"
             size="large"
             :disabled="loading"
+            autocomplete="username"
+            aria-describedby="portal-login-error"
           >
             <template #prefix><UserOutlined /></template>
           </a-input>
         </a-form-item>
-        <a-form-item label="密码">
+        <a-form-item label="密码" name="password">
           <a-input-password
-            v-model:value="password"
+            v-model:value="formState.password"
             placeholder="请输入密码"
             size="large"
             :disabled="loading"
-            @press-enter="handleLogin"
+            autocomplete="current-password"
+            aria-describedby="portal-login-error"
           >
             <template #prefix><LockOutlined /></template>
           </a-input-password>
         </a-form-item>
-        <a-form-item>
+        <a-form-item v-if="errorMsg">
           <a-alert
-            v-if="errorMsg"
+            id="portal-login-error"
+            ref="errorSummaryRef"
             :message="errorMsg"
             type="error"
             show-icon
             closable
+            tabindex="-1"
             @close="errorMsg = ''"
           />
         </a-form-item>
         <a-form-item>
           <a-button
+            v-if="!navigationPending"
             type="primary"
             block
             size="large"
             :loading="loading"
-            @click="handleLogin"
+            :disabled="loading"
+            html-type="submit"
           >
             登录
+          </a-button>
+          <a-button
+            v-else
+            type="primary"
+            block
+            size="large"
+            :loading="loading"
+            :disabled="loading"
+            html-type="button"
+            @click="retryNavigation"
+          >
+            继续进入
           </a-button>
         </a-form-item>
       </a-form>
@@ -91,15 +128,19 @@ async function handleLogin() {
   align-items: center;
   justify-content: center;
   min-height: 100vh;
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+  padding: 16px;
+  background: var(--product-glass-page-background);
 }
 
 .login-card {
-  width: 400px;
-  padding: 40px 32px 24px;
-  background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+  width: min(400px, calc(100vw - 32px));
+  padding: 40px 36px 28px;
+  background: var(--product-glass-panel-background);
+  border: 1px solid var(--product-glass-border);
+  border-radius: var(--product-glass-radius-panel);
+  box-shadow: var(--product-glass-shadow-panel);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
 .login-header {
@@ -107,22 +148,8 @@ async function handleLogin() {
   margin-bottom: 32px;
 }
 
-.brand-icon {
-  font-size: 48px;
-  color: #1890ff;
-  margin-bottom: 8px;
-}
-
-.brand-name {
-  font-size: 28px;
-  font-weight: 700;
-  color: rgba(0, 0, 0, 0.85);
-  margin: 0 0 8px 0;
-}
-
-.brand-desc {
-  font-size: 14px;
-  color: rgba(0, 0, 0, 0.45);
-  margin: 0;
+.login-wrapper :deep(.ant-btn-primary) {
+  height: 40px;
+  font-size: 15px;
 }
 </style>

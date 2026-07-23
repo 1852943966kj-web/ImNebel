@@ -2,6 +2,10 @@ import { IsArray, IsObject, IsOptional, IsString } from 'class-validator';
 
 export class SaveDashboardConfigDto {
   @IsOptional()
+  @IsString()
+  dashboardName?: string;
+
+  @IsOptional()
   @IsObject()
   canvasStyle?: Record<string, unknown>;
 
@@ -32,4 +36,8 @@ export class SaveDashboardConfigDto {
   @IsOptional()
   @IsArray()
   drilldowns?: Array<Record<string, unknown>>;
+
+  @IsOptional()
+  @IsObject()
+  templateOrigin?: Record<string, unknown>;
 }

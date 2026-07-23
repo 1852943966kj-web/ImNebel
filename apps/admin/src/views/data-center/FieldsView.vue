@@ -3,7 +3,7 @@
     <PageHeader title="字段治理" description="管理数据集字段，设置字段类型和可见性" />
 
     <a-card :bordered="false">
-      <div class="toolbar">
+      <div class="toolbar product-filter-bar">
         <a-select
           v-model:value="selectedDatasetId"
           placeholder="选择数据集"
@@ -27,12 +27,11 @@
         </a-select>
       </div>
 
-      <a-empty v-if="!selectedDatasetId" description="管理数据集字段，设置字段类型和可见性" />
-
-      <template v-else>
+      <PageStatePanel :state="pageState" @retry="retryPage" @login="handleLogin">
         <a-tabs v-model:activeKey="activeTab">
           <a-tab-pane key="fields" tab="字段列表">
             <a-table
+              class="product-table"
               :data-source="displayFieldList"
               :columns="fieldColumns"
               :loading="fieldsLoading"
@@ -72,6 +71,7 @@
               message="字段映射用于把数据集字段对齐到公司标准字段字典；当前按数据集维护，字段名跨表重复时建议先在字段列表中统一业务字段编码。"
             />
             <a-table
+              class="product-table"
               :data-source="mappingList"
               :columns="mappingColumns"
               :loading="mappingLoading"
@@ -91,11 +91,11 @@
             </a-table>
           </a-tab-pane>
         </a-tabs>
-      </template>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="fieldEditVisible"
+      v-model:open="fieldEditVisible"
       :title="`编辑字段：${editFieldForm.businessFieldName || editFieldForm.physicalFieldName}`"
       :confirm-loading="fieldEditLoading"
       @ok="handleFieldEditOk"
@@ -168,6 +168,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import type { Dataset, DatasetField, FieldMapping, DatasetFieldUpdatePayload } from '@/types/data-center';
 import {
@@ -179,7 +180,10 @@ import {
 } from '@/services/dataCenter';
 import { defaultFieldFormat, defaultNumberFormat } from '@/utils/fieldFormat';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
+const router = useRouter();
 const selectedDatasetId = ref<string>(undefined as unknown as string);
 const selectedTableName = ref<string | undefined>();
 const datasetOptions = ref<Dataset[]>([]);
@@ -190,6 +194,8 @@ const fieldsLoading = ref(false);
 
 const mappingList = ref<FieldMapping[]>([]);
 const mappingLoading = ref(false);
+const optionsLoading = ref(true);
+const pageError = ref<unknown>();
 
 /** 递增计数器，用于忽略过期请求的响应 */
 let fieldFetchSeq = 0;
@@ -212,6 +218,21 @@ const displayFieldList = computed(() => {
     return fieldList.value.filter((field) => !field.sourceTableName);
   }
   return fieldList.value.filter((field) => field.sourceTableName === selectedTableName.value);
+});
+
+const pageState = computed(() => {
+  const selected = Boolean(selectedDatasetId.value);
+  const itemCount = activeTab.value === 'mapping' ? mappingList.value.length : displayFieldList.value.length;
+  return resolvePageState({
+    pending: optionsLoading.value || (selected && (fieldsLoading.value || mappingLoading.value)),
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: pageError.value,
+    itemCount: selected ? itemCount : 0,
+    emptyTitle: selected ? '暂无可治理字段' : '请先选择数据集',
+    emptyDescription: selected
+      ? '当前数据集还没有可治理的字段，请先同步数据表结构'
+      : '选择数据集后可维护字段类型、格式、可见性和标准字段映射',
+  });
 });
 
 const fieldColumns = [
@@ -266,11 +287,16 @@ function isNumberField(fieldType?: string | null) {
 }
 
 async function fetchDatasets() {
+  optionsLoading.value = true;
+  pageError.value = undefined;
   try {
     const result = await listDatasets(undefined, undefined, 1, 100);
     datasetOptions.value = result.list;
   } catch (error) {
+    pageError.value = error;
     message.error('操作失败');
+  } finally {
+    optionsLoading.value = false;
   }
 }
 
@@ -279,6 +305,7 @@ async function handleDatasetChange() {
   const seq = ++fieldFetchSeq;
   fieldsLoading.value = true;
   mappingLoading.value = true;
+  pageError.value = undefined;
   selectedTableName.value = undefined;
   fieldList.value = [];
   mappingList.value = [];
@@ -293,6 +320,7 @@ async function handleDatasetChange() {
     mappingList.value = mappings;
   } catch (error) {
     if (seq !== fieldFetchSeq) return;
+    pageError.value = error;
     message.error('操作失败');
   } finally {
     if (seq === fieldFetchSeq) {
@@ -300,6 +328,18 @@ async function handleDatasetChange() {
       mappingLoading.value = false;
     }
   }
+}
+
+function retryPage() {
+  if (selectedDatasetId.value) {
+    void handleDatasetChange();
+    return;
+  }
+  void fetchDatasets();
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 function handleEditField(record: DatasetField) {
@@ -372,5 +412,9 @@ onMounted(() => {
 <style scoped>
 .toolbar {
   margin-bottom: 16px;
+}
+
+.fields-view {
+  color: var(--product-text-primary);
 }
 </style>

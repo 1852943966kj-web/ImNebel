@@ -99,6 +99,7 @@ describe('PermissionService role permission saving', () => {
       [PermissionChangeLogEntity, permissionChangeLogRepository],
     ]);
     const dataSource = createTransactionalDataSource(repositoryMap);
+    const revisionService = { commitPermissionRevision: jest.fn(async () => '1') };
     const service = new (PermissionService as any)(
       permissionRepository,
       rolePermissionRelRepository,
@@ -111,6 +112,7 @@ describe('PermissionService role permission saving', () => {
       permissionChangeLogRepository,
       undefined,
       dataSource,
+      revisionService,
     ) as PermissionService;
 
     return {
@@ -119,6 +121,7 @@ describe('PermissionService role permission saving', () => {
       rolePermissionRelRepository,
       permissionChangeLogRepository,
       dataSource,
+      revisionService,
     };
   }
 
@@ -138,7 +141,7 @@ describe('PermissionService role permission saving', () => {
   });
 
   it('deduplicates codes, writes before/after snapshots and real operator user', async () => {
-    const { service, rolePermissionRelRepository, permissionChangeLogRepository, dataSource } = createService();
+    const { service, rolePermissionRelRepository, permissionChangeLogRepository, dataSource, revisionService } = createService();
 
     const result = await service.saveRolePermissions('role1', {
       permissionCodes: ['dashboard:publish', 'dashboard:publish', 'role:manage'],
@@ -162,6 +165,7 @@ describe('PermissionService role permission saving', () => {
         afterSnapshot: { permissionCodes: ['dashboard:publish', 'role:manage'] },
       }),
     );
+    expect(revisionService.commitPermissionRevision).toHaveBeenCalledWith({}, expect.any(Object));
   });
 
   it('rolls back old relations and logs when saving new relations fails', async () => {

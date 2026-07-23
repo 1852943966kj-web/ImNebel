@@ -92,6 +92,7 @@ function createService() {
     datasetFields as any,
     fieldMappings as any,
     computedFields as any,
+    undefined,
     operationLogs as any,
   );
   return { service, dashboards, versions, datasets, dataSources, fieldMappings, computedFields, datasetFields, operationLogs };

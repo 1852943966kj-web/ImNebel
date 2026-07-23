@@ -15,6 +15,12 @@ export class DataRuleEntity extends AppBaseEntity {
   @Column({ name: 'subject_id', type: 'varchar', length: 128 })
   subjectId!: string;
 
+  @Column({ name: 'subject_name', type: 'varchar', length: 256, nullable: true })
+  subjectName!: string | null;
+
+  @Column({ name: 'subject_secondary_label', type: 'varchar', length: 256, nullable: true })
+  subjectSecondaryLabel!: string | null;
+
   @Index()
   @Column({ name: 'field_code', type: 'varchar', length: 128 })
   fieldCode!: string;

@@ -8,26 +8,62 @@
 
 html, body {
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
-    'Noto Color Emoji';
+  min-width: 1024px;
+  font-family: var(--product-font-sans);
   font-size: 14px;
   line-height: 1.5715;
-  color: rgba(0, 0, 0, 0.85);
-  background: #f0f2f5;
+  color: var(--product-text-primary);
+  background: var(--product-glass-page-background);
 }
 
 #app {
   height: 100%;
 }
 
-/* Ant Design overrides */
-.ant-card {
-  border-radius: 8px;
+/* Shared glass UI contract */
+.product-glass-shell {
+  min-height: 100vh;
+  background: var(--product-glass-shell-background);
+  box-shadow: var(--product-glass-shadow-shell);
 }
 
-.ant-card-hoverable:hover {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+.product-glass-header,
+.product-glass-content,
+.product-glass-panel {
+  border: 1px solid var(--product-glass-border);
+  box-shadow: var(--product-glass-shadow-panel);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+.product-glass-header {
+  background: transparent;
+}
+
+.product-glass-content,
+.product-glass-panel {
+  background: var(--product-glass-panel-background);
+  border-radius: var(--product-glass-radius-panel);
+}
+
+.product-glass-control {
+  background: var(--product-glass-control-background);
+  border: 1px solid var(--product-glass-border);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+}
+
+/* Ant Design app-level overrides */
+.ant-btn-primary {
+  background-color: var(--product-color-primary);
+  border-color: var(--product-color-primary);
+  box-shadow: none;
+}
+
+.ant-btn-primary:not(:disabled):hover,
+.ant-btn-primary:not(:disabled):focus-visible {
+  background-color: var(--product-color-primary-hover);
+  border-color: var(--product-color-primary-hover);
 }
 
 .page-header {
@@ -41,7 +77,7 @@ html, body {
   margin: 0;
   font-size: 22px;
   font-weight: 600;
-  color: rgba(0, 0, 0, 0.85);
+  color: var(--product-text-primary);
 }
 
 .page-header .page-header-actions {
@@ -55,7 +91,7 @@ html, body {
   align-items: center;
   justify-content: center;
   padding: 64px 0;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--product-text-muted);
 }
 
 .empty-state .ant-empty {
@@ -76,4 +112,56 @@ html, body {
 .dashboard-card-grid .ant-col {
   padding: 0 8px;
   margin-bottom: 16px;
+}
+
+.portal-dashboard-card {
+  height: 100%;
+  background: var(--product-glass-panel-background);
+  border: 1px solid var(--product-glass-border);
+  box-shadow: var(--product-glass-shadow-panel);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+.portal-dashboard-card__link {
+  display: block;
+  height: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+
+.portal-dashboard-list {
+  overflow: hidden;
+  background: var(--product-glass-panel-background);
+  border: 1px solid var(--product-glass-border);
+  box-shadow: var(--product-glass-shadow-panel);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+.ant-layout,
+.ant-layout-header,
+.ant-layout-content,
+.ant-layout-sider,
+.ant-menu,
+.ant-menu-submenu-popup .ant-menu {
+  background: transparent !important;
+}
+
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-picker,
+.ant-input-number,
+.ant-select:not(.ant-select-customize-input) .ant-select-selector {
+  border-color: var(--product-glass-inner-border) !important;
+  border-radius: var(--product-radius-control) !important;
+  background: var(--product-glass-input-background) !important;
+}
+
+.ant-btn-default,
+.ant-btn-dashed {
+  border-color: var(--product-glass-inner-border) !important;
+  border-radius: var(--product-radius-control) !important;
+  background: var(--product-glass-control-background) !important;
+  color: var(--product-text-secondary) !important;
 }

@@ -2,11 +2,18 @@ import type {
   DashboardSummary,
   DashboardDetail,
   DashboardConfig,
+  DashboardConfigSaveResult,
+  DashboardPublishResult,
+  DashboardCreateResult,
+  DashboardVersionCheckpoint,
+  DashboardComponentFragment,
   DashboardVersion,
   DashboardPreviewResponse,
   DashboardPreviewPayload,
   DashboardForm,
+  DashboardRevisionRawResponse,
   DashboardUpdateForm,
+  DashboardPublishSummary,
   PublishOption,
   PublishSubjectOption,
   PublishConfig,
@@ -14,7 +21,15 @@ import type {
 } from '../types/dashboard-center';
 import type { Dataset, PagedResult } from '../types/data-center';
 import { listUsableDashboardDatasets } from './dataCenter';
-import { get, post, put, patch, del } from '../utils/request';
+import {
+  get,
+  post,
+  put,
+  patch,
+  del,
+  requestRaw,
+  type SessionAwareRequestConfig,
+} from '../utils/request';
 
 // ---------------------------------------------------------------------------
 
@@ -43,12 +58,27 @@ export async function listDashboards(
   return await get<PagedResult<DashboardSummary>>(`/api/admin/dashboards?${params.toString()}`);
 }
 
-export async function createDashboard(form: DashboardForm): Promise<DashboardDetail> {
-  return await post<DashboardDetail>('/api/admin/dashboards', form);
+export async function listPublishDashboards(
+  keyword?: string,
+  pageNo = 1,
+  pageSize = 20,
+): Promise<PagedResult<DashboardPublishSummary>> {
+  const params = new URLSearchParams();
+  if (keyword) params.set('keyword', keyword);
+  params.set('pageNo', String(pageNo));
+  params.set('pageSize', String(pageSize));
+  return await get<PagedResult<DashboardPublishSummary>>(`/api/admin/publish/dashboards?${params.toString()}`);
 }
 
-export async function getDashboard(dashboardId: string): Promise<DashboardDetail> {
-  return await get<DashboardDetail>(`/api/admin/dashboards/${dashboardId}`);
+export async function createDashboard(form: DashboardForm): Promise<DashboardCreateResult> {
+  return await post<DashboardCreateResult>('/api/admin/dashboards', form);
+}
+
+export async function getDashboard(
+  dashboardId: string,
+  config?: SessionAwareRequestConfig,
+): Promise<DashboardDetail> {
+  return await get<DashboardDetail>(`/api/admin/dashboards/${dashboardId}`, undefined, config);
 }
 
 export async function updateDashboard(dashboardId: string, form: DashboardUpdateForm): Promise<DashboardDetail> {
@@ -59,12 +89,53 @@ export async function updateDashboard(dashboardId: string, form: DashboardUpdate
 // Dashboard Config
 // ---------------------------------------------------------------------------
 
-export async function getDashboardConfig(dashboardId: string): Promise<DashboardConfig> {
-  return await get<DashboardConfig>(`/api/admin/dashboards/${dashboardId}/config`);
+export async function getDashboardConfig(
+  dashboardId: string,
+  config?: SessionAwareRequestConfig,
+): Promise<DashboardConfig> {
+  return await get<DashboardConfig>(`/api/admin/dashboards/${dashboardId}/config`, undefined, config);
 }
 
-export async function saveDashboardConfig(dashboardId: string, config: DashboardConfig): Promise<DashboardConfig> {
-  return await put<DashboardConfig>(`/api/admin/dashboards/${dashboardId}/config`, config);
+export async function getDashboardRevisions(
+  dashboardId: string,
+  sinceJournalRevision: string,
+  etag?: string,
+  config?: SessionAwareRequestConfig,
+): Promise<DashboardRevisionRawResponse> {
+  const params = new URLSearchParams();
+  params.set('sinceJournalRevision', sinceJournalRevision || '0');
+  const response = await requestRaw<DashboardRevisionRawResponse['data']>({
+    ...config,
+    method: 'GET',
+    url: `/api/admin/dashboards/${dashboardId}/revisions?${params.toString()}`,
+    headers: {
+      ...config?.headers,
+      ...(etag ? { 'If-None-Match': etag } : {}),
+    },
+  });
+  return {
+    status: response.status as 200 | 304,
+    etag: response.etag,
+    data: response.data,
+  };
+}
+
+export async function getDashboardComponentDefinitions(
+  dashboardId: string,
+  ids: string[],
+): Promise<DashboardComponentFragment[]> {
+  const params = new URLSearchParams();
+  params.set('ids', ids.join(','));
+  return await get<DashboardComponentFragment[]>(`/api/admin/dashboards/${dashboardId}/components?${params.toString()}`);
+}
+
+export async function saveDashboardConfig(
+  dashboardId: string,
+  config: DashboardConfig,
+  configRevision?: string,
+): Promise<DashboardConfigSaveResult> {
+  const headers = configRevision ? { 'If-Match': `"config:${dashboardId}:${configRevision}"` } : undefined;
+  return await put<DashboardConfigSaveResult>(`/api/admin/dashboards/${dashboardId}/config`, config, { headers });
 }
 
 // ---------------------------------------------------------------------------
@@ -74,8 +145,9 @@ export async function saveDashboardConfig(dashboardId: string, config: Dashboard
 export async function previewDashboard(
   dashboardId: string,
   payload?: DashboardPreviewPayload,
+  config?: SessionAwareRequestConfig,
 ): Promise<DashboardPreviewResponse> {
-  return await post<DashboardPreviewResponse>(`/api/admin/dashboards/${dashboardId}/preview`, payload);
+  return await post<DashboardPreviewResponse>(`/api/admin/dashboards/${dashboardId}/preview`, payload, config);
 }
 
 export async function getDashboardFilterOptions(
@@ -107,8 +179,8 @@ export async function getDashboardVersions(dashboardId: string): Promise<Dashboa
 export async function saveDashboardVersion(
   dashboardId: string,
   versionNote?: string,
-): Promise<DashboardVersion> {
-  return await post<DashboardVersion>(`/api/admin/dashboards/${dashboardId}/versions`, { versionNote });
+): Promise<DashboardVersionCheckpoint> {
+  return await post<DashboardVersionCheckpoint>(`/api/admin/dashboards/${dashboardId}/versions`, { versionNote });
 }
 
 // ---------------------------------------------------------------------------
@@ -147,8 +219,22 @@ export async function saveDashboardPublishConfig(
   return await put<PublishConfig>(`/api/admin/dashboards/${dashboardId}/publish-config`, payload);
 }
 
-export async function publishDashboard(dashboardId: string): Promise<void> {
-  return await post<void>(`/api/admin/dashboards/${dashboardId}/publish`);
+export async function publishDashboard(
+  dashboardId: string,
+  expectedConfigRevision?: string,
+): Promise<DashboardPublishResult> {
+  let resolvedConfigRevision = expectedConfigRevision;
+  if (!resolvedConfigRevision) {
+    const revisionResponse = await getDashboardRevisions(dashboardId, '0');
+    resolvedConfigRevision = revisionResponse.data?.dashboardConfigRevision;
+  }
+  if (!resolvedConfigRevision) {
+    throw new Error('DASHBOARD_CONFIG_REVISION_MISSING');
+  }
+  return await post<DashboardPublishResult>(
+    `/api/admin/dashboards/${dashboardId}/publish`,
+    { expectedConfigRevision: resolvedConfigRevision },
+  );
 }
 
 export async function offlineDashboard(dashboardId: string): Promise<void> {
@@ -163,7 +249,16 @@ export async function deleteDashboard(dashboardId: string): Promise<void> {
 }
 
 // Analysis table integration
-export async function getAnalysisFields(analysisTableId: string): Promise<Array<{ code: string; name: string; type: string; origin: string; expression?: string }>> {
+export async function listTemplateAnalysisTables() {
+  return await get<{ list: Array<{ id: string; tableCode: string; tableName: string; datasetId?: string }> }>('/api/admin/analysis-tables?pageNo=1&pageSize=100');
+}
+
+export async function getAnalysisFields(analysisTableId: string): Promise<{
+  analysisTableId: string;
+  fields: Array<{ code: string; name: string; type: string; origin: string; expression?: string; sourceTable?: string | null; sourceTableName?: string | null }>;
+  tables?: string[];
+  flowConfig?: unknown;
+}> {
   return await get('/api/admin/analysis-tables/' + analysisTableId + '/fields');
 }
 

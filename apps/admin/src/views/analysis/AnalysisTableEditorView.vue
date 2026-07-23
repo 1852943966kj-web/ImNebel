@@ -3,7 +3,7 @@
     <!-- ===== 顶部操作栏 ===== -->
     <div class="editor-topbar">
       <div class="topbar-left">
-        <a-button type="text" size="small" @click="router.push('/analysis/tables')">
+        <a-button type="text" size="small" @click="leaveEditor">
           <ArrowLeftOutlined /> 返回
         </a-button>
         <span class="topbar-title">分析表编辑器{{ tableName ? ' - ' + tableName : '' }}</span>
@@ -61,9 +61,14 @@
                   <a-select v-model:value="stepConfig.chart.chartType" size="small" @change="onConfigChartTypeChange" style="width:100%;">
                     <a-select-option value="bar">柱状图</a-select-option>
                     <a-select-option value="line">折线图</a-select-option>
+                    <a-select-option value="area">面积趋势图</a-select-option>
                     <a-select-option value="pie">饼图</a-select-option>
+                    <a-select-option value="funnel">漏斗图</a-select-option>
+                    <a-select-option value="scatter">散点图</a-select-option>
+                    <a-select-option value="bubble">气泡图</a-select-option>
                     <a-select-option value="horizontalBar">条形图</a-select-option>
                     <a-select-option value="combo">柱折线组合图</a-select-option>
+                    <a-select-option value="miniTrend">迷你趋势图</a-select-option>
                     <a-select-option value="gauge">进度环</a-select-option>
                     <a-select-option value="gaugeFull">刻度盘仪表</a-select-option>
                     <a-select-option value="metricCard">指标卡</a-select-option>
@@ -118,42 +123,15 @@
                         <span class="field-card-actions">
                           <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="moveChartMeasure(mi, -1)" style="padding:0;min-width:16px;">上移</a-button>
                           <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="moveChartMeasure(mi, 1)" style="padding:0;min-width:16px;">下移</a-button>
+                          <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="openMeasureConfigModal('measure', mi, measure)" style="padding:0;min-width:16px;">设置</a-button>
                           <a-button type="link" size="small" danger @mousedown.stop @click.stop.prevent="removeChartMeasure(mi)" style="padding:0;min-width:16px;">移除</a-button>
                         </span>
                       </div>
-                      <div class="field-mapping-row">
-                        <a-select v-model:value="measure.aggregation" style="width:86px;" size="small" @change="fetchChartData">
-                          <a-select-option value="SUM">求和</a-select-option>
-                          <a-select-option value="AVG">平均</a-select-option>
-                          <a-select-option value="MAX">最大</a-select-option>
-                          <a-select-option value="MIN">最小</a-select-option>
-                          <a-select-option value="COUNT">计数</a-select-option>
-                        </a-select>
-                        <a-input v-model:value="measure.color" type="color" size="small" style="width:32px;height:24px;padding:0;cursor:pointer;" />
-                        <span class="mini-label">透明</span>
-                        <a-input-number v-model:value="measure.colorOpacity" :min="0" :max="100" size="small" style="width:58px;" @change="refreshChartIfReady" />
+                      <div class="measure-card-summary">
+                        <span>{{ measureConfigSummary(measure) }}</span>
                       </div>
-                      <div class="field-mapping-extras">
-                        <span class="mini-label">显示名</span>
-                        <a-input v-model:value="measure.displayName" placeholder="默认使用字段名称" size="small" style="flex:1;" @change="refreshChartIfReady" />
-                      </div>
-                      <div class="field-mapping-extras">
-                        <span class="mini-label">单位</span>
-                        <a-select v-model:value="measure.unit" size="small" style="width:62px;">
-                          <a-select-option value="">无</a-select-option>
-                          <a-select-option value="万">万</a-select-option>
-                          <a-select-option value="亿">亿</a-select-option>
-                          <a-select-option value="千">千</a-select-option>
-                          <a-select-option value="%">%</a-select-option>
-                          <a-select-option value="custom">自定义</a-select-option>
-                        </a-select>
-                        <span class="mini-label">小数</span>
-                        <a-input-number v-model:value="measure.decimalPlaces" :min="0" :max="6" size="small" style="width:48px;" />
-                      </div>
-                      <div v-if="measure.unit === 'custom'" class="field-mapping-extras" style="margin-top:3px;">
-                        <span class="mini-label">后缀</span>
-                        <a-input v-model:value="measure.unitSuffix" placeholder="如：万元" size="small" style="flex:1;" />
-                      </div>
+                      <div v-if="isRatioMeasure(measure)" class="measure-card-formula">{{ ratioFormulaPreview(measure) }}</div>
+                      <div v-if="ratioMeasureWarning(measure)" class="measure-card-warning">{{ ratioMeasureWarning(measure) }}</div>
                     </div>
                       <div
                         class="drop-slot drop-slot-add"
@@ -181,43 +159,15 @@
                             <span class="field-card-actions">
                               <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="moveComboMeasure('bar', mi, -1)" style="padding:0;min-width:16px;">上移</a-button>
                               <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="moveComboMeasure('bar', mi, 1)" style="padding:0;min-width:16px;">下移</a-button>
+                              <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="openMeasureConfigModal('bar', mi, measure)" style="padding:0;min-width:16px;">设置</a-button>
                               <a-button type="link" size="small" danger @mousedown.stop @click.stop.prevent="removeComboMeasure('bar', mi)" style="padding:0;min-width:16px;">移除</a-button>
                             </span>
                           </div>
-                          <div class="field-mapping-row">
-                            <a-select v-if="measure.metricKind !== 'ratio'" v-model:value="measure.aggregation" style="width:86px;" size="small" @change="fetchChartData">
-                              <a-select-option value="SUM">求和</a-select-option>
-                              <a-select-option value="AVG">平均</a-select-option>
-                              <a-select-option value="MAX">最大</a-select-option>
-                              <a-select-option value="MIN">最小</a-select-option>
-                              <a-select-option value="COUNT">计数</a-select-option>
-                            </a-select>
-                            <a-tag v-else color="orange">聚合后相除</a-tag>
-                            <a-input v-model:value="measure.color" type="color" size="small" style="width:32px;height:24px;padding:0;cursor:pointer;" />
-                            <span class="mini-label">透明</span>
-                            <a-input-number v-model:value="measure.colorOpacity" :min="0" :max="100" size="small" style="width:58px;" @change="refreshChartIfReady" />
+                          <div class="measure-card-summary">
+                            <span>{{ measureConfigSummary(measure) }}</span>
                           </div>
-                          <div class="field-mapping-extras">
-                            <span class="mini-label">显示名</span>
-                            <a-input v-model:value="measure.displayName" placeholder="默认使用字段名称" size="small" style="flex:1;" @change="refreshChartIfReady" />
-                          </div>
-                          <div class="field-mapping-extras">
-                            <span class="mini-label">单位</span>
-                            <a-select v-model:value="measure.unit" size="small" style="width:62px;">
-                              <a-select-option value="">无</a-select-option>
-                              <a-select-option value="万">万</a-select-option>
-                              <a-select-option value="亿">亿</a-select-option>
-                              <a-select-option value="千">千</a-select-option>
-                              <a-select-option value="%">%</a-select-option>
-                              <a-select-option value="custom">自定义</a-select-option>
-                            </a-select>
-                            <span class="mini-label">小数</span>
-                            <a-input-number v-model:value="measure.decimalPlaces" :min="0" :max="6" size="small" style="width:48px;" />
-                          </div>
-                          <div v-if="measure.unit === 'custom'" class="field-mapping-extras" style="margin-top:3px;">
-                            <span class="mini-label">后缀</span>
-                            <a-input v-model:value="measure.unitSuffix" placeholder="如：万元" size="small" style="flex:1;" />
-                          </div>
+                          <div v-if="isRatioMeasure(measure)" class="measure-card-formula">{{ ratioFormulaPreview(measure) }}</div>
+                          <div v-if="ratioMeasureWarning(measure)" class="measure-card-warning">{{ ratioMeasureWarning(measure) }}</div>
                         </div>
                         <div
                           class="drop-slot drop-slot-add"
@@ -244,64 +194,15 @@
                             <span class="field-card-actions">
                               <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="moveComboMeasure('line', mi, -1)" style="padding:0;min-width:16px;">上移</a-button>
                               <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="moveComboMeasure('line', mi, 1)" style="padding:0;min-width:16px;">下移</a-button>
+                              <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="openMeasureConfigModal('line', mi, measure)" style="padding:0;min-width:16px;">设置</a-button>
                               <a-button type="link" size="small" danger @mousedown.stop @click.stop.prevent="removeComboMeasure('line', mi)" style="padding:0;min-width:16px;">移除</a-button>
                             </span>
                           </div>
-                          <div class="field-mapping-row">
-                            <a-select v-if="measure.metricKind !== 'ratio'" v-model:value="measure.aggregation" style="width:86px;" size="small" @change="fetchChartData">
-                              <a-select-option value="SUM">求和</a-select-option>
-                              <a-select-option value="AVG">平均</a-select-option>
-                              <a-select-option value="MAX">最大</a-select-option>
-                              <a-select-option value="MIN">最小</a-select-option>
-                              <a-select-option value="COUNT">计数</a-select-option>
-                            </a-select>
-                            <a-tag v-else color="orange">聚合后相除</a-tag>
-                            <a-input v-model:value="measure.color" type="color" size="small" style="width:32px;height:24px;padding:0;cursor:pointer;" />
-                            <span class="mini-label">透明</span>
-                            <a-input-number v-model:value="measure.colorOpacity" :min="0" :max="100" size="small" style="width:58px;" @change="refreshChartIfReady" />
+                          <div class="measure-card-summary">
+                            <span>{{ measureConfigSummary(measure) }}</span>
                           </div>
-                          <div class="field-mapping-extras">
-                            <span class="mini-label">显示名</span>
-                            <a-input v-model:value="measure.displayName" placeholder="默认使用字段名称" size="small" style="flex:1;" @change="refreshChartIfReady" />
-                          </div>
-                          <div class="field-mapping-extras field-mapping-extras-ratio">
-                            <span class="mini-label">计算方式</span>
-                            <a-select v-model:value="measure.metricKind" size="small" style="width:116px;" @change="onMeasureKindChange(measure)">
-                              <a-select-option value="value">普通聚合</a-select-option>
-                              <a-select-option value="ratio">聚合后相除</a-select-option>
-                            </a-select>
-                            <template v-if="measure.metricKind === 'ratio'">
-                              <span class="mini-label">倍率</span>
-                              <a-input-number v-model:value="measure.ratioMultiplier" :min="1" :max="10000" size="small" style="width:70px;" @change="refreshChartIfReady" />
-                            </template>
-                          </div>
-                          <div v-if="measure.metricKind === 'ratio'" class="field-mapping-extras field-mapping-extras-ratio">
-                            <span class="mini-label">分子</span>
-                            <a-select v-model:value="measure.numeratorField" size="small" style="flex:1;" show-search @change="refreshChartIfReady">
-                              <a-select-option v-for="field in chartFilterFieldOptions" :key="'num-' + field.code" :value="field.code">{{ getDisplayName(field.code) }}</a-select-option>
-                            </a-select>
-                            <span class="mini-label">分母</span>
-                            <a-select v-model:value="measure.denominatorField" size="small" style="flex:1;" show-search @change="refreshChartIfReady">
-                              <a-select-option v-for="field in chartFilterFieldOptions" :key="'den-' + field.code" :value="field.code">{{ getDisplayName(field.code) }}</a-select-option>
-                            </a-select>
-                          </div>
-                          <div class="field-mapping-extras">
-                            <span class="mini-label">单位</span>
-                            <a-select v-model:value="measure.unit" size="small" style="width:62px;">
-                              <a-select-option value="">无</a-select-option>
-                              <a-select-option value="万">万</a-select-option>
-                              <a-select-option value="亿">亿</a-select-option>
-                              <a-select-option value="千">千</a-select-option>
-                              <a-select-option value="%">%</a-select-option>
-                              <a-select-option value="custom">自定义</a-select-option>
-                            </a-select>
-                            <span class="mini-label">小数</span>
-                            <a-input-number v-model:value="measure.decimalPlaces" :min="0" :max="6" size="small" style="width:48px;" />
-                          </div>
-                          <div v-if="measure.unit === 'custom'" class="field-mapping-extras" style="margin-top:3px;">
-                            <span class="mini-label">后缀</span>
-                            <a-input v-model:value="measure.unitSuffix" placeholder="如：%" size="small" style="flex:1;" />
-                          </div>
+                          <div v-if="isRatioMeasure(measure)" class="measure-card-formula">{{ ratioFormulaPreview(measure) }}</div>
+                          <div v-if="ratioMeasureWarning(measure)" class="measure-card-warning">{{ ratioMeasureWarning(measure) }}</div>
                         </div>
                         <div
                           class="drop-slot drop-slot-add"
@@ -366,35 +267,13 @@
                             <span class="slot-field-icon">#</span>
                             {{ getDisplayName(chartRoles.value.field) }}
                           </span>
-                          <a-select v-model:value="chartRoles.value.aggregation" size="small" style="width:86px;" @change="fetchChartData">
-                            <a-select-option value="SUM">求和</a-select-option>
-                            <a-select-option value="AVG">平均</a-select-option>
-                            <a-select-option value="MAX">最大</a-select-option>
-                            <a-select-option value="MIN">最小</a-select-option>
-                            <a-select-option value="COUNT">计数</a-select-option>
-                          </a-select>
+                          <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="openMeasureConfigModal('value', 0, chartRoles.value)" style="padding:0;min-width:16px;">设置</a-button>
                           <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="clearChartRole('value')">清空</a-button>
                         </template>
                         <span v-else class="slot-placeholder">拖入数值字段</span>
                       </div>
-                      <div v-if="chartRoles.value?.field" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">颜色</span>
-                        <a-input v-model:value="chartRoles.value.color" type="color" size="small" style="width:32px;height:24px;padding:0;cursor:pointer;" />
-                        <span class="mini-label">单位</span>
-                        <a-select v-model:value="chartRoles.value.unit" size="small" style="width:74px;">
-                          <a-select-option value="">无</a-select-option>
-                          <a-select-option value="万">万</a-select-option>
-                          <a-select-option value="亿">亿</a-select-option>
-                          <a-select-option value="千">千</a-select-option>
-                          <a-select-option value="%">%</a-select-option>
-                          <a-select-option value="custom">自定义</a-select-option>
-                        </a-select>
-                        <span class="mini-label">小数</span>
-                        <a-input-number v-model:value="chartRoles.value.decimalPlaces" :min="0" :max="6" size="small" style="width:52px;" />
-                      </div>
-                      <div v-if="chartRoles.value?.field && chartRoles.value.unit === 'custom'" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">后缀</span>
-                        <a-input v-model:value="chartRoles.value.unitSuffix" placeholder="如：万元" size="small" style="flex:1;" />
+                      <div v-if="chartRoles.value?.field" class="measure-card-summary measure-card-summary-block">
+                        <span>{{ measureConfigSummary(chartRoles.value) }}</span>
                       </div>
                     </div>
                   </div>
@@ -402,55 +281,64 @@
 
                 <template v-else-if="stepConfig.chart.chartType === 'metricCard'">
                   <div class="config-section">
-                    <div class="config-section-title">字段映射</div>
-                    <div class="mapping-slot-card mapping-slot-card-primary">
-                      <div class="mapping-slot-header">
-                        <span>指标值</span>
-                        <span>主指标</span>
+                    <div class="config-section-title">指标与排布</div>
+                    <a-select :value="selectedMetricCardLayout" size="small" style="width:100%;margin-bottom:8px;" @change="onMetricCardLayoutChange">
+                      <a-select-option v-for="option in METRIC_CARD_LAYOUT_OPTIONS" :key="option.value" :value="option.value">
+                        {{ option.label }}
+                      </a-select-option>
+                    </a-select>
+                    <div v-for="(metric, metricIndex) in stepConfig.chart.metricItems" :key="metric.id || metric.field" class="metric-config-card">
+                      <div class="field-mapping-header">
+                        <span class="slot-field-pill slot-field-pill-measure">
+                          <span class="slot-field-icon">#</span>
+                          {{ getDisplayName(metric.field) }}
+                        </span>
+                        <span class="field-card-actions">
+                          <a-button type="link" size="small" :disabled="metricIndex === 0" @click="moveMetricCardItem(metricIndex, -1)">上移</a-button>
+                          <a-button type="link" size="small" :disabled="metricIndex === stepConfig.chart.metricItems.length - 1" @click="moveMetricCardItem(metricIndex, 1)">下移</a-button>
+                          <a-button type="link" size="small" @click="openMeasureConfigModal('metricCard', metricIndex, metric)">设置</a-button>
+                          <a-button type="link" size="small" danger @click="removeMetricCardItem(metricIndex)">移除</a-button>
+                        </span>
                       </div>
-                      <div
-                        class="drop-slot"
-                        :class="{ 'drop-slot-active': activeDropSlot === 'currentValue' }"
-                        @dragenter.prevent="activeDropSlot = 'currentValue'"
-                        @dragover.prevent="activeDropSlot = 'currentValue'"
-                        @dragleave="clearActiveDropSlot('currentValue')"
-                        @drop.stop.prevent="onFieldDropToSlot('currentValue', $event)"
-                      >
-                        <template v-if="chartRoles.currentValue?.field">
-                          <span class="slot-field-pill slot-field-pill-measure">
-                            <span class="slot-field-icon">#</span>
-                            {{ getDisplayName(chartRoles.currentValue.field) }}
-                          </span>
-                          <a-select v-model:value="chartRoles.currentValue.aggregation" size="small" style="width:86px;" @change="fetchChartData">
-                            <a-select-option value="SUM">求和</a-select-option>
-                            <a-select-option value="AVG">平均</a-select-option>
-                            <a-select-option value="MAX">最大</a-select-option>
-                            <a-select-option value="MIN">最小</a-select-option>
-                            <a-select-option value="COUNT">计数</a-select-option>
+                      <div class="measure-card-summary">{{ measureConfigSummary(metric) }}</div>
+                      <div class="metric-rule-list">
+                        <div v-for="(rule, ruleIndex) in metric.conditionalRules || []" :key="rule.id" class="metric-rule-row">
+                          <a-select v-model:value="rule.operator" size="small" class="metric-rule-operator">
+                            <a-select-option value="gt">大于</a-select-option>
+                            <a-select-option value="gte">大于等于</a-select-option>
+                            <a-select-option value="lt">小于</a-select-option>
+                            <a-select-option value="lte">小于等于</a-select-option>
+                            <a-select-option value="eq">等于</a-select-option>
+                            <a-select-option value="between">区间</a-select-option>
                           </a-select>
-                          <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="clearChartRole('currentValue')">清空</a-button>
-                        </template>
-                        <span v-else class="slot-placeholder">拖入一个指标字段</span>
+                          <template v-if="rule.operator === 'between'">
+                            <a-input-number :value="metricRuleBoundary(rule, 0)" size="small" @change="setMetricRuleBoundary(rule, 0, $event)" />
+                            <span>至</span>
+                            <a-input-number :value="metricRuleBoundary(rule, 1)" size="small" @change="setMetricRuleBoundary(rule, 1, $event)" />
+                          </template>
+                          <a-input-number v-else :value="metricRuleThreshold(rule)" size="small" @change="setMetricRuleThreshold(rule, $event)" />
+                          <a-input v-model:value="rule.textColor" type="color" size="small" class="metric-rule-color" />
+                          <a-select v-model:value="rule.icon" size="small" class="metric-rule-icon">
+                            <a-select-option value="arrow-up">上升</a-select-option>
+                            <a-select-option value="arrow-down">下降</a-select-option>
+                            <a-select-option value="arrow-flat">持平</a-select-option>
+                            <a-select-option value="none">无</a-select-option>
+                          </a-select>
+                          <a-checkbox v-model:checked="rule.bold">加粗</a-checkbox>
+                          <a-button type="link" size="small" danger @click="removeMetricConditionalRule(metric, ruleIndex)">删除</a-button>
+                        </div>
+                        <a-button type="dashed" size="small" block @click="addMetricConditionalRule(metric)">添加条件格式</a-button>
                       </div>
-                      <div v-if="chartRoles.currentValue?.field" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">颜色</span>
-                        <a-input v-model:value="chartRoles.currentValue.color" type="color" size="small" style="width:32px;height:24px;padding:0;cursor:pointer;" />
-                        <span class="mini-label">单位</span>
-                        <a-select v-model:value="chartRoles.currentValue.unit" size="small" style="width:74px;">
-                          <a-select-option value="">无</a-select-option>
-                          <a-select-option value="万">万</a-select-option>
-                          <a-select-option value="亿">亿</a-select-option>
-                          <a-select-option value="千">千</a-select-option>
-                          <a-select-option value="%">%</a-select-option>
-                          <a-select-option value="custom">自定义</a-select-option>
-                        </a-select>
-                        <span class="mini-label">小数</span>
-                        <a-input-number v-model:value="chartRoles.currentValue.decimalPlaces" :min="0" :max="6" size="small" style="width:52px;" />
-                      </div>
-                      <div v-if="chartRoles.currentValue?.field && chartRoles.currentValue.unit === 'custom'" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">后缀</span>
-                        <a-input v-model:value="chartRoles.currentValue.unitSuffix" placeholder="如：万元" size="small" style="flex:1;" />
-                      </div>
+                    </div>
+                    <div
+                      class="drop-slot drop-slot-add"
+                      :class="{ 'drop-slot-active': activeDropSlot === 'metricCard' }"
+                      @dragenter.prevent="activeDropSlot = 'metricCard'"
+                      @dragover.prevent="activeDropSlot = 'metricCard'"
+                      @dragleave="clearActiveDropSlot('metricCard')"
+                      @drop.stop.prevent="onFieldDropToSlot('metricCard', $event)"
+                    >
+                      <span class="slot-placeholder">+ 拖入指标字段，最多 8 个</span>
                     </div>
                   </div>
                 </template>
@@ -476,28 +364,13 @@
                             <span class="slot-field-icon">#</span>
                             {{ getDisplayName(chartRoles.currentValue.field) }}
                           </span>
+                          <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="openMeasureConfigModal('currentValue', 0, chartRoles.currentValue)" style="padding:0;min-width:16px;">设置</a-button>
                           <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="clearChartRole('currentValue')">清空</a-button>
                         </template>
                         <span v-else class="slot-placeholder">拖入当前值字段</span>
                       </div>
-                      <div v-if="chartRoles.currentValue?.field" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">颜色</span>
-                        <a-input v-model:value="chartRoles.currentValue.color" type="color" size="small" style="width:32px;height:24px;padding:0;cursor:pointer;" />
-                        <span class="mini-label">单位</span>
-                        <a-select v-model:value="chartRoles.currentValue.unit" size="small" style="width:74px;">
-                          <a-select-option value="">无</a-select-option>
-                          <a-select-option value="万">万</a-select-option>
-                          <a-select-option value="亿">亿</a-select-option>
-                          <a-select-option value="千">千</a-select-option>
-                          <a-select-option value="%">%</a-select-option>
-                          <a-select-option value="custom">自定义</a-select-option>
-                        </a-select>
-                        <span class="mini-label">小数</span>
-                        <a-input-number v-model:value="chartRoles.currentValue.decimalPlaces" :min="0" :max="6" size="small" style="width:52px;" />
-                      </div>
-                      <div v-if="chartRoles.currentValue?.field && chartRoles.currentValue.unit === 'custom'" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">后缀</span>
-                        <a-input v-model:value="chartRoles.currentValue.unitSuffix" placeholder="如：万元" size="small" style="flex:1;" />
+                      <div v-if="chartRoles.currentValue?.field" class="measure-card-summary measure-card-summary-block">
+                        <span>{{ measureConfigSummary(chartRoles.currentValue) }}</span>
                       </div>
                     </div>
                     <div class="mapping-slot-card">
@@ -518,23 +391,27 @@
                             <span class="slot-field-icon">#</span>
                             {{ getDisplayName(chartRoles.targetValue.field) }}
                           </span>
+                          <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="openMeasureConfigModal('targetValue', 0, chartRoles.targetValue)" style="padding:0;min-width:16px;">设置</a-button>
                           <a-button type="link" size="small" @mousedown.stop @click.stop.prevent="clearChartRole('targetValue')">清空</a-button>
                         </template>
                         <span v-else class="slot-placeholder">可拖入目标值字段</span>
                       </div>
-                      <div v-if="chartRoles.targetValue?.field" class="field-mapping-extras field-mapping-extras-block">
-                        <span class="mini-label">聚合</span>
-                        <a-select v-model:value="chartRoles.targetValue.aggregation" size="small" style="width:86px;" @change="fetchChartData">
-                          <a-select-option value="SUM">求和</a-select-option>
-                          <a-select-option value="AVG">平均</a-select-option>
-                          <a-select-option value="MAX">最大</a-select-option>
-                          <a-select-option value="MIN">最小</a-select-option>
-                          <a-select-option value="COUNT">计数</a-select-option>
-                        </a-select>
-                        <span class="mini-label">小数</span>
-                        <a-input-number v-model:value="chartRoles.targetValue.decimalPlaces" :min="0" :max="6" size="small" style="width:52px;" />
+                      <div v-if="chartRoles.targetValue?.field" class="measure-card-summary measure-card-summary-block">
+                        <span>{{ measureConfigSummary(chartRoles.targetValue) }}</span>
                       </div>
                       <a-input-number v-model:value="stepConfig.chart.maxValue" :min="0" size="small" style="width:100%;margin-top:6px;" placeholder="或输入固定最大值" />
+                      <div class="field-mapping-extras field-mapping-extras-block">
+                        <span class="mini-label">显示内容</span>
+                        <a-select v-model:value="stepConfig.chart.gaugeDisplayMode" size="small" style="width:136px;" @change="refreshChartIfReady">
+                          <a-select-option value="value">原始值</a-select-option>
+                          <a-select-option value="percent">完成率</a-select-option>
+                          <a-select-option value="both">原始值 + 完成率</a-select-option>
+                        </a-select>
+                      </div>
+                      <div v-if="stepConfig.chart.gaugeDisplayMode !== 'value'" class="field-mapping-extras field-mapping-extras-block">
+                        <span class="mini-label">百分比标签</span>
+                        <a-input v-model:value="stepConfig.chart.gaugePercentLabel" placeholder="如：完成率" size="small" style="flex:1;" @change="refreshChartIfReady" />
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -583,13 +460,11 @@
               <div class="config-scroll-inline">
                 <div class="config-section">
                   <div class="config-section-title">折线样式</div>
-                  <div v-if="isAxisChart" class="axis-name-caption">坐标轴名称</div>
-                  <div v-if="isAxisChart" class="axis-name-grid">
-                    <a-input v-model:value="stepConfig.chart.xAxisName" size="small" placeholder="横轴名称，默认使用维度字段" @change="refreshChartIfReady" />
-                    <a-input v-model:value="stepConfig.chart.leftYAxisName" size="small" placeholder="左纵轴名称，默认使用指标与单位" @change="refreshChartIfReady" />
-                    <a-input v-if="stepConfig.chart.chartType === 'combo'" v-model:value="stepConfig.chart.rightYAxisName" size="small" placeholder="右纵轴名称，默认使用折线指标与单位" @change="refreshChartIfReady" />
-                    <div v-if="hasMixedAxisUnits" class="axis-unit-warning">同一坐标轴存在不同单位，建议统一单位或拆到另一轴。</div>
+                  <div v-if="isAxisChart" class="style-row">
+                    <span>显示网格线</span>
+                    <a-switch v-model:checked="stepConfig.chart.showGridLines" size="small" @change="refreshChartIfReady" />
                   </div>
+                  <div v-if="isAxisChart && hasMixedAxisUnits" class="axis-unit-warning">同一坐标轴存在不同缩放单位，刻度将使用原始数值。</div>
                   <div v-if="stepConfig.chart.chartType === 'line' || stepConfig.chart.chartType === 'combo'" class="style-row">
                     <span>平滑曲线</span>
                     <a-switch v-model:checked="stepConfig.chart.lineSmooth" size="small" checked-children="曲线" un-checked-children="折线" />
@@ -609,11 +484,7 @@
                 </div>
                 <div class="config-section">
                   <div class="config-section-title">数据标签</div>
-                  <div class="style-row">
-                    <span>显示标签</span>
-                    <a-switch v-model:checked="stepConfig.chart.showLabel" size="small" />
-                  </div>
-                  <div v-if="stepConfig.chart.showLabel" class="style-row" style="margin-top:6px;">
+                  <div class="style-row" style="margin-top:6px;">
                     <span>标签位置</span>
                     <a-radio-group v-if="false" v-model:value="stepConfig.chart.labelPosition" size="small" @change="refreshChartIfReady">
                       <a-radio-button value="top">顶部</a-radio-button>
@@ -626,15 +497,7 @@
                       <a-select-option value="inside">内部</a-select-option>
                       <a-select-option value="insideRight">内右侧</a-select-option>
                       <a-select-option value="bottom">底部</a-select-option>
-                      <a-select-option value="none">不显示</a-select-option>
-                    </a-select>
-                  </div>
-                  <div v-if="stepConfig.chart.showLabel" class="style-row" style="margin-top:6px;">
-                    <span>标签密度</span>
-                    <a-select v-model:value="stepConfig.chart.labelDensity" size="small" style="width:112px;" @change="refreshChartIfReady">
-                      <a-select-option value="auto">自动避让</a-select-option>
-                      <a-select-option value="all">全部显示</a-select-option>
-                      <a-select-option value="none">关闭</a-select-option>
+                      <a-select-option v-if="!isCartesianChart" value="none">不显示</a-select-option>
                     </a-select>
                   </div>
                 </div>
@@ -694,32 +557,40 @@
             <a-button size="small" type="primary" @click="applyChartFilters">应用筛选</a-button>
             <a-button size="small" type="link" @click="clearChartFilter" v-if="chartFilters.length" style="padding:0 4px;">清除</a-button>
           </div>
-          <div class="canvas-chart-area" @drop.stop.prevent="onCanvasDrop" style="flex:3;min-height:300px;">
+          <div
+            class="canvas-chart-area chart-canvas-host"
+            :style="analysisRuntimePreviewStyle"
+            @drop.stop.prevent="onCanvasDrop"
+          >
             <div v-if="!hasChartConfig" class="canvas-placeholder">
               <BarChartOutlined style="font-size:48px;color:#d9d9d9;" />
               <p class="canvas-placeholder-text">从左侧拖拽字段到此处，或选择字段配置图表</p>
               <p class="canvas-placeholder-hint">支持按图表类型拖拽绑定字段槽位</p>
             </div>
-            <div v-else-if="chartDataLoading" class="canvas-loading">
-              <a-spin size="large" />
-              <span style="margin-top:8px;color:#8c8c8c;font-size:13px;">查询数据中...</span>
-            </div>
-            <a-table
-              v-else-if="stepConfig.chart.chartType === 'table'"
-              :columns="tableChartColumns"
-              :data-source="chartDataRows"
-              :pagination="{ pageSize: 50, size: 'small' }"
-              size="small"
-              :scroll="{ x: 'max-content', y: 360 }"
-              :row-key="tableChartRowKey"
-              class="table-chart-preview"
-            />
-            <div v-else-if="chartDataRows.length === 0" class="canvas-placeholder">
-              <BarChartOutlined style="font-size:42px;color:#d9d9d9;" />
-              <p class="canvas-placeholder-text">暂无图表数据</p>
-              <p class="canvas-placeholder-hint">请检查字段映射、筛选条件或当前数据表是否有匹配数据</p>
-            </div>
-            <v-chart v-else :option="chartPreviewOption" autoresize style="width:100%;height:100%;" />
+            <RuntimeChartRenderer
+              v-else
+              :spec="analysisRuntimeChartSpec"
+              :result="analysisRuntimeChartResult"
+              :theme="analysisThemeRuntime"
+              :container="analysisRuntimeContainer"
+              :render-state="analysisRenderState"
+              :format-value="analysisRuntimeFormatValue"
+              :table-rows="analysisRuntimeTableRows"
+              :table-columns="analysisRuntimeTableColumns"
+              :table-pagination="{ pageSize: 50, size: 'small' }"
+              :table-scroll="{ x: 'max-content', y: 360 }"
+              :metric="analysisRuntimeMetricPayload"
+              :presentation="analysisRuntimePresentation"
+              render-key="analysis-editor-chart-preview"
+            >
+              <template #empty>
+                <div class="canvas-placeholder">
+                  <BarChartOutlined style="font-size:42px;color:#d9d9d9;" />
+                  <p class="canvas-placeholder-text">暂无图表数据</p>
+                  <p class="canvas-placeholder-hint">请检查字段映射、筛选条件或当前数据表是否有匹配数据</p>
+                </div>
+              </template>
+            </RuntimeChartRenderer>
           </div>
         </div>
       </div>
@@ -1117,7 +988,7 @@
               <div v-else class="merge-summary-list">
                 <div v-for="(relation, ri) in stepConfig.dataMerge.relations" :key="ri" class="merge-relation-summary">
                   <div class="merge-summary-title">
-                    <a-tag :color="relation.mergeMode === 'upDown' ? 'blue' : 'cyan'">{{ relation.mergeMode === 'upDown' ? '上下合并' : (relation.joinType || 'LEFT') }}</a-tag>
+                    <a-tag :color="relation.mergeMode === 'upDown' ? 'blue' : 'geekblue'">{{ relation.mergeMode === 'upDown' ? '上下合并' : (relation.joinType || 'LEFT') }}</a-tag>
                     <span>{{ getMergeSourceLabel(ri) }}</span>
                     <CaretRightOutlined />
                     <strong>{{ getMergeRightSourceLabel(relation) }}</strong>
@@ -1243,8 +1114,9 @@
           <div v-else class="pipeline-steps">
             <template v-for="(step, index) in steps" :key="step.stepId">
               <a-dropdown v-if="canInsertBeforeStep(index)" trigger="click">
-                <button class="pipeline-add-node" type="button" @click.stop>
-                  <PlusOutlined />
+                <button class="pipeline-insert-control" type="button" aria-label="Insert step" @click.stop>
+                  <span class="pipeline-insert-line"></span>
+                  <span class="pipeline-insert-dot"><PlusOutlined /></span>
                 </button>
                 <template #overlay>
                   <a-menu @click="(e: any) => handleAddStepAt(index, e)">
@@ -1259,6 +1131,10 @@
               </a-dropdown>
               <div
                 :class="['pipeline-step', { 'pipeline-step-active': currentStepIndex === index }]"
+                :data-step-index="index"
+                :data-step-type="step.stepType"
+                :data-chart-type="step.stepType === 'chart' ? chartStepDataChartType(step) : undefined"
+                :data-chart-title="step.stepType === 'chart' ? chartStepDataTitle(step) : undefined"
                 @click="selectStep(index)"
               >
                 <span class="pipeline-step-icon">
@@ -1271,6 +1147,7 @@
                   <BarChartOutlined v-else-if="step.stepType === 'chart'" />
                 </span>
                 <span class="pipeline-step-type">{{ stepTypeLabel(step.stepType) }}</span>
+                <span v-if="step.stepType === 'chart'" class="pipeline-step-chart-type">{{ chartStepTypeLabel(step) }}</span>
                 <span class="pipeline-step-summary">{{ stepSummary(step) }}</span>
                 <a-button type="link" size="small" danger @click.stop="removeStep(index)" class="pipeline-step-del">x</a-button>
                 <a-select
@@ -1305,6 +1182,111 @@
       :input-node-id="currentStep?.stepType === 'computedField' ? currentStep.inputNodeId || defaultInputNodeIdForStep(currentStep) : ''"
       @confirm="handleComputedFieldConfirm"
     />
+
+    <a-modal
+      v-model:open="measureConfigModalVisible"
+      class="measure-config-modal"
+      :title="activeMeasureConfig ? measureScopeLabel(activeMeasureConfig.scope) + '属性' : '指标属性'"
+      width="620px"
+      :destroy-on-close="false"
+      ok-text="应用"
+      cancel-text="取消"
+      @ok="applyMeasureConfigModal"
+      @cancel="closeMeasureConfigModal"
+    >
+      <div v-if="activeMeasureConfig?.measure" class="measure-config-body">
+        <div class="measure-config-section">
+          <div class="measure-config-section-title">基础</div>
+          <label class="measure-config-row">
+            <span>显示名</span>
+            <a-input v-model:value="activeMeasureConfig.measure.displayName" placeholder="默认使用字段名称" size="small" />
+          </label>
+          <label class="measure-config-row">
+            <span>计算方式</span>
+            <a-select v-model:value="activeMeasureConfig.measure.metricKind" size="small" @change="onMeasureKindChange(activeMeasureConfig.measure)">
+              <a-select-option value="value">普通聚合</a-select-option>
+              <a-select-option value="ratio">聚合后相除</a-select-option>
+            </a-select>
+          </label>
+          <label v-if="!isRatioMeasure(activeMeasureConfig.measure)" class="measure-config-row">
+            <span>聚合</span>
+            <a-select v-model:value="activeMeasureConfig.measure.aggregation" size="small">
+              <a-select-option value="SUM">求和</a-select-option>
+              <a-select-option value="AVG">平均</a-select-option>
+              <a-select-option value="MAX">最大</a-select-option>
+              <a-select-option value="MIN">最小</a-select-option>
+              <a-select-option value="COUNT">计数</a-select-option>
+            </a-select>
+          </label>
+        </div>
+        <div class="measure-config-section">
+          <div class="measure-config-section-title">数值格式</div>
+          <div class="measure-config-grid">
+            <label class="measure-config-row">
+              <span>单位</span>
+              <a-select v-model:value="activeMeasureConfig.measure.unit" size="small">
+                <a-select-option value="">无</a-select-option>
+                <a-select-option value="万">万</a-select-option>
+                <a-select-option value="亿">亿</a-select-option>
+                <a-select-option value="千">千</a-select-option>
+                <a-select-option value="%">%</a-select-option>
+                <a-select-option value="custom">自定义</a-select-option>
+              </a-select>
+            </label>
+            <label class="measure-config-row">
+              <span>小数</span>
+              <a-input-number v-model:value="activeMeasureConfig.measure.decimalPlaces" :min="0" :max="6" size="small" style="width:100%;" />
+            </label>
+          </div>
+          <label v-if="activeMeasureConfig.measure.unit === 'custom'" class="measure-config-row">
+            <span>后缀</span>
+            <a-input v-model:value="activeMeasureConfig.measure.unitSuffix" placeholder="如：万元、%" size="small" />
+          </label>
+        </div>
+        <div class="measure-config-section">
+          <div class="measure-config-section-title">样式</div>
+          <div class="measure-config-grid">
+            <label class="measure-config-row">
+              <span>颜色</span>
+              <a-input v-model:value="activeMeasureConfig.measure.color" type="color" size="small" style="width:42px;height:28px;padding:0;cursor:pointer;" />
+            </label>
+            <label class="measure-config-row">
+              <span>透明度</span>
+              <a-input-number v-model:value="activeMeasureConfig.measure.colorOpacity" :min="0" :max="100" size="small" style="width:100%;" />
+            </label>
+          </div>
+        </div>
+        <div class="measure-config-section">
+          <div class="measure-config-section-title">计算</div>
+          <template v-if="isRatioMeasure(activeMeasureConfig.measure)">
+            <div class="measure-config-grid">
+              <label class="measure-config-row">
+                <span>分子</span>
+                <a-select v-model:value="activeMeasureConfig.measure.numeratorField" size="small" show-search>
+                  <a-select-option v-for="field in chartFilterFieldOptions" :key="'modal-num-' + field.code" :value="field.code">{{ getDisplayName(field.code) }}</a-select-option>
+                </a-select>
+              </label>
+              <label class="measure-config-row">
+                <span>分母</span>
+                <a-select v-model:value="activeMeasureConfig.measure.denominatorField" size="small" show-search>
+                  <a-select-option v-for="field in chartFilterFieldOptions" :key="'modal-den-' + field.code" :value="field.code">{{ getDisplayName(field.code) }}</a-select-option>
+                </a-select>
+              </label>
+            </div>
+            <label class="measure-config-row">
+              <span>倍率</span>
+              <a-input-number v-model:value="activeMeasureConfig.measure.ratioMultiplier" :min="1" :max="10000" size="small" style="width:160px;" />
+            </label>
+            <div class="measure-formula-preview">
+              <span>公式预览</span>
+              <code>{{ ratioFormulaPreview(activeMeasureConfig.measure) }}</code>
+            </div>
+            <div v-if="ratioMeasureWarning(activeMeasureConfig.measure)" class="measure-config-warning">{{ ratioMeasureWarning(activeMeasureConfig.measure) }}</div>
+          </template>
+          <div v-else class="measure-config-empty">普通聚合指标不需要分子/分母配置。</div>
+        </div>
+      </div>
+    </a-modal>
 
     <a-modal
       v-model:open="sourceModalVisible"
@@ -1810,21 +1792,60 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick, watch, h } from 'vue';
+import { ref, computed, onMounted, nextTick, watch, h, onBeforeUnmount } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { PlusOutlined, FilterOutlined, ApartmentOutlined, FieldNumberOutlined, FunctionOutlined, BarChartOutlined, DeleteOutlined, CaretRightOutlined, LinkOutlined, EditOutlined, SearchOutlined, ArrowLeftOutlined, ClockCircleOutlined } from '@ant-design/icons-vue';
 import { message, Modal } from 'ant-design-vue';
+import { buildChartDataResult, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
+import type { ChartDataResult, ChartDataSource, ChartSpec, ChartThemeRole } from '@sanqingqi/schemas';
 import { get, put, post } from '@/utils/request';
 import { getDatasetFields, getDatasetPreview, listDatasets } from '@/services/dataCenter';
 import { defaultFieldFormat, defaultNumberFormat, formatFieldValue } from '@/utils/fieldFormat';
 import { buildAvailableFlowSourceNodes, makeFlowSourceNodeId } from '@/utils/analysisFlow';
-import { buildAxisChartOption, splitComboMeasures } from '@shared/chartConfig';
+import { splitComboMeasures } from '@shared/chartConfig';
+import { consumeFocusReturnContext } from '@shared/productNavigation';
+import RuntimeChartRenderer from '@shared/components/RuntimeChartRenderer.vue';
+import { resolveDashboardThemeRuntime } from '@shared/dashboardThemes';
+import { resolveDashboardComponentRenderState } from '@shared/dashboardVisualState';
+import { resolveMetricDisplayParts } from '@shared/dashboardValueFormat';
+import { createRenderMetrics } from '@shared/renderMetrics';
 import ComputedFieldModal from './ComputedFieldModal.vue';
-import VChart from 'vue-echarts';
-import 'echarts';
+import {
+  appendAnalysisMetricItem,
+  buildRatioFormulaPreview,
+  getMeasureConfigSummary,
+  getRatioMeasureWarning,
+  isRatioMeasure,
+  moveAnalysisMetricItem,
+  normalizeAnalysisMetricItems,
+  removeAnalysisMetricItem,
+} from './chartMeasureConfig';
+import {
+  METRIC_CARD_LAYOUT_OPTIONS,
+  normalizeMetricCardConfig,
+  metricDisplayNumber,
+  resolveMetricRowValue,
+  resolveMetricConditionalStyle,
+  solveMetricCardLayout,
+  solveMetricTypography,
+  type MetricCardLayout,
+  type MetricCardLayoutIntent,
+  type MetricConditionalRule,
+} from '@shared/metricCard';
 
 const router = useRouter();
 const route = useRoute();
+
+async function leaveEditor() {
+  const context = consumeFocusReturnContext(
+    window.sessionStorage,
+    'analysis',
+    '/analysis/tables',
+  );
+  await router.push(context.path);
+  await nextTick();
+  window.requestAnimationFrame(() => window.scrollTo(context.scrollX, context.scrollY));
+}
 
 const tableId = computed(() => route.params.id as string);
 const tableName = ref('');
@@ -1840,9 +1861,14 @@ const previewColumns = ref<any[]>([]);
 const previewPageNo = ref(1);
 const previewPageSize = ref(50);
 const previewDateInfo = ref<{ field?: string; value?: string } | null>(null);
+const previewRequestController = ref<AbortController | null>(null);
+let previewRequestSeq = 0;
 const chartDataRows = ref<any[]>([]);  // 图表全量聚合数据
 const chartDataLoading = ref(false);
 let chartQuerySeq = 0;
+const chartQueryCacheTtlMs = 60_000;
+const chartQueryCache = new Map<string, { rows: any[]; cachedAt: number }>();
+let chartRequestController: AbortController | null = null;
 const chartFilters = ref<Array<{ field: string; operator: string; value: any }>>([]);
 const chartReady = computed(() => chartDataRows.value && chartDataRows.value.length > 0);
 
@@ -2174,6 +2200,22 @@ function getDisplayName(code: string): string {
   return fieldAliases.value[code] || field?.name || code;
 }
 
+function measureDisplayName(field: string): string {
+  return getDisplayName(field) || field;
+}
+
+function ratioFormulaPreview(measure: ChartMeasure): string {
+  return buildRatioFormulaPreview(measure, measureDisplayName);
+}
+
+function ratioMeasureWarning(measure: ChartMeasure): string {
+  return getRatioMeasureWarning(measure, measureDisplayName);
+}
+
+function measureConfigSummary(measure: ChartMeasure): string {
+  return getMeasureConfigSummary(measure, measureDisplayName);
+}
+
 function normalizeFieldType(type?: string): string {
   const t = (type || '').toUpperCase();
   if (['INTEGER', 'INT', 'BIGINT', 'SMALLINT', 'DECIMAL', 'NUMERIC', 'FLOAT', 'DOUBLE', 'REAL', 'NUMBER'].includes(t)) return 'number';
@@ -2223,6 +2265,7 @@ async function loadFields(dsId: string, tableName?: string) {
 }
 
 type ChartMeasure = {
+  id?: string;
   field: string;
   displayName?: string;
   aggregation: string;
@@ -2237,8 +2280,11 @@ type ChartMeasure = {
   unit?: string;
   unitSuffix?: string;
   decimalPlaces?: number;
-  labelDensity?: 'auto' | 'all' | 'none';
+  conditionalRules?: MetricConditionalRule[];
 };
+type MeasureConfigScope = 'measure' | 'bar' | 'line' | 'value' | 'currentValue' | 'targetValue' | 'metricCard';
+const measureConfigModalVisible = ref(false);
+const activeMeasureConfig = ref<{ scope: MeasureConfigScope; index: number; measure: ChartMeasure } | null>(null);
 type ChartFilter = { field: string; operator: string; value: any };
 type FilterCondition = { field: string; operator: string; value: any };
 type GroupFieldGranularity = 'none' | 'day' | 'month' | 'quarter' | 'year';
@@ -2281,7 +2327,7 @@ interface StepConfig {
   computedField: { fieldName: string; expression: string };
   timeCompare: { dateField: string; granularity: Exclude<GroupFieldGranularity, 'none'>; measureFields: TimeCompareMeasure[]; partitionFields: string[]; compareTypes: string[]; resultName?: string };
   dataMerge: { relations: MergeRelation[]; resultName?: string };
-  chart: { chartType: string; title: string; roles: ChartRoles; sortOrder: string; sortField?: string; lineSmooth: boolean; showLabel: boolean; labelPosition?: string; labelDensity?: 'auto' | 'all' | 'none'; maxValue?: number | null; filters?: ChartFilter[]; barGap?: string; barCategoryGap?: string; xAxisName?: string; leftYAxisName?: string; rightYAxisName?: string };
+  chart: { chartType: string; title: string; roles: ChartRoles; metricItems: ChartMeasure[]; metricCardLayout: MetricCardLayout; metricCardSchemaVersion?: 2; sortOrder: string; sortField?: string; lineSmooth: boolean; showLabel: boolean; showXAxisLabels?: boolean; showGridLines: boolean; labelPosition?: string; maxValue?: number | null; gaugeDisplayMode?: 'value' | 'percent' | 'both'; gaugePercentLabel?: string; filters?: ChartFilter[]; barGap?: string; barCategoryGap?: string };
 }
 
 interface ProcessingStep {
@@ -2386,6 +2432,12 @@ const currentStep = computed(() => {
   return steps.value[currentStepIndex.value];
 });
 
+type AnalysisRuntimeContainerContext = {
+  width: number;
+  height: number;
+  role: ChartThemeRole;
+  density: 'compact' | 'normal' | 'roomy';
+};
 function shouldFilterPreviewColumns(): boolean {
   const fieldSettingStep = steps.value.find((step) => step.stepType === 'fieldSetting');
   const cfg = fieldSettingStep?.config as StepConfig['fieldSetting'] | undefined;
@@ -2624,6 +2676,17 @@ function normalizeChartConfig(raw: any = {}) {
   }
 
   const chartType = raw.chartType || 'bar';
+  const normalizedMetricItems = normalizeAnalysisMetricItems({
+    metricItems: raw.metricItems,
+    yFields: raw.yFields,
+    roles,
+    metricCardLayout: raw.metricCardLayout,
+  }).map((item) => applyMeasureDefaults({ ...createMeasure(item.field), ...item } as ChartMeasure));
+  const normalizedMetricCard = normalizeMetricCardConfig({
+    metricItems: normalizedMetricItems,
+    metricCardLayout: raw.metricCardLayout,
+    metricCardSchemaVersion: raw.metricCardSchemaVersion,
+  });
   const normalizedRoles: ChartRoles = createDefaultChartRoles();
   if (axisChartTypes.includes(chartType)) {
     normalizedRoles.dimension = roles.dimension || '';
@@ -2634,16 +2697,15 @@ function normalizeChartConfig(raw: any = {}) {
       normalizedRoles.measures = [...normalizedRoles.barMeasures, ...normalizedRoles.lineMeasures];
     } else {
       normalizedRoles.measures = (roles.measures || []).filter((m) => m.field).map((m) => applyMeasureDefaults({ ...createMeasure(m.field), ...m }));
-      normalizedRoles.barMeasures = chartType === 'bar' || chartType === 'horizontalBar' ? [...normalizedRoles.measures] : [];
-      normalizedRoles.lineMeasures = chartType === 'line' ? [...normalizedRoles.measures] : [];
+      normalizedRoles.barMeasures = chartType === 'bar' || chartType === 'horizontalBar' || chartType === 'funnel' ? [...normalizedRoles.measures] : [];
+      normalizedRoles.lineMeasures = chartType === 'line' || chartType === 'area' || chartType === 'miniTrend' ? [...normalizedRoles.measures] : [];
     }
   } else if (chartType === 'pie') {
     normalizedRoles.category = roles.category || '';
     normalizedRoles.categoryAlias = roles.categoryAlias || raw.categoryAlias || '';
     normalizedRoles.value = roles.value?.field ? applyMeasureDefaults({ ...createMeasure(roles.value.field), ...roles.value }) : undefined;
   } else if (chartType === 'metricCard') {
-    normalizedRoles.currentValue = roles.currentValue?.field ? applyMeasureDefaults({ ...createMeasure(roles.currentValue.field), ...roles.currentValue }) : undefined;
-    normalizedRoles.targetValue = roles.targetValue?.field ? applyMeasureDefaults({ ...createMeasure(roles.targetValue.field), ...roles.targetValue }) : undefined;
+    normalizedRoles.currentValue = normalizedMetricItems[0];
   } else if (['gauge', 'gaugeFull'].includes(chartType)) {
     normalizedRoles.currentValue = roles.currentValue?.field ? applyMeasureDefaults({ ...createMeasure(roles.currentValue.field), ...roles.currentValue }) : undefined;
     normalizedRoles.targetValue = roles.targetValue?.field ? applyMeasureDefaults({ ...createMeasure(roles.targetValue.field), ...roles.targetValue }) : undefined;
@@ -2655,16 +2717,19 @@ function normalizeChartConfig(raw: any = {}) {
     chartType,
     title: raw.title || '',
     roles: normalizedRoles,
-    xAxisName: raw.xAxisName || '',
-    leftYAxisName: raw.leftYAxisName || '',
-    rightYAxisName: raw.rightYAxisName || '',
+    metricItems: chartType === 'metricCard' ? normalizedMetricItems : [],
+    metricCardLayout: normalizedMetricCard.metricCardLayout,
+    ...(normalizedMetricCard.schemaVersion === 2 ? { metricCardSchemaVersion: 2 as const } : {}),
     sortOrder: raw.sortOrder || 'none',
     sortField: raw.sortField || '',
     lineSmooth: raw.lineSmooth !== false,
-    showLabel: !!raw.showLabel,
+    showLabel: raw.showLabel !== false,
+    showXAxisLabels: raw.showXAxisLabels !== false,
+    showGridLines: raw.showGridLines !== false,
     labelPosition: raw.labelPosition || 'auto',
-    labelDensity: raw.labelDensity || 'auto',
     maxValue: raw.maxValue ?? null,
+    gaugeDisplayMode: raw.gaugeDisplayMode || 'value',
+    gaugePercentLabel: raw.gaugePercentLabel || '完成率',
     barGap: raw.barGap ?? '30%',
     barCategoryGap: raw.barCategoryGap ?? '20%',
     filters: normalizeChartFilters(raw.filters || []),
@@ -2681,6 +2746,7 @@ function isNormalizedChartConfig(raw: any): raw is StepConfig['chart'] {
     && typeof raw.roles === 'object'
     && Array.isArray(raw.roles.measures)
     && Array.isArray(raw.roles.tableFields)
+    && Array.isArray(raw.metricItems)
     && comboRolesReady
     && !Object.prototype.hasOwnProperty.call(raw, 'xField')
     && !Object.prototype.hasOwnProperty.call(raw, 'yFields');
@@ -2689,7 +2755,7 @@ function isNormalizedChartConfig(raw: any): raw is StepConfig['chart'] {
 function ensureCurrentChartConfig(): StepConfig['chart'] {
   const step = currentStep.value;
   if (!step || step.stepType !== 'chart') {
-    return { chartType: 'bar', title: '', roles: createDefaultChartRoles(), sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: false, labelPosition: 'auto', labelDensity: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%', xAxisName: '', leftYAxisName: '', rightYAxisName: '' };
+    return { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%' };
   }
   if (isNormalizedChartConfig(step.config)) {
     return step.config;
@@ -2707,7 +2773,7 @@ const stepConfig = computed(() => {
     computedField: { fieldName: '', expression: '' },
     timeCompare: { dateField: '', granularity: 'month', measureFields: [], partitionFields: [], compareTypes: ['mom', 'yoy'], resultName: '' },
     dataMerge: { relations: [], resultName: '' },
-    chart: { chartType: 'bar', title: '', roles: createDefaultChartRoles(), sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: false, labelPosition: 'auto', labelDensity: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%', xAxisName: '', leftYAxisName: '', rightYAxisName: '' },
+    chart: { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%' },
   };
   if (!currentStep.value) return defaultConfig;
   const s = currentStep.value;
@@ -2726,6 +2792,38 @@ const stepConfig = computed(() => {
 function stepTypeLabel(type: string): string {
   const map: Record<string, string> = { filter: '筛选', groupBy: '分类汇总', fieldSetting: '字段设置', computedField: '计算字段', timeCompare: '同环比', dataMerge: '数据合并', chart: '图表' };
   return map[type] || type;
+}
+
+function chartStepTypeLabel(step: ProcessingStep): string {
+  if (step.stepType !== 'chart') return '';
+  const chartType = String((step.config as any)?.chartType || 'bar');
+  const labels: Record<string, string> = {
+    bar: '柱状图',
+    line: '折线图',
+    area: '面积趋势图',
+    pie: '饼图',
+    funnel: '漏斗图',
+    scatter: '散点图',
+    bubble: '气泡图',
+    horizontalBar: '条形图',
+    combo: '柱折组合图',
+    miniTrend: '迷你趋势图',
+    gauge: '进度环',
+    gaugeFull: '刻度盘',
+    metricCard: '指标卡',
+    table: '表格',
+  };
+  return labels[chartType] || chartType;
+}
+
+function chartStepDataChartType(step: ProcessingStep): string {
+  if (step.stepType !== 'chart') return '';
+  return normalizeChartConfig(step.config as any).chartType || 'bar';
+}
+
+function chartStepDataTitle(step: ProcessingStep): string {
+  if (step.stepType !== 'chart') return '';
+  return normalizeChartConfig(step.config as any).title || '';
 }
 
 function stepSummary(step: ProcessingStep): string {
@@ -2816,18 +2914,31 @@ const hasChartConfig = computed(() => {
   if (cfg.chartType === 'combo') return !!(roles.dimension && [...(roles.barMeasures || []), ...(roles.lineMeasures || [])].some((m) => m.field));
   if (isAxisChart.value) return !!(roles.dimension && roles.measures?.some((m) => m.field));
   if (cfg.chartType === 'pie') return !!(roles.category && roles.value?.field);
-  if (cfg.chartType === 'metricCard') return !!roles.currentValue?.field;
+  if (cfg.chartType === 'metricCard') return cfg.metricItems.some((item) => item.field);
   if (isGaugeChart.value) return !!roles.currentValue?.field;
   if (cfg.chartType === 'table') return roles.tableFields.length > 0;
   return false;
 });
+
+const selectedMetricCardLayout = computed<MetricCardLayoutIntent>(() =>
+  normalizeMetricCardConfig({
+    metricCardLayout: stepConfig.value.chart.metricCardLayout,
+    metricCardSchemaVersion: stepConfig.value.chart.metricCardSchemaVersion,
+  }).requestedLayout,
+);
+
+function onMetricCardLayoutChange(layout: MetricCardLayoutIntent) {
+  stepConfig.value.chart.metricCardLayout = layout;
+  stepConfig.value.chart.metricCardSchemaVersion = 2;
+  refreshChartIfReady();
+}
 
 function canQueryChart(cfg = stepConfig.value.chart): boolean {
   const roles = cfg.roles || createDefaultChartRoles();
   if (cfg.chartType === 'combo') return !!(roles.dimension && [...(roles.barMeasures || []), ...(roles.lineMeasures || [])].some((m) => m.field));
   if (axisChartTypes.includes(cfg.chartType)) return !!(roles.dimension && roles.measures?.some((m) => m.field));
   if (cfg.chartType === 'pie') return !!(roles.category && roles.value?.field);
-  if (cfg.chartType === 'metricCard') return !!roles.currentValue?.field;
+  if (cfg.chartType === 'metricCard') return cfg.metricItems.some((item) => item.field);
   if (['gauge', 'gaugeFull'].includes(cfg.chartType)) return !!roles.currentValue?.field;
   if (cfg.chartType === 'table') return roles.tableFields.length > 0;
   return false;
@@ -2853,16 +2964,18 @@ function commitChartConfig() {
     chartType: cfg.chartType,
     title: cfg.title,
     roles: cfg.roles,
-    xAxisName: cfg.xAxisName || '',
-    leftYAxisName: cfg.leftYAxisName || '',
-    rightYAxisName: cfg.rightYAxisName || '',
+    metricItems: cfg.metricItems,
+    metricCardLayout: cfg.metricCardLayout,
     sortOrder: cfg.sortOrder,
     sortField: cfg.sortField || '',
     lineSmooth: cfg.lineSmooth,
     showLabel: cfg.showLabel,
+    showXAxisLabels: cfg.showXAxisLabels !== false,
+    showGridLines: cfg.showGridLines,
     labelPosition: cfg.labelPosition || 'auto',
-    labelDensity: cfg.labelDensity || 'auto',
     maxValue: cfg.maxValue ?? null,
+    gaugeDisplayMode: cfg.gaugeDisplayMode || 'value',
+    gaugePercentLabel: cfg.gaugePercentLabel || '完成率',
     barGap: cfg.barGap ?? '30%',
     barCategoryGap: cfg.barCategoryGap ?? '20%',
     filters: normalizeChartFilters(chartFilters.value),
@@ -2889,10 +3002,12 @@ function applyColorPreset(preset: typeof colorPresets[0]) {
 }
 const configTab = ref('data');
 const activeDropSlot = ref('');
-const axisChartTypes = ['bar', 'line', 'horizontalBar', 'combo'];
+const cartesianChartTypes = ['bar', 'horizontalBar', 'line', 'area', 'combo'];
+const axisChartTypes = ['bar', 'line', 'area', 'horizontalBar', 'combo', 'funnel', 'scatter', 'bubble', 'miniTrend'];
 const isAxisChart = computed(() => axisChartTypes.includes(stepConfig.value.chart.chartType));
+const isCartesianChart = computed(() => cartesianChartTypes.includes(stepConfig.value.chart.chartType));
 const isGaugeChart = computed(() => ['gauge', 'gaugeFull'].includes(stepConfig.value.chart.chartType));
-const isSortableChart = computed(() => ['bar', 'line', 'horizontalBar', 'combo', 'table'].includes(stepConfig.value.chart.chartType));
+const isSortableChart = computed(() => ['bar', 'line', 'area', 'horizontalBar', 'combo', 'funnel', 'scatter', 'bubble', 'miniTrend', 'table'].includes(stepConfig.value.chart.chartType));
 const chartRoles = computed(() => stepConfig.value.chart.roles);
 const hasMixedAxisUnits = computed(() => {
   const cfg = stepConfig.value.chart;
@@ -3365,7 +3480,9 @@ function isFieldBound(code: string): boolean {
   if (currentStep.value?.stepType !== 'chart') return false;
   const cfg = (currentStep.value?.config as any) || {};
   const roles = normalizeChartConfig(cfg).roles;
+  const metricItems = normalizeChartConfig(cfg).metricItems;
   if (roles.dimension === code || roles.category === code) return true;
+  if (metricItems.some((item) => item.field === code)) return true;
   if (roles.value?.field === code || roles.currentValue?.field === code || roles.targetValue?.field === code) return true;
   if (roles.measures?.some((y: any) => y.field === code)) return true;
   if (roles.barMeasures?.some((y: any) => y.field === code)) return true;
@@ -3451,7 +3568,9 @@ function getChartRequiredFields(cfg: StepConfig['chart']): string[] {
   } else if (cfg.chartType === 'pie') {
     if (roles.category) fields.push(roles.category);
     pushMeasureFields(roles.value);
-  } else if (cfg.chartType === 'metricCard' || ['gauge', 'gaugeFull'].includes(cfg.chartType)) {
+  } else if (cfg.chartType === 'metricCard') {
+    cfg.metricItems.forEach(pushMeasureFields);
+  } else if (['gauge', 'gaugeFull'].includes(cfg.chartType)) {
     pushMeasureFields(roles.currentValue);
     pushMeasureFields(roles.targetValue);
   } else if (cfg.chartType === 'table') {
@@ -3510,6 +3629,10 @@ function sanitizeChartConfigForFieldSet(cfg: StepConfig['chart'], validFields: S
     roles.targetValue = nextTargetValue;
     changed = true;
   }
+  const metricItems = filterMeasureList(cfg.metricItems || []);
+  if (metricItems.length !== cfg.metricItems.length || metricItems.some((measure, index) => measure !== cfg.metricItems[index])) changed = true;
+  cfg.metricItems = metricItems;
+  if (cfg.chartType === 'metricCard') roles.currentValue = metricItems[0];
   const tableFields = (roles.tableFields || []).filter((field) => validFields.has(field));
   if (tableFields.length !== (roles.tableFields || []).length) changed = true;
   roles.tableFields = tableFields;
@@ -3523,6 +3646,7 @@ function sanitizeChartConfigForFieldSet(cfg: StepConfig['chart'], validFields: S
     roles.value?.field,
     roles.currentValue?.field,
     roles.targetValue?.field,
+    ...(cfg.metricItems || []).map((measure) => measure.field),
     ...(roles.tableFields || []),
   ].filter(Boolean) as string[]);
   if (cfg.sortField && !sortableFields.has(cfg.sortField)) {
@@ -3568,6 +3692,11 @@ function replaceFieldInChartConfig(config: StepConfig['chart'], oldCode: string,
   if (roles.value?.field === oldCode) { roles.value.field = newCode; changed++; }
   if (roles.currentValue?.field === oldCode) { roles.currentValue.field = newCode; changed++; }
   if (roles.targetValue?.field === oldCode) { roles.targetValue.field = newCode; changed++; }
+  for (const measure of config.metricItems || []) {
+    if (measure.field === oldCode) { measure.field = newCode; changed++; }
+    if (measure.numeratorField === oldCode) { measure.numeratorField = newCode; changed++; }
+    if (measure.denominatorField === oldCode) { measure.denominatorField = newCode; changed++; }
+  }
   for (const measure of roles.measures || []) {
     if (measure.field === oldCode) {
       measure.field = newCode;
@@ -3864,6 +3993,10 @@ function removeFieldReferences(fieldCodes: string[], startIndex = 0): number {
         if (roles.value?.field && removed.has(roles.value.field)) { roles.value = undefined; changed++; }
         if (roles.currentValue?.field && removed.has(roles.currentValue.field)) { roles.currentValue = undefined; changed++; }
         if (roles.targetValue?.field && removed.has(roles.targetValue.field)) { roles.targetValue = undefined; changed++; }
+        const metricItems = (cfg.metricItems || []).filter((measure) => !removed.has(measure.field));
+        if (metricItems.length !== cfg.metricItems.length) changed++;
+        cfg.metricItems = metricItems;
+        if (cfg.chartType === 'metricCard') roles.currentValue = metricItems[0];
         const measures = (roles.measures || []).filter((measure) => !removed.has(measure.field));
         if (measures.length !== roles.measures.length) changed++;
         roles.measures = measures;
@@ -4622,7 +4755,9 @@ function bindFieldToDefaultSlot(code: string) {
   } else if (cfg.chartType === 'pie') {
     if (!cfg.roles.category) setChartRoleField('category', code);
     else setChartRoleField('value', code);
-  } else if (cfg.chartType === 'metricCard' || isGaugeChart.value) {
+  } else if (cfg.chartType === 'metricCard') {
+    addMetricCardItem(code);
+  } else if (isGaugeChart.value) {
     if (!cfg.roles.currentValue?.field) setChartRoleField('currentValue', code);
     else setChartRoleField('targetValue', code);
   } else if (cfg.chartType === 'table') {
@@ -4652,6 +4787,7 @@ function setChartRoleField(slot: string, code: string) {
   else if (slot === 'measure') addChartMeasure(code);
   else if (slot === 'barMeasure') addComboMeasure('bar', code);
   else if (slot === 'lineMeasure') addComboMeasure('line', code);
+  else if (slot === 'metricCard') addMetricCardItem(code);
   else if (slot === 'value') roles.value = { ...createMeasure(code), ...(roles.value || {}) as any, field: code };
   else if (slot === 'currentValue') roles.currentValue = { ...createMeasure(code), ...(roles.currentValue || {}) as any, field: code };
   else if (slot === 'targetValue') roles.targetValue = { ...createMeasure(code), ...(roles.targetValue || {}) as any, field: code };
@@ -4677,6 +4813,66 @@ function clearChartRole(slot: string) {
 function addChartMeasure(field: string) {
   const measures = stepConfig.value.chart.roles.measures;
   if (!measures.some((m) => m.field === field)) measures.push(createMeasure(field));
+}
+
+function syncMetricCardLegacyProjection() {
+  const cfg = stepConfig.value.chart;
+  cfg.roles.currentValue = cfg.metricItems[0];
+}
+
+function addMetricCardItem(field: string) {
+  const cfg = stepConfig.value.chart;
+  cfg.metricItems = appendAnalysisMetricItem(cfg.metricItems, field).map((item) => applyMeasureDefaults(item as ChartMeasure));
+  syncMetricCardLegacyProjection();
+}
+
+function removeMetricCardItem(index: number) {
+  const cfg = stepConfig.value.chart;
+  cfg.metricItems = removeAnalysisMetricItem(cfg.metricItems, index).map((item) => applyMeasureDefaults(item as ChartMeasure));
+  syncMetricCardLegacyProjection();
+  refreshChartIfReady();
+}
+
+function moveMetricCardItem(index: number, offset: number) {
+  const cfg = stepConfig.value.chart;
+  cfg.metricItems = moveAnalysisMetricItem(cfg.metricItems, index, offset).map((item) => applyMeasureDefaults(item as ChartMeasure));
+  syncMetricCardLegacyProjection();
+  refreshChartIfReady();
+}
+
+function addMetricConditionalRule(metric: ChartMeasure) {
+  if (!metric.conditionalRules) metric.conditionalRules = [];
+  metric.conditionalRules.push({
+    id: `rule-${Date.now()}-${metric.conditionalRules.length}`,
+    operator: 'gt',
+    value: 0,
+    textColor: '#d4380d',
+    icon: 'arrow-up',
+  });
+}
+
+function removeMetricConditionalRule(metric: ChartMeasure, ruleIndex: number) {
+  metric.conditionalRules?.splice(ruleIndex, 1);
+}
+
+function metricRuleThreshold(rule: MetricConditionalRule): number {
+  return Array.isArray(rule.value) ? Number(rule.value[0]) || 0 : Number(rule.value) || 0;
+}
+
+function setMetricRuleThreshold(rule: MetricConditionalRule, value: number | null) {
+  rule.value = Number(value) || 0;
+}
+
+function metricRuleBoundary(rule: MetricConditionalRule, index: number): number {
+  return Array.isArray(rule.value) ? Number(rule.value[index]) || 0 : Number(rule.value) || 0;
+}
+
+function setMetricRuleBoundary(rule: MetricConditionalRule, index: number, value: number | null) {
+  const next: [number, number] = Array.isArray(rule.value)
+    ? [Number(rule.value[0]) || 0, Number(rule.value[1]) || 0]
+    : [Number(rule.value) || 0, Number(rule.value) || 0];
+  next[index] = Number(value) || 0;
+  rule.value = next;
 }
 
 function addComboMeasure(kind: 'bar' | 'line', field: string) {
@@ -4713,6 +4909,33 @@ function onMeasureKindChange(measure: ChartMeasure) {
     measure.aggregation = measure.aggregation === 'RATIO' ? 'SUM' : (measure.aggregation || 'SUM');
   }
   refreshChartIfReady();
+}
+
+function measureScopeLabel(scope: MeasureConfigScope): string {
+  if (scope === 'bar') return '柱状指标';
+  if (scope === 'line') return '折线指标';
+  if (scope === 'value') return '饼图数值';
+  if (scope === 'currentValue') return '当前值';
+  if (scope === 'targetValue') return '目标值';
+  if (scope === 'metricCard') return '指标卡指标';
+  return '指标字段';
+}
+
+function openMeasureConfigModal(scope: MeasureConfigScope, index: number, measure?: ChartMeasure) {
+  if (!measure) return;
+  activeMeasureConfig.value = { scope, index, measure };
+  measureConfigModalVisible.value = true;
+}
+
+function closeMeasureConfigModal() {
+  measureConfigModalVisible.value = false;
+  activeMeasureConfig.value = null;
+}
+
+function applyMeasureConfigModal() {
+  measureConfigModalVisible.value = false;
+  refreshChartIfReady();
+  activeMeasureConfig.value = null;
 }
 
 function removeChartMeasure(index: number) {
@@ -4760,7 +4983,8 @@ function getChartMeasures(cfg: StepConfig['chart']): ChartMeasure[] {
   if (cfg.chartType === 'combo') return [...(roles.barMeasures || []), ...(roles.lineMeasures || [])].filter((m) => m.field);
   if (axisChartTypes.includes(cfg.chartType)) return (roles.measures || []).filter((m) => m.field);
   if (cfg.chartType === 'pie') return roles.value?.field ? [roles.value] : [];
-  if (cfg.chartType === 'metricCard' || ['gauge', 'gaugeFull'].includes(cfg.chartType)) {
+  if (cfg.chartType === 'metricCard') return (cfg.metricItems || []).filter((item) => item.field);
+  if (['gauge', 'gaugeFull'].includes(cfg.chartType)) {
     const result: ChartMeasure[] = [];
     if (roles.currentValue?.field) result.push(roles.currentValue);
     if (roles.targetValue?.field) result.push(roles.targetValue);
@@ -4794,239 +5018,330 @@ function getChartDimensionQueryConfig(cfg: StepConfig['chart']): string | { fiel
   return alias && alias !== field ? { field, alias } : field;
 }
 
-function formatDimensionValue(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (value instanceof Date) {
-    return formatFieldValue(value, { type: 'date', displayFormat: 'YYYY-MM-DD' });
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) return '';
-    if (/^\d{4}-\d{2}-\d{2}(?:[T\s]|$)/.test(trimmed) || trimmed.includes('GMT')) {
-      const formatted = formatFieldValue(trimmed, { type: 'date', displayFormat: 'YYYY-MM-DD' });
-      return formatted === '-' ? trimmed : formatted;
-    }
-    return trimmed;
-  }
-  return String(value);
+const runtimeChartTypes = new Set<ChartSpec['chartType']>([
+  'bar',
+  'horizontalBar',
+  'line',
+  'area',
+  'combo',
+  'pie',
+  'funnel',
+  'scatter',
+  'bubble',
+  'gauge',
+  'gaugeFull',
+  'metricCard',
+  'table',
+  'miniTrend',
+]);
+const analysisPreviewSize = { width: 760, height: 420 };
+
+function normalizeRuntimeChartType(value: unknown): ChartSpec['chartType'] {
+  const text = String(value || 'bar').trim() as ChartSpec['chartType'];
+  return runtimeChartTypes.has(text) ? text : 'bar';
 }
 
-// Chart preview option for chart step
-const chartPreviewOption = computed(() => {
-  if (!currentStep.value || currentStep.value.stepType !== 'chart') return {};
-  const cfg = (currentStep.value.config as any) || {};
-  const normalized = normalizeChartConfig(cfg);
-  const roles = normalized.roles;
-  const categoryField = roles.dimension || roles.category || '';
-  const categoryResultField = getChartDimensionResultField(normalized);
-  const measures: ChartMeasure[] = getChartMeasures(normalized);
-  const sortOrder = cfg.sortOrder || 'none';
-  // 图表始终使用全量查询数据，不回退到200行预览数据
-  const rows = chartDataRows.value;
+function analysisChartSourceNodeId(): string {
+  if (currentStep.value) return currentStep.value.inputNodeId || defaultInputNodeIdForStep(currentStep.value);
+  return flowSources.value[0]?.nodeId || 'source_primary';
+}
 
-  const chartType = cfg.chartType || 'bar';
-  const title = cfg.title || '';
-  if (rows.length === 0) return {};
+function analysisChartDataSource(): ChartDataSource {
+  return {
+    kind: 'analysis',
+    analysisTableId: tableId.value || 'analysis_editor_preview',
+    inputNodeId: analysisChartSourceNodeId(),
+    datasetId: datasetId.value || undefined,
+  };
+}
 
-  if (chartType === 'table') return {};
+function analysisRuntimeDimensionFields(cfg: StepConfig['chart']): string[] {
+  const roles = cfg.roles || createDefaultChartRoles();
+  if (axisChartTypes.includes(cfg.chartType)) return [getChartDimensionResultField(cfg)].filter(Boolean);
+  if (cfg.chartType === 'pie') return [getChartDimensionResultField(cfg)].filter(Boolean);
+  if (cfg.chartType === 'table') return [...(roles.tableFields || [])].filter(Boolean);
+  return [];
+}
 
-  if (!categoryField && ['bar', 'line', 'horizontalBar', 'combo', 'pie'].includes(chartType)) return {};
-  if (measures.length === 0) return {};
+function analysisRuntimeDimensionDisplayName(cfg: StepConfig['chart'], field: string): string {
+  const rawField = getChartDimension(cfg);
+  const alias = getChartDimensionAlias(cfg);
+  if (field === alias && rawField) return alias || getDisplayName(rawField) || rawField;
+  if (field === rawField) return getDisplayName(rawField) || rawField;
+  return getDisplayName(field) || field;
+}
 
-  // /query 已经在后端按维度和指标完成聚合，这里只做图表模型转换，避免 COUNT 被二次聚合成 1。
-  const sourceRows = categoryField ? rows : [{ _metric: '指标', ...(rows[0] || {}) }];
-  function readMeasureValue(row: any, yf: any): number {
-    const candidates = [
-      yf.field,
-      yf.alias,
-      yf.name,
-      yf.outputName,
-      yf.field ? yf.field + '(' + yf.aggregation + ')' : '',
-    ].filter(Boolean);
-    for (const key of candidates) {
-      if (Object.prototype.hasOwnProperty.call(row, key)) return Number(row[key]) || 0;
-    }
-    if (!categoryField && measures.length === 1) {
-      const fallbackKey = Object.keys(row).find((key) => {
-        if (key === '_metric' || key === categoryField) return false;
-        const value = row[key];
-        return value !== null && value !== undefined && value !== '' && !Number.isNaN(Number(value));
-      });
-      if (fallbackKey) return Number(row[fallbackKey]) || 0;
-    }
-    return 0;
+function analysisRuntimeMeasureConfigs(cfg: StepConfig['chart']): ChartMeasure[] {
+  const roles = cfg.roles || createDefaultChartRoles();
+  if (cfg.chartType === 'combo') return [...(roles.barMeasures || []), ...(roles.lineMeasures || [])].filter((item) => item.field);
+  if (cfg.chartType === 'pie') return roles.value?.field ? [roles.value] : [];
+  if (cfg.chartType === 'metricCard') return (cfg.metricItems || []).filter((item) => item.field);
+  if (cfg.chartType === 'gauge' || cfg.chartType === 'gaugeFull') {
+    return [roles.currentValue, roles.targetValue].filter((item): item is ChartMeasure => Boolean(item?.field));
   }
-  const aggData = sourceRows.map((row: any) => {
-    const groupValue = categoryField ? (row[categoryResultField] ?? row[categoryField]) : '指标';
-    const groupKey = categoryField ? formatDimensionValue(groupValue) : '指标';
-    const item: any = { _x: groupKey };
-    for (const yf of measures) {
-      item[yf.field] = readMeasureValue(row, yf);
-    }
-    return item;
-  });
+  if (axisChartTypes.includes(cfg.chartType)) return (roles.measures || []).filter((item) => item.field);
+  return [];
+}
 
-  // Apply sorting by first measure value
-  if (sortOrder !== 'none' && measures.length > 0) {
-    const firstY = cfg.sortField || measures[0].field;
-    aggData.sort((a, b) => sortOrder === 'asc' ? a[firstY] - b[firstY] : b[firstY] - a[firstY]);
-  }
-
-  const categories = aggData.map(d => d._x);
-  const yLabels = measures.map(yf => yf.field + '(' + yf.aggregation + ')');
-
-  // Apply unit conversion and decimal formatting
-  function applyFormat(val: number, yf: any): number {
-    const resolved = resolveUnit(yf.unit, yf.unitSuffix);
-    return formatChartValue(val / (resolved.factor || 1), yf.decimalPlaces);
-  }
-  function formatDisplayValue(val: number, yf: any): string {
-    const resolved = resolveUnit(yf.unit, yf.unitSuffix);
-    const formatted = applyFormat(val, yf);
-    return String(formatted) + (resolved.name || '');
-  }
-  function axisUnitName(yf: any): string {
-    return resolveUnit(yf.unit, yf.unitSuffix).name || '';
-  }
-  function formatAxisValue(val: number, yf: any): string {
-    const resolved = resolveUnit(yf.unit, yf.unitSuffix);
-    return String(formatChartValue(Number(val), yf.decimalPlaces)) + (resolved.name || '');
-  }
-  function formatAxisTooltip(params: any[]): string {
-    const items = Array.isArray(params) ? params : [params];
-    const titleText = items[0]?.axisValueLabel || items[0]?.name || '';
-    const lines = items.map((item: any) => {
-      const measure = measures[item.seriesIndex] || measures.find((m) => item.seriesName?.startsWith(m.field)) || measures[0];
-      return item.marker + item.seriesName + ': ' + formatAxisValue(Number(item.data) || 0, measure);
-    });
-    return [titleText, ...lines].filter(Boolean).join('<br/>');
-  }
-  function seriesLabelFormatter(yf: any) {
-    return (params: any) => formatAxisValue(Number(params.value) || 0, yf);
-  }
-
-  // Metric card: display single value
-  if (chartType === 'metricCard') {
-    const primaryY = measures[0];
-    const val = aggData.length > 0 ? (aggData[0][primaryY.field] || 0) : 0;
-    const formatted = applyFormat(val, primaryY);
-    if (typeof formatted === 'number' && isNaN(formatted)) return {};
-    return {
-      title: { text: title || primaryY.field, left: 'center', textStyle: { fontSize: 13 } },
-      graphic: {
-        type: 'text',
-        left: 'center',
-        top: 'middle',
-        style: { text: formatDisplayValue(val, primaryY), fontSize: 36, fontWeight: 'bold', fill: primaryY.color || '#1677ff' },
-      },
-      tooltip: { show: false },
-    };
-  }
-
-  // Gauge / progress ring
-  if (chartType === 'gauge') {
-    const primaryY = measures[0];
-    const val = aggData.length > 0 ? (aggData[0][primaryY.field] || 0) : 0;
-    const targetMeasure = measures[1];
-    const targetVal = targetMeasure && aggData.length > 0 ? Number(aggData[0][targetMeasure.field]) || 0 : 0;
-    const maxVal = Number(normalized.maxValue) > 0 ? Number(normalized.maxValue) : (targetVal > 0 ? targetVal : Math.max(val * 1.5, 100));
-    const formatted = applyFormat(val, primaryY);
-    return {
-      title: { text: title || primaryY.field, left: 'center', textStyle: { fontSize: 13 } },
-      series: [{
-        type: 'gauge',
-        startAngle: 210, endAngle: -30,
-        min: 0, max: maxVal,
-        splitNumber: 5,
-        progress: { show: true, width: 10, itemStyle: { color: primaryY.color || '#1677ff' } },
-        axisLine: { lineStyle: { width: 10 } },
-        axisTick: { show: false },
-        splitLine: { show: false },
-        axisLabel: { show: false },
-        detail: { valueAnimation: true, fontSize: 20, fontWeight: 'bold', offsetCenter: [0, '60%'], formatter: () => formatDisplayValue(val, primaryY) },
-        data: [{ value: val, name: primaryY.field }],
-      }],
-    };
-  }
-
-  // Full gauge dashboard
-  if (chartType === 'gaugeFull') {
-    const primaryY = measures[0];
-    const val = aggData.length > 0 ? (aggData[0][primaryY.field] || 0) : 0;
-    const targetMeasure = measures[1];
-    const targetVal = targetMeasure && aggData.length > 0 ? Number(aggData[0][targetMeasure.field]) || 0 : 0;
-    const maxVal = Number(normalized.maxValue) > 0 ? Number(normalized.maxValue) : (targetVal > 0 ? targetVal : Math.max(val * 1.5, 100));
-    const formatted = applyFormat(val, primaryY);
-    return {
-      title: { text: title || primaryY.field, left: 'center', textStyle: { fontSize: 13 } },
-      series: [{
-        type: 'gauge',
-        startAngle: 225, endAngle: -45,
-        min: 0, max: maxVal,
-        axisLine: { lineStyle: { width: 20, color: [[0.3, '#52c41a'], [0.7, '#faad14'], [1, '#ff4d4f']] } },
-        pointer: { length: '70%', width: 6 },
-        axisTick: { distance: -20, length: 6 },
-        splitLine: { distance: -24, length: 14 },
-        axisLabel: { distance: -40, fontSize: 10 },
-        detail: { valueAnimation: true, fontSize: 16, offsetCenter: [0, '70%'], formatter: () => formatDisplayValue(val, primaryY) },
-        data: [{ value: val, name: primaryY.field }],
-      }],
-    };
-  }
-
-  // Pie chart
-  if (chartType === 'pie') {
-    const primaryY = measures[0];
-    return {
-      title: { text: title, left: 'center', textStyle: { fontSize: 13 } },
-      tooltip: {
-        trigger: 'item',
-        formatter: (params: any) => params.name + ': ' + formatDisplayValue(Number(params.value) || 0, primaryY) + ' (' + params.percent + '%)',
-      },
-      legend: { bottom: 0, textStyle: { fontSize: 11 } },
-      series: [{
-        type: 'pie',
-        radius: ['35%', '60%'],
-        data: aggData.map((d: any) => {
-          return { name: d._x, value: Number(d[primaryY.field]) || 0 };
-        }),
-        itemStyle: primaryY.color ? { color: primaryY.color } : undefined,
-        label: {
-          fontSize: 10,
-          formatter: (params: any) => cfg.showLabel ? params.name + ': ' + formatDisplayValue(Number(params.value) || 0, primaryY) : params.name,
-        },
-      }],
-    };
-  }
-
-  const axisRows = aggData.map((item: any) => {
-    const row: Record<string, unknown> = { [categoryField || '_metric']: item._x };
-    for (const measure of measures) row[measure.field] = item[measure.field];
-    return row;
-  });
-  return buildAxisChartOption({
-    config: {
-      chartType,
-      title,
-      xField: [categoryField || '_metric'],
-      yFields: measures,
-      barMeasures: normalized.roles.barMeasures,
-      lineMeasures: normalized.roles.lineMeasures,
-      xAxisName: normalized.xAxisName,
-      leftYAxisName: normalized.leftYAxisName,
-      rightYAxisName: normalized.rightYAxisName,
-      showLabel: cfg.showLabel,
-      labelPosition: cfg.labelPosition,
-      labelDensity: cfg.labelDensity,
-      lineSmooth: cfg.lineSmooth,
-      barGap: normalized.barGap,
-      barCategoryGap: normalized.barCategoryGap,
+function analysisRuntimeViewConfig(cfg: StepConfig['chart']): Record<string, unknown> {
+  const roles = cfg.roles || createDefaultChartRoles();
+  const chartType = normalizeRuntimeChartType(cfg.chartType);
+  const dimensions = analysisRuntimeDimensionFields(cfg);
+  const measures = analysisRuntimeMeasureConfigs(cfg);
+  return {
+    ...cfg,
+    chartType,
+    xField: dimensions,
+    yFields: chartType === 'table' ? [] : measures,
+    barMeasures: roles.barMeasures || [],
+    lineMeasures: roles.lineMeasures || [],
+    tableFields: roles.tableFields || [],
+    metricItems: cfg.metricItems,
+    customStyle: {
+      valueUnit: measures[0]?.unit,
+      valueSuffix: measures[0]?.unitSuffix,
+      decimalPlaces: measures[0]?.decimalPlaces,
     },
-    rows: axisRows,
-    colors: colorPresets[0].colors,
-    formatValue: (value, measure) => formatDisplayValue(value, measure),
+  };
+}
+
+function runtimeMeasureIdsFor(
+  measures: ChartMeasure[] | undefined,
+  specMeasures: ChartSpec['measures'],
+): string[] {
+  if (!measures?.length) return [];
+  return measures
+    .map((measure) => {
+      const field = String(measure.field || '').trim();
+      const displayName = String(measure.displayName || '').trim();
+      const match = specMeasures.find((item) =>
+        item.id === field ||
+        item.displayName === displayName ||
+        (item.kind === 'value' && item.field === field),
+      );
+      return match?.id;
+    })
+    .filter((id): id is string => Boolean(id));
+}
+
+const analysisRuntimeChartSpec = computed<ChartSpec>(() => {
+  const cfg = normalizeChartConfig(currentStep.value?.stepType === 'chart' ? currentStep.value.config as any : {});
+  const chartType = normalizeRuntimeChartType(cfg.chartType);
+  const migrated = migrateLegacyChartConfigToSpec({
+    chartId: currentStep.value?.stepId || tableId.value || 'analysis_chart_preview',
+    viewConfig: analysisRuntimeViewConfig(cfg),
+    dataSource: analysisChartDataSource(),
+  });
+  const dimensions = analysisRuntimeDimensionFields(cfg).map((field) => ({
+    id: field,
+    field,
+    displayName: analysisRuntimeDimensionDisplayName(cfg, field),
+  }));
+  const roles = cfg.roles || createDefaultChartRoles();
+  const allMeasureIds = migrated.measures.map((measure) => measure.id);
+  const metricIds = chartType === 'metricCard'
+    ? runtimeMeasureIdsFor(cfg.metricItems, migrated.measures)
+    : undefined;
+  const barIds = chartType === 'combo'
+    ? runtimeMeasureIdsFor(roles.barMeasures, migrated.measures)
+    : allMeasureIds;
+  const lineIds = chartType === 'combo'
+    ? runtimeMeasureIdsFor(roles.lineMeasures, migrated.measures)
+    : chartType === 'line' || chartType === 'area' || chartType === 'miniTrend'
+      ? allMeasureIds
+      : [];
+  const pieValueId = chartType === 'pie'
+    ? runtimeMeasureIdsFor(roles.value ? [roles.value] : [], migrated.measures)[0] || allMeasureIds[0]
+    : undefined;
+  const funnelValueId = chartType === 'funnel'
+    ? allMeasureIds[0]
+    : undefined;
+  const gaugeValueId = chartType === 'gauge' || chartType === 'gaugeFull'
+    ? runtimeMeasureIdsFor(roles.currentValue ? [roles.currentValue] : [], migrated.measures)[0] || allMeasureIds[0]
+    : undefined;
+  const gaugeTargetId = chartType === 'gauge' || chartType === 'gaugeFull'
+    ? runtimeMeasureIdsFor(roles.targetValue ? [roles.targetValue] : [], migrated.measures)[0] || allMeasureIds[1]
+    : undefined;
+  return {
+    ...migrated,
+    chartType,
+    title: cfg.title || migrated.title,
+    dataSource: analysisChartDataSource(),
+    dimensions,
+    encodings: {
+      ...migrated.encodings,
+      x: dimensions.map((dimension) => dimension.id),
+      y: chartType === 'table' ? [] : allMeasureIds,
+      bar: barIds,
+      line: lineIds,
+      value: pieValueId || funnelValueId || gaugeValueId,
+      target: gaugeTargetId,
+      metrics: metricIds,
+    },
+    visual: {
+      ...migrated.visual,
+      themeRole: chartType === 'table' ? 'table' : chartType === 'metricCard' ? 'metric' : 'panel',
+      axis: {
+        ...(migrated.visual.axis || {}),
+        xLabelsVisible: cfg.showXAxisLabels !== false,
+      },
+      showLabel: cfg.showLabel,
+      labelPosition: cfg.labelPosition || 'auto',
+      showGridLines: cfg.showGridLines,
+      lineSmooth: cfg.lineSmooth,
+      gaugeDisplayMode: cfg.gaugeDisplayMode,
+      gaugePercentLabel: cfg.gaugePercentLabel,
+    },
+  };
+});
+
+const analysisRuntimeThemeId = computed(() => 'business-management-light');
+const analysisThemeRuntime = computed(() => resolveDashboardThemeRuntime({
+  layoutMode: 'business',
+  themeId: analysisRuntimeThemeId.value,
+}));
+const analysisRenderTokens = computed(() => analysisThemeRuntime.value.tokens);
+const analysisRuntimePreviewStyle = computed(() => ({
+  background: 'transparent',
+  color: analysisRenderTokens.value.text.primary,
+  borderColor: 'transparent',
+  boxShadow: 'none',
+}));
+
+const analysisRuntimeChartResult = computed<ChartDataResult>(() =>
+  buildChartDataResult(analysisRuntimeChartSpec.value, chartDataRows.value || [], {
+    sourceFingerprint: `analysis-preview:${tableId.value || 'new'}:${currentStep.value?.stepId || 'chart'}`,
+  }),
+);
+
+const analysisRuntimeTableRows = computed(() =>
+  chartDataRows.value.map((row, index) => ({
+    ...row,
+    __idx: (row as Record<string, unknown>).__idx ?? index,
+  })),
+);
+
+function analysisRuntimeContainerForMode(
+  activeChartKind: ChartSpec['chartType'] = analysisRuntimeChartSpec.value.chartType,
+): AnalysisRuntimeContainerContext {
+  const roleForMode = (fallback: ChartThemeRole): ChartThemeRole => {
+    if (activeChartKind === 'metricCard') return 'metric';
+    if (activeChartKind === 'table') return 'table';
+    return fallback;
+  };
+  return { ...analysisPreviewSize, role: roleForMode('panel'), density: 'normal' };
+}
+
+const analysisRuntimeContainer = computed(() => analysisRuntimeContainerForMode());
+const analysisRuntimePresentation = computed(() => ({
+  enabled: true,
+  renderScale: 1,
+  fontWeight: 650,
+} as const));
+
+const analysisRenderMetrics = computed(() =>
+  createRenderMetrics(
+    {
+      width: analysisRuntimeContainer.value.width || analysisPreviewSize.width,
+      height: analysisRuntimeContainer.value.height || analysisPreviewSize.height,
+    },
+    1,
+    typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1,
+  ),
+);
+
+const analysisMetricCardConfig = computed(() =>
+  normalizeMetricCardConfig({
+    metricItems: stepConfig.value.chart.metricItems,
+    metricCardLayout: stepConfig.value.chart.metricCardLayout,
+    metricCardSchemaVersion: stepConfig.value.chart.metricCardSchemaVersion,
+  } as Record<string, unknown>),
+);
+
+const analysisMetricLayout = computed(() =>
+  solveMetricCardLayout({
+    layout: analysisMetricCardConfig.value.requestedLayout,
+    itemCount: analysisMetricCardConfig.value.metricItems.length,
+    metrics: analysisRenderMetrics.value,
+    spacing: analysisRenderTokens.value.metric.itemGap,
+    legacyMode: analysisMetricCardConfig.value.legacyMode,
+  }),
+);
+
+const analysisMetricRenderItems = computed(() => {
+  const row = chartDataRows.value[0] || {};
+  return analysisMetricCardConfig.value.metricItems.map((item, index) => {
+    const seriesValue = analysisRuntimeChartResult.value.series[index]?.data?.[0];
+    const rawValue = resolveMetricRowValue(row, item as any, seriesValue);
+    const displayNumber = metricDisplayNumber(rawValue, item);
+    const conditional = resolveMetricConditionalStyle(displayNumber, item.conditionalRules || []);
+    const displayParts = resolveMetricDisplayParts(rawValue, {}, item as any);
+    return {
+      id: item.id || `${item.field}-${index}`,
+      label: item.displayName || getDisplayName(item.field) || item.field || '指标',
+      displayParts,
+      statusText: conditional.icon
+        ? conditional.icon === 'arrow-up'
+          ? '↑'
+          : conditional.icon === 'arrow-down'
+            ? '↓'
+            : '—'
+        : undefined,
+    };
   });
 });
+
+const analysisMetricTypography = computed(() =>
+  solveMetricTypography({
+    metrics: analysisRenderMetrics.value,
+    itemRects: analysisMetricLayout.value.itemRects,
+    items: analysisMetricRenderItems.value.map((item) => ({
+      label: item.label,
+      fullText: item.displayParts.fullText,
+      unit: item.displayParts.unit,
+      status: item.statusText,
+    })),
+    unitRatio: analysisRenderTokens.value.metric.unitRatio,
+    measureText: ({ text, size }) => String(text || '').length * size * 0.56,
+  }),
+);
+
+const analysisRuntimeMetricPayload = computed(() =>
+  analysisRuntimeChartSpec.value.chartType === 'metricCard'
+    ? {
+        items: analysisMetricRenderItems.value,
+        metrics: analysisRenderMetrics.value,
+        layout: analysisMetricLayout.value,
+        typography: analysisMetricTypography.value,
+      }
+    : undefined,
+);
+
+const analysisRenderState = computed(() =>
+  resolveDashboardComponentRenderState({
+    configured: hasChartConfig.value,
+    pending: chartDataLoading.value,
+    rows: analysisRuntimeChartSpec.value.chartType === 'table' ? analysisRuntimeTableRows.value : chartDataRows.value,
+    hasLastSuccess: chartDataRows.value.length > 0,
+    runtimeState: chartDataLoading.value ? 'loading' : analysisRuntimeChartResult.value.state,
+  }),
+);
+
+function analysisMeasureByField(field: string): ChartMeasure | null {
+  const measures = getChartMeasures(stepConfig.value.chart);
+  return measures.find((measure) =>
+    measure.field === field ||
+    measure.id === field ||
+    measure.displayName === field ||
+    `${measure.field}(${measure.aggregation || 'SUM'})` === field,
+  ) || null;
+}
+
+function analysisRuntimeFormatValue(value: number, measure: { field: string }): string {
+  const configuredMeasure = analysisMeasureByField(measure.field);
+  const resolved = resolveUnit(configuredMeasure?.unit, configuredMeasure?.unitSuffix);
+  return String(formatChartValue(Number(value) / (resolved.factor || 1), configuredMeasure?.decimalPlaces)) + (resolved.name || '');
+}
 
 const tableChartColumns = computed(() => {
   if (!currentStep.value || currentStep.value.stepType !== 'chart') return [];
@@ -5042,9 +5357,7 @@ const tableChartColumns = computed(() => {
   }));
 });
 
-function tableChartRowKey(record: any, index?: number) {
-  return record?.__idx ?? index ?? JSON.stringify(record);
-}
+const analysisRuntimeTableColumns = computed(() => tableChartColumns.value);
 
 function createProcessingStep(type: string): ProcessingStep {
   const newStep: ProcessingStep = {
@@ -5055,7 +5368,7 @@ function createProcessingStep(type: string): ProcessingStep {
       : type === 'fieldSetting' ? { visibleFields: availableFields.value.map((field) => field.code), fieldAliases: { ...fieldAliases.value }, fieldTypes: Object.fromEntries(availableFields.value.map((field) => [field.code, field.type])), fieldFormats: Object.fromEntries(availableFields.value.map((field) => [field.code, field.displayFormat || field.numberFormat || '']).filter((item) => item[1])), autoSelectNewFields: true, visibleFieldsInitialized: true }
       : type === 'dataMerge' ? { relations: [] as any[] }
       : type === 'timeCompare' ? { dateField: '', granularity: 'month', measureFields: [] as TimeCompareMeasure[], partitionFields: [] as string[], compareTypes: ['mom', 'yoy'], resultName: '' }
-      : type === 'chart' ? { chartType: 'bar', title: '', roles: createDefaultChartRoles(), sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: false, labelPosition: 'auto', labelDensity: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%', xAxisName: '', leftYAxisName: '', rightYAxisName: '' }
+      : type === 'chart' ? { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, gaugeDisplayMode: 'value', gaugePercentLabel: '完成率', barGap: '30%', barCategoryGap: '20%' }
       : { fieldName: '', expression: '' },
   };
   return newStep;
@@ -5132,6 +5445,8 @@ function removeStep(index: number) {
 }
 
 function removeStepConfirmed(index: number, removedFields = collectStepOutputFieldCodes(steps.value[index])) {
+  cancelActiveChartQuery();
+  clearChartQueryCache();
   steps.value.splice(index, 1);
   removeFieldReferences(removedFields, index);
   if (currentStepIndex.value >= steps.value.length) currentStepIndex.value = Math.max(0, steps.value.length - 1);
@@ -6118,7 +6433,12 @@ async function refreshPreview(options: { keepPage?: boolean } = {}) {
   }
   if (!options.keepPage) {
     previewPageNo.value = 1;
+    clearChartQueryCache();
   }
+  const requestId = ++previewRequestSeq;
+  previewRequestController.value?.abort();
+  const controller = new AbortController();
+  previewRequestController.value = controller;
   previewLoading.value = true;
   try {
     const body: any = {
@@ -6131,7 +6451,11 @@ async function refreshPreview(options: { keepPage?: boolean } = {}) {
     const runtimeContext = buildRuntimeFlowContext({ upToIndex: currentStepIndex.value });
     body.flowConfig = runtimeContext.flowConfig;
     showRuntimeWarning(runtimeContext.skippedMessages);
-    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/preview', body);
+    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/preview', body, {
+      signal: controller.signal,
+      suppressErrorMessage: true,
+    });
+    if (requestId !== previewRequestSeq) return;
     if (result.warning) {
       message.warning(result.warning);
     }
@@ -6161,16 +6485,80 @@ async function refreshPreview(options: { keepPage?: boolean } = {}) {
     }
     refreshPreviewFieldMetaCache();
   } catch (e: any) {
+    if (isCanceledChartQuery(e) || requestId !== previewRequestSeq) return;
     message.error(e?.message || '预览失败');
     previewRows.value = [];
     previewColumns.value = [];
     previewDateInfo.value = null;
     refreshPreviewFieldMetaCache();
   } finally {
-    previewLoading.value = false;
-    // 预览刷新后仅在图表步骤联动刷新图表数据
-    refreshChartIfReady();
+    if (previewRequestController.value === controller) previewRequestController.value = null;
+    if (requestId === previewRequestSeq) {
+      previewLoading.value = false;
+      // 预览刷新后仅在图表步骤联动刷新图表数据
+      refreshChartIfReady();
+    }
   }
+}
+
+function stableChartQueryValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stableChartQueryValue(item));
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, stableChartQueryValue(record[key])]),
+  );
+}
+
+function cloneChartRows(rows: any[]): any[] {
+  return rows.map((row) => row && typeof row === 'object' && !Array.isArray(row) ? { ...row } : row);
+}
+
+function chartQueryCacheKey(payload: Record<string, unknown>): string {
+  return JSON.stringify(stableChartQueryValue({
+    tableId: tableId.value || '',
+    stepId: currentStep.value?.stepId || '',
+    payload,
+  }));
+}
+
+function readChartQueryCache(cacheKey: string): any[] | null {
+  const cached = chartQueryCache.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() - cached.cachedAt > chartQueryCacheTtlMs) {
+    chartQueryCache.delete(cacheKey);
+    return null;
+  }
+  return cloneChartRows(cached.rows);
+}
+
+function rememberChartQueryCache(cacheKey: string, rows: any[]) {
+  chartQueryCache.set(cacheKey, { rows: cloneChartRows(rows), cachedAt: Date.now() });
+  while (chartQueryCache.size > 24) {
+    const oldestKey = chartQueryCache.keys().next().value;
+    if (!oldestKey) break;
+    chartQueryCache.delete(oldestKey);
+  }
+}
+
+function clearChartQueryCache() {
+  chartQueryCache.clear();
+}
+
+function cancelActiveChartQuery() {
+  if (chartRequestController && !chartRequestController.signal.aborted) {
+    chartRequestController.abort();
+  }
+  chartRequestController = null;
+}
+
+function isCanceledChartQuery(error: unknown): boolean {
+  const candidate = error as { name?: unknown; code?: unknown; message?: unknown };
+  return candidate?.name === 'CanceledError' ||
+    candidate?.code === 'ERR_CANCELED' ||
+    String(candidate?.message || '').toLowerCase().includes('canceled');
 }
 
 // ===== 图表数据查询（全量聚合） =====
@@ -6190,16 +6578,20 @@ async function fetchChartData() {
   const dimensionQuery = getChartDimensionQueryConfig(cfg);
   const measures = getChartMeasures(cfg);
   const tableFields = cfg.roles.tableFields || [];
-  const invalidRatioMeasures = measures.filter((measure) =>
-    (measure.metricKind === 'ratio' || String(measure.aggregation || '').toUpperCase() === 'RATIO') &&
-    (!measure.numeratorField || !measure.denominatorField),
-  );
+  const ratioMeasures = measures.filter((measure) => isRatioMeasure(measure));
+  const invalidRatioMeasures = ratioMeasures.filter((measure) => !measure.numeratorField || !measure.denominatorField);
   if (invalidRatioMeasures.length > 0) {
     chartQuerySeq++;
     chartDataRows.value = [];
     chartDataLoading.value = false;
     message.warning('比例指标需要选择分子字段和分母字段：' + invalidRatioMeasures.map((item) => getDisplayName(item.field)).join('、'));
     return;
+  }
+  const ratioMismatchWarnings = ratioMeasures
+    .map((measure) => ratioMeasureWarning(measure))
+    .filter((warning) => warning && !warning.includes('需要选择分子字段和分母字段'));
+  if (ratioMismatchWarnings.length > 0) {
+    message.warning([...new Set(ratioMismatchWarnings)].join(' '));
   }
   const requiredFields = getChartRequiredFields(cfg);
   const missingFields = requiredFields.filter((field) => !activeFieldCodes.has(field));
@@ -6234,8 +6626,8 @@ async function fetchChartData() {
     chartDataLoading.value = false;
     return;
   }
-  const seq = ++chartQuerySeq;
-  chartDataLoading.value = true;
+  let seq = 0;
+  let controller: AbortController | null = null;
   try {
     const payload: any = {
       tableName: selectedTable.value || undefined,
@@ -6259,19 +6651,38 @@ async function fetchChartData() {
         payload.orderBy = [{ field: sortField, direction: cfg.sortOrder }];
       }
     }
-    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/query', payload);
+    const cacheKey = chartQueryCacheKey(payload);
+    const cachedRows = readChartQueryCache(cacheKey);
+    if (cachedRows) {
+      chartQuerySeq++;
+      cancelActiveChartQuery();
+      chartDataRows.value = cachedRows;
+      chartDataLoading.value = false;
+      return;
+    }
+    seq = ++chartQuerySeq;
+    cancelActiveChartQuery();
+    controller = new AbortController();
+    chartRequestController = controller;
+    chartDataLoading.value = true;
+    const result = await post<any>('/api/admin/analysis-tables/' + tableId.value + '/query', payload, {
+      signal: controller.signal,
+      suppressErrorMessage: true,
+    });
     if (seq !== chartQuerySeq) return;
     if (result.error) {
       message.error(result.error || '图表数据查询失败');
-      chartDataRows.value = [];
       return;
     }
-    chartDataRows.value = result.rows || [];
+    const rows = Array.isArray(result.rows) ? result.rows : [];
+    chartDataRows.value = rows;
+    rememberChartQueryCache(cacheKey, rows);
   } catch (e: any) {
+    if (isCanceledChartQuery(e)) return;
     console.error('图表数据查询失败:', e);
     if (seq !== chartQuerySeq) return;
-    chartDataRows.value = [];
   } finally {
+    if (chartRequestController === controller) chartRequestController = null;
     if (seq === chartQuerySeq) chartDataLoading.value = false;
   }
 }
@@ -6326,7 +6737,6 @@ async function handleSave() {
       selectedTable: selectedTable.value,
     });
     message.success('保存成功');
-    refreshPreview();
   } catch (e: any) {
     message.error(e?.message || '保存失败');
   } finally {
@@ -6408,7 +6818,6 @@ onMounted(async () => {
         fieldAliases.value = { ...(fsStep.config as any).fieldAliases };
       }
     }
-
   } catch (e: any) { message.error(e?.message || '加载分析表失败'); }
   finally { saving.value = false; }
 });
@@ -6417,6 +6826,7 @@ onMounted(async () => {
 
 
 watch(currentStepIndex, () => {
+  cancelActiveChartQuery();
   chartQuerySeq++;
   chartDataRows.value = [];
   chartDataLoading.value = false;
@@ -6432,52 +6842,116 @@ watch(currentStepIndex, () => {
     refreshPreview();
   }
 });
+
+onBeforeUnmount(() => {
+  previewRequestSeq++;
+  previewRequestController.value?.abort();
+  previewRequestController.value = null;
+  cancelActiveChartQuery();
+});
 </script>
 
 
 <style scoped>
-.analysis-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; background: #f5f5f5; overflow: hidden; }
+.analysis-editor {
+  --analysis-editor-page-background: #f5f7fb;
+  --analysis-editor-panel-background: #ffffff;
+  --analysis-editor-control-background: #f8fafc;
+  --analysis-editor-border: #dbe5ef;
+  --analysis-editor-inner-border: #e8eef5;
+  --analysis-editor-list-background: #ffffff;
+  --analysis-editor-selected-background: #eef4ff;
+  --analysis-editor-row-hover-background: #f3f6fb;
+  --analysis-editor-input-background: #ffffff;
+  --analysis-editor-table-header-background: #f8fafc;
+  --analysis-editor-accent: #2563eb;
+  --analysis-editor-accent-soft: #eef4ff;
+  --analysis-editor-accent-border: #bfd4ff;
+  --analysis-editor-radius-panel: 8px;
+  --analysis-editor-text-primary: #172033;
+  --analysis-editor-text-secondary: #475569;
+  --analysis-editor-text-muted: #7b8798;
+  --product-surface-selected: var(--analysis-editor-selected-background);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100dvh;
+  min-height: 0;
+  background: var(--analysis-editor-page-background);
+  color: var(--analysis-editor-text-primary);
+  overflow: hidden;
+}
+
+.analysis-editor :deep(.ant-input),
+.analysis-editor :deep(.ant-input-affix-wrapper),
+.analysis-editor :deep(.ant-picker),
+.analysis-editor :deep(.ant-input-number),
+.analysis-editor :deep(.ant-select:not(.ant-select-customize-input) .ant-select-selector) {
+  border-color: var(--analysis-editor-inner-border) !important;
+  background: var(--analysis-editor-input-background) !important;
+  color: var(--analysis-editor-text-primary) !important;
+  box-shadow: none !important;
+}
+
+.analysis-editor :deep(.ant-btn-default),
+.analysis-editor :deep(.ant-btn-dashed) {
+  border-color: var(--analysis-editor-inner-border) !important;
+  background: var(--analysis-editor-control-background) !important;
+  color: var(--analysis-editor-text-secondary) !important;
+  box-shadow: none !important;
+}
+
+.analysis-editor :deep(.ant-input::placeholder),
+.analysis-editor :deep(.ant-select-selection-placeholder) {
+  color: var(--analysis-editor-text-muted) !important;
+}
 
 /* ===== 顶部操作栏 ===== */
-.editor-topbar { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 42px; background: #fff; border-bottom: 1px solid #e8e8e8; flex-shrink: 0; }
+.editor-topbar { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; height: 42px; background: var(--analysis-editor-panel-background); border-bottom: 1px solid var(--analysis-editor-border); flex-shrink: 0; }
 .topbar-left { display: flex; align-items: center; gap: 10px; }
 .topbar-title { font-size: 14px; font-weight: 600; color: #262626; }
 
 /* ===== 三栏主体 ===== */
-.editor-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.editor-body { display: flex; align-items: stretch; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 
 /* 左侧字段面板 */
-.editor-left-panel { width: clamp(150px, 11vw, 200px); flex-shrink: 0; background: #fafafa; border-right: 1px solid #e8e8e8; display: flex; flex-direction: column; padding: 8px; overflow: hidden; }
+.editor-left-panel { width: clamp(132px, 10vw, 190px); flex-shrink: 0; background: var(--analysis-editor-panel-background); border-right: 1px solid var(--analysis-editor-border); display: flex; flex-direction: column; padding: 8px; overflow: hidden; }
 .left-panel-header { font-size: 13px; font-weight: 600; color: #262626; margin-bottom: 8px; }
 .field-type-groups { flex: 1; overflow-y: auto; }
 .field-type-group { margin-bottom: 8px; }
 .field-type-label { font-size: 11px; color: #8c8c8c; padding: 2px 0; margin-bottom: 2px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; }
 .field-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 4px; cursor: pointer; transition: background 0.15s; font-size: 12px; }
-.field-item:hover { background: #e6f4ff; }
-.field-item-active { background: #e6f4ff; border: 1px solid #91caff; }
+.field-item:hover { background: var(--product-surface-selected); }
+.field-item-active { background: var(--product-surface-selected); border: 1px solid var(--product-border-strong); }
 .field-type-icon { width: 16px; font-size: 11px; flex-shrink: 0; color: #8c8c8c; text-align: center; }
 .field-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #434343; }
 
 /* 中间画布 */
-.editor-canvas { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #fff; border-right: 1px solid #e8e8e8; overflow: hidden; }
-.canvas-toolbar { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 10px; border-bottom: 1px solid #f0f0f0; flex-shrink: 0; background: #fafafa; }
+.editor-canvas { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--analysis-editor-panel-background); border-right: 1px solid var(--analysis-editor-border); overflow: hidden; }
+.canvas-toolbar { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 10px; border-bottom: 1px solid var(--analysis-editor-inner-border); flex-shrink: 0; background: var(--analysis-editor-control-background); }
 .canvas-title { font-size: 13px; font-weight: 500; color: #262626; margin-left: auto; }
 .canvas-filter-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid #f0f0f0; background: #fffbe6; flex-shrink: 0; }
 .canvas-chart-area { flex: 1; min-height: 0; padding: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.chart-canvas-host { flex: 1; min-height: 0; padding-top: 12px; border: 1px solid transparent; border-radius: 8px; box-sizing: border-box; }
+.chart-canvas-host--dashboard-preview { margin: 10px; padding: 14px; overflow: hidden; }
 .canvas-placeholder { text-align: center; color: #bfbfbf; user-select: none; }
 .canvas-placeholder-text { font-size: 14px; margin: 12px 0 4px; }
 .canvas-placeholder-hint { font-size: 12px; color: #d9d9d9; }
 
 /* 图表配置面板（图表步骤左侧嵌入） */
-.editor-center-chart { display: flex; flex: 1; min-width: 0; min-height: 0; background: #fff; border-right: 1px solid #e8e8e8; overflow: hidden; }
-.chart-config-panel { width: clamp(210px, 14vw, 250px); flex-shrink: 0; border-right: 1px solid #f0f0f0; display: flex; flex-direction: column; overflow: hidden; background: #fafafa; }
-.config-tabs-inline { flex-shrink: 0; }
-.config-tabs-inline :deep(.ant-tabs-nav) { margin-bottom: 0; padding: 0 10px; background: #fff; }
-.config-scroll-inline { padding: 8px; overflow-y: auto; flex: 1; }
+.editor-center-chart { display: flex; flex: 1; min-width: 0; min-height: 0; background: var(--analysis-editor-panel-background); border-right: 1px solid var(--analysis-editor-border); overflow: hidden; }
+.chart-config-panel { width: clamp(190px, 13vw, 250px); flex-shrink: 0; border-right: 1px solid var(--analysis-editor-inner-border); display: flex; flex-direction: column; overflow: hidden; background: var(--analysis-editor-control-background); }
+.config-tabs-inline { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.config-tabs-inline :deep(.ant-tabs-nav) { margin-bottom: 0; padding: 0 10px; background: var(--analysis-editor-control-background); flex-shrink: 0; }
+.config-tabs-inline :deep(.ant-tabs-content-holder) { flex: 1; min-height: 0; overflow: hidden; }
+.config-tabs-inline :deep(.ant-tabs-content) { height: 100%; min-height: 0; }
+.config-tabs-inline :deep(.ant-tabs-tabpane) { height: 100%; min-height: 0; overflow: hidden; }
+.config-tabs-inline :deep(.ant-tabs-tabpane-active) { display: flex; flex-direction: column; }
+.config-scroll-inline { padding: 8px 8px 18px; overflow-y: auto; flex: 1; min-height: 0; box-sizing: border-box; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .chart-preview-area { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 
 /* 右侧处理步骤面板 */
-.editor-right-panel { width: clamp(220px, 15vw, 300px); height: 100%; min-height: 0; max-height: 100%; flex-shrink: 0; background: #fff; border-left: 1px solid #e8e8e8; display: flex; flex-direction: column; overflow: hidden; }
+.editor-right-panel { position: relative; z-index: 6; width: clamp(216px, 14vw, 292px); min-width: 216px; min-height: 0; max-height: 100%; align-self: stretch; flex-shrink: 0; background: var(--analysis-editor-panel-background); border-left: 1px solid var(--analysis-editor-border); display: flex; flex-direction: column; overflow: hidden; }
 
 /* Y字段配置 */
 .yfield-config-item { margin-bottom: 6px; padding: 6px; background: #fafafa; border-radius: 4px; }
@@ -6485,38 +6959,44 @@ watch(currentStepIndex, () => {
 .yfield-mini-label { font-size: 10px; color: #b8b8b8; white-space: nowrap; }
 
 /* Pipeline 处理步骤 */
-.pipeline-section { flex: 1; min-height: 0; height: 100%; border-top: 2px solid #f0f0f0; display: flex; flex-direction: column; overflow: hidden; }
-.pipeline-header { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; font-size: 13px; font-weight: 600; color: #262626; flex-shrink: 0; }
-.pipeline-source { padding: 3px 10px 6px; flex-shrink: 0; }
+.pipeline-section { flex: 1 1 auto; min-height: 0; border-top: 1px solid var(--analysis-editor-inner-border); background: var(--analysis-editor-panel-background); display: flex; flex-direction: column; overflow: hidden; }
+.pipeline-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 9px; font-size: 13px; font-weight: 600; color: #262626; flex-shrink: 0; }
+.pipeline-source { padding: 2px 9px 5px; flex-shrink: 0; }
 .pipeline-source-title { display: flex; align-items: center; justify-content: space-between; }
 .pipeline-source-label { font-size: 11px; color: #8c8c8c; display: block; margin-bottom: 2px; }
 .pipeline-source-node { padding: 6px; border: 1px solid #eef1f5; border-radius: 6px; background: #fafafa; margin-bottom: 6px; }
 .pipeline-source-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
 .pipeline-source-name { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: #5f6b7a; margin-bottom: 4px; }
-.pipeline-source-compact { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 9px; border: 1px solid #e5eaf2; border-radius: 7px; background: #fbfcfe; cursor: pointer; text-align: left; transition: border-color 0.15s, box-shadow 0.15s, background 0.15s; }
-.pipeline-source-compact:hover { border-color: #13b5b1; background: #f6fffd; box-shadow: 0 0 0 2px rgba(19,181,177,0.08); }
+.pipeline-source-compact { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 8px; border: 1px solid #e5eaf2; border-radius: 7px; background: #fbfcfe; cursor: pointer; text-align: left; transition: border-color 0.15s, box-shadow 0.15s, background 0.15s; }
+.pipeline-source-compact:hover { border-color: var(--analysis-editor-accent-border); background: var(--analysis-editor-accent-soft); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.08); }
 .pipeline-source-compact span { font-size: 11px; color: #8c8c8c; }
 .pipeline-source-compact strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #26324a; font-size: 12px; font-weight: 600; }
 .pipeline-source-compact small { color: #98a2b3; font-size: 11px; }
 .source-modal-body { display: flex; flex-direction: column; gap: 12px; }
-.source-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #d9f1ef; border-radius: 8px; background: #f6fffd; color: #4b5b6b; font-size: 12px; line-height: 18px; }
+.source-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--analysis-editor-accent-border); border-radius: 8px; background: var(--analysis-editor-accent-soft); color: #4b5b6b; font-size: 12px; line-height: 18px; }
 .source-modal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-height: 430px; overflow: auto; padding-right: 2px; }
 .source-modal-card { min-width: 0; padding: 10px; border: 1px solid #edf0f5; border-radius: 8px; background: #fff; }
 .source-modal-card-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .source-modal-card-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #26324a; }
 .source-modal-card-title span { color: #98a2b3; font-size: 11px; }
-.pipeline-steps { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 10px 10px; scrollbar-gutter: stable; }
-.pipeline-add-node { width: 20px; height: 20px; margin: 4px auto; display: flex; align-items: center; justify-content: center; border: 1px dashed #13b5b1; border-radius: 50%; color: #0f9f9a; background: #f0fffd; cursor: pointer; font-size: 11px; }
-.pipeline-add-node:hover { background: #dffbf7; border-style: solid; }
-.pipeline-step { display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 7px; cursor: pointer; font-size: 12px; transition: background 0.15s, border-color 0.15s; margin-bottom: 3px; border: 1px solid transparent; flex-wrap: wrap; }
-.pipeline-step:hover { background: #fafafa; border-color: #e8e8e8; }
-.pipeline-step-active { background: #e6f4ff; border-color: #91caff; }
-.pipeline-step-icon { color: #1677ff; font-size: 13px; flex-shrink: 0; width: 16px; }
-.pipeline-step-type { font-weight: 500; color: #1677ff; flex-shrink: 0; font-size: 11px; }
-.pipeline-step-summary { flex: 1; color: #8c8c8c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.pipeline-step-del { flex-shrink: 0; opacity: 0; transition: opacity 0.15s; padding: 0; min-width: 16px; }
+.pipeline-steps { flex: 1 1 auto; min-height: 0; max-height: 100%; overflow-y: auto; overflow-x: hidden; padding: 0 9px 9px; scrollbar-gutter: stable both-edges; overscroll-behavior: contain; }
+.pipeline-insert-control { position: relative; width: 100%; height: 12px; margin: 1px 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--analysis-editor-accent); cursor: pointer; opacity: 0.72; }
+.pipeline-insert-control:hover { opacity: 1; }
+.pipeline-insert-line { width: 100%; height: 1px; border-top: 1px dashed var(--analysis-editor-accent-border); transition: border-color 0.15s; }
+.pipeline-insert-dot { position: absolute; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--analysis-editor-accent-border); border-radius: 50%; background: #fff; font-size: 10px; transform: scale(0.82); transition: transform 0.15s, border-color 0.15s, background 0.15s; }
+.pipeline-insert-control:hover .pipeline-insert-line { border-color: var(--analysis-editor-accent); }
+.pipeline-insert-control:hover .pipeline-insert-dot { transform: scale(1); border-color: var(--analysis-editor-accent); background: var(--analysis-editor-accent-soft); }
+.pipeline-step { display: grid; grid-template-columns: 18px auto minmax(0, 1fr) 18px; align-items: center; gap: 4px 6px; padding: 5px 6px; border-radius: 7px; cursor: pointer; font-size: 12px; transition: background 0.15s, border-color 0.15s; margin-bottom: 3px; border: 1px solid transparent; }
+.pipeline-step:hover { background: var(--product-surface-selected); border-color: var(--product-border-strong); }
+.pipeline-step-active { background: var(--analysis-editor-selected-background); border-color: var(--product-color-primary); }
+.pipeline-step-icon { color: var(--product-color-primary); font-size: 13px; width: 18px; text-align: center; }
+.pipeline-step-type { font-weight: 500; color: var(--product-color-primary); font-size: 11px; white-space: nowrap; }
+.pipeline-step-chart-type { grid-column: 2; grid-row: 2; max-width: 82px; padding: 1px 5px; border: 1px solid var(--analysis-editor-accent-border); border-radius: 999px; background: var(--analysis-editor-accent-soft); color: var(--analysis-editor-accent); font-size: 10px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-step-chart-type + .pipeline-step-summary { grid-column: 3; grid-row: 1 / span 2; }
+.pipeline-step-summary { min-width: 0; color: #8c8c8c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.pipeline-step-del { opacity: 0; transition: opacity 0.15s; padding: 0; min-width: 16px; }
 .pipeline-step:hover .pipeline-step-del { opacity: 1; }
-.pipeline-step-input { display: none; width: calc(100% - 22px); margin-left: 22px; margin-top: 3px; }
+.pipeline-step-input { grid-column: 2 / -1; display: none; width: 100%; margin-top: 2px; }
 .pipeline-step-active .pipeline-step-input,
 .pipeline-step:hover .pipeline-step-input { display: block; }
 
@@ -6530,17 +7010,17 @@ watch(currentStepIndex, () => {
 
 /* 字段映射区 */
 .mapping-slot-card { padding: 7px; background: #f7f8fb; border: 1px solid #eef1f5; border-radius: 8px; margin-bottom: 8px; }
-.mapping-slot-card-primary { background: #f6fffb; border-color: #c7f0e8; }
+.mapping-slot-card-primary { background: var(--analysis-editor-accent-soft); border-color: var(--analysis-editor-accent-border); }
 .mapping-slot-card-line { background: #fffaf2; border-color: #ffe1b3; }
 .mapping-slot-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 7px; font-size: 12px; font-weight: 600; color: #354052; }
 .mapping-slot-header span:last-child { font-size: 11px; font-weight: 400; color: #8c8c8c; }
 .drop-slot { min-height: 38px; display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #fff; border: 1px dashed #cfd8e3; border-radius: 6px; transition: border-color 0.15s, background 0.15s, box-shadow 0.15s; }
 .drop-slot:hover,
-.drop-slot-active { background: #eefcff; border-color: #13b5b1; box-shadow: 0 0 0 2px rgba(19, 181, 177, 0.12); }
+.drop-slot-active { background: var(--analysis-editor-accent-soft); border-color: var(--analysis-editor-accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12); }
 .drop-slot-add { justify-content: center; min-height: 34px; margin-top: 4px; }
 .slot-placeholder { color: #98a2b3; font-size: 12px; }
 .slot-field-pill { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 145px; padding: 4px 8px; border-radius: 5px; background: #dbe4ff; color: #243b7a; font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slot-field-pill-measure { background: #c7f1ea; color: #155e59; }
+.slot-field-pill-measure { background: var(--analysis-editor-accent-soft); color: var(--analysis-editor-accent); }
 .slot-field-icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; background: rgba(255,255,255,0.65); font-size: 11px; flex-shrink: 0; }
 .field-mapping-card { padding: 7px; background: #fff; border-radius: 6px; margin-bottom: 6px; border: 1px solid #dceeea; }
 .field-mapping-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 6px; }
@@ -6548,6 +7028,26 @@ watch(currentStepIndex, () => {
 .field-mapping-row { display: flex; gap: 4px; margin-bottom: 4px; }
 .field-mapping-extras { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .field-mapping-extras-block { margin-top: 6px; }
+.measure-card-summary { min-width: 0; padding: 5px 7px; border-radius: 6px; background: #f8fafc; color: #5f6b7a; font-size: 11px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.measure-card-summary-block { margin-top: 6px; }
+.measure-card-formula { margin-top: 5px; padding: 5px 7px; border: 1px solid #e8f2ff; border-radius: 6px; background: #f8fbff; color: #26324a; font-family: Consolas, Monaco, monospace; font-size: 11px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.measure-card-warning { margin-top: 5px; padding: 5px 7px; border: 1px solid #ffe2a8; border-radius: 6px; background: #fff7e6; color: #ad6800; font-size: 11px; line-height: 16px; }
+.metric-config-card { margin-bottom: 8px; padding: 8px; border: 1px solid #e8edf4; border-radius: 9px; background: #fbfcfe; }
+.metric-rule-list { display: grid; gap: 6px; margin-top: 7px; }
+.metric-rule-row { display: grid; grid-template-columns: 82px minmax(62px, 1fr) 32px 74px auto auto; gap: 5px; align-items: center; color: #637083; font-size: 11px; }
+.metric-rule-row:has(.metric-rule-operator :deep(.ant-select-selection-item[title="区间"])) { grid-template-columns: 82px minmax(52px, 1fr) auto minmax(52px, 1fr) 32px 74px auto auto; }
+.metric-rule-color { width: 32px; min-width: 32px; padding: 1px; }
+.metric-rule-icon { width: 74px; }
+.measure-config-body { display: flex; flex-direction: column; gap: 12px; max-height: 66vh; overflow: auto; padding-right: 4px; }
+.measure-config-section { border: 1px solid #edf0f5; border-radius: 8px; background: #fff; padding: 10px; }
+.measure-config-section-title { margin-bottom: 8px; color: #26324a; font-size: 12px; font-weight: 600; }
+.measure-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.measure-config-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 8px; color: #5f6b7a; font-size: 12px; }
+.measure-config-row:last-child { margin-bottom: 0; }
+.measure-formula-preview { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; padding: 8px; border: 1px solid #e8f2ff; border-radius: 7px; background: #f8fbff; color: #5f6b7a; font-size: 12px; }
+.measure-formula-preview code { color: #26324a; font-family: Consolas, Monaco, monospace; white-space: normal; word-break: break-word; }
+.measure-config-warning { margin-top: 8px; padding: 7px 9px; border: 1px solid #ffe2a8; border-radius: 7px; background: #fff7e6; color: #ad6800; font-size: 12px; line-height: 18px; }
+.measure-config-empty { padding: 7px 9px; border-radius: 7px; background: #f8fafc; color: #8c98a8; font-size: 12px; }
 .axis-name-caption { margin: 0 0 6px; color: #26324a; font-size: 12px; font-weight: 600; }
 .axis-name-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 8px; padding: 8px; border: 1px solid #e8f2ff; border-radius: 8px; background: #f8fbff; }
 .axis-unit-warning { color: #ad6800; background: #fff7e6; border: 1px solid #ffe2a8; border-radius: 6px; padding: 5px 7px; font-size: 11px; line-height: 17px; }
@@ -6601,7 +7101,7 @@ watch(currentStepIndex, () => {
 .empty-config-hint { color: #98a2b3; font-size: 12px; padding: 6px 0; }
 .filter-condition-card { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #e8edf3; background: #fff; border-radius: 6px; flex-wrap: wrap; }
 .merge-updown-config { display: flex; flex-direction: column; gap: 14px; }
-.merge-updown-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid #d9f1ef; background: #f6fffd; border-radius: 8px; }
+.merge-updown-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--analysis-editor-accent-border); background: var(--analysis-editor-accent-soft); border-radius: 8px; }
 .merge-updown-head strong { display: block; color: #26324a; font-size: 14px; }
 .merge-updown-head small { display: block; margin-top: 4px; color: #5f6b7a; line-height: 18px; }
 .merge-updown-table { border: 1px solid #edf0f5; border-radius: 8px; overflow: hidden; }
@@ -6714,8 +7214,8 @@ watch(currentStepIndex, () => {
 .group-field-token { display: inline-flex; align-items: center; gap: 4px; max-width: 280px; padding: 2px 4px 2px 0; border: 1px solid #d9ecff; border-radius: 7px; background: #f7fbff; }
 .group-field-token :deep(.ant-tag) { max-width: 168px; margin-inline-end: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-date-granularity { width: 76px; flex-shrink: 0; }
-.group-date-granularity :deep(.ant-select-selector) { height: 22px !important; min-height: 22px !important; padding: 0 6px !important; border-color: #b7ebd8 !important; background: #f6fffb !important; }
-.group-date-granularity :deep(.ant-select-selection-item) { line-height: 20px !important; color: #0f766e; font-size: 11px; }
+.group-date-granularity :deep(.ant-select-selector) { height: 22px !important; min-height: 22px !important; padding: 0 6px !important; border-color: var(--analysis-editor-accent-border) !important; background: var(--analysis-editor-input-background) !important; }
+.group-date-granularity :deep(.ant-select-selection-item) { line-height: 20px !important; color: var(--analysis-editor-accent); font-size: 11px; }
 .group-aggregation-list { align-items: stretch; flex-direction: column; }
 .aggregation-card { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .merge-summary-panel { flex: 0 0 auto; max-height: min(27vh, 230px); padding: 10px 12px; border-bottom: 1px solid #edf0f5; background: #fbfcfe; display: flex; flex-direction: column; gap: 8px; overflow: hidden; transition: max-height 0.18s ease, flex-basis 0.18s ease, padding 0.18s ease; }
@@ -6726,7 +7226,7 @@ watch(currentStepIndex, () => {
 .merge-summary-list { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
 .merge-summary-collapsed { max-height: 52px; padding-top: 8px; padding-bottom: 8px; overflow: hidden; }
 .merge-summary-expanded { max-height: min(45vh, 420px); }
-.merge-relation-summary { border: 1px solid #d9f1ef; background: #f6fffd; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+.merge-relation-summary { border: 1px solid var(--analysis-editor-accent-border); background: var(--analysis-editor-accent-soft); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
 .merge-summary-title { display: flex; align-items: center; gap: 8px; color: #26324a; min-width: 0; }
 .merge-summary-title span,
 .merge-summary-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6736,15 +7236,15 @@ watch(currentStepIndex, () => {
 .merge-picker-side { padding: 16px; border-right: 1px solid #e8edf3; background: #f7f9fc; display: flex; flex-direction: column; gap: 10px; }
 .merge-picker-title { color: #26324a; font-weight: 700; margin-bottom: 4px; }
 .merge-mode-card { width: 100%; min-height: 78px; display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px; border: 1px solid #d8e0ec; background: #fff; border-radius: 8px; color: #26324a; cursor: pointer; transition: border-color .18s, box-shadow .18s, background .18s; }
-.merge-mode-card:hover, .merge-mode-card.active { border-color: #0f9f9a; background: #f2fffd; box-shadow: 0 0 0 2px rgba(15, 159, 154, .08); }
+.merge-mode-card:hover, .merge-mode-card.active { border-color: var(--analysis-editor-accent); background: var(--analysis-editor-accent-soft); box-shadow: 0 0 0 2px rgba(37, 99, 235, .08); }
 .merge-mode-card-disabled { opacity: .78; }
-.merge-mode-icon { width: 32px; height: 32px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; background: #e7f7f5; color: #0f9f9a; font-weight: 700; flex-shrink: 0; }
+.merge-mode-icon { width: 32px; height: 32px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; background: var(--analysis-editor-accent-soft); color: var(--analysis-editor-accent); font-weight: 700; flex-shrink: 0; }
 .merge-mode-card strong { display: block; font-size: 14px; line-height: 20px; }
 .merge-mode-card small { display: block; margin-top: 3px; color: #5f6b7a; line-height: 18px; }
 .merge-picker-note { margin-top: auto; padding: 10px; border-radius: 8px; background: #fff7e6; color: #8a5a00; font-size: 12px; line-height: 18px; border: 1px solid #ffe2a8; }
 .merge-picker-main { min-width: 0; display: flex; flex-direction: column; background: #fff; }
-.merge-source-hint { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid #e8edf3; background: #f6fffd; color: #5f6b7a; font-size: 12px; }
-.merge-source-hint strong { color: #0f766e; font-size: 13px; }
+.merge-source-hint { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid #e8edf3; background: var(--analysis-editor-accent-soft); color: #5f6b7a; font-size: 12px; }
+.merge-source-hint strong { color: var(--analysis-editor-accent); font-size: 13px; }
 .merge-source-hint small { color: #8c98a8; }
 .merge-picker-toolbar { flex-shrink: 0; padding: 14px 16px; display: flex; align-items: flex-end; gap: 12px; border-bottom: 1px solid #e8edf3; background: #fbfcfe; }
 .merge-picker-toolbar label { display: flex; flex-direction: column; gap: 6px; color: #5f6b7a; font-size: 12px; font-weight: 600; }
@@ -6764,12 +7264,12 @@ watch(currentStepIndex, () => {
 .merge-modal-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; color: #5f6b7a; font-size: 12px; }
 .merge-result-name-row { display: grid; grid-template-columns: 72px minmax(220px, 340px); align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 10px; background: #f8fafc; border: 1px solid #edf0f5; border-radius: 8px; color: #5f6b7a; font-size: 12px; }
 .merge-modal-source-title { margin: 10px 0 8px; color: #8c98a8; font-size: 12px; font-weight: 600; }
-.merge-source-select { padding: 10px; border: 1px solid #d9f1ef; background: #f6fffd; border-radius: 8px; }
+.merge-source-select { padding: 10px; border: 1px solid var(--analysis-editor-accent-border); background: var(--analysis-editor-accent-soft); border-radius: 8px; }
 .merge-source-select small { display: block; margin-top: 6px; color: #5f6b7a; line-height: 18px; }
 .merge-add-relation-btn { color: #2563eb; background: #fff; border-color: #bfd4ff; box-shadow: none; }
 .merge-add-relation-btn:hover { color: #1d4ed8; background: #f8fbff; border-color: #7aa7ff; }
 .merge-table-node { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; cursor: pointer; color: #26324a; }
-.merge-table-node:hover, .merge-table-node.active { background: #e9fbf8; color: #0f9f9a; }
+.merge-table-node:hover, .merge-table-node.active { background: var(--analysis-editor-accent-soft); color: var(--analysis-editor-accent); }
 .merge-table-button { width: 100%; border: none; background: transparent; text-align: left; }
 .merge-table-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
 .merge-empty-config { height: 360px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border: 1px dashed #d8e0ec; border-radius: 8px; background: #fbfcfe; }
@@ -6823,6 +7323,288 @@ watch(currentStepIndex, () => {
 .step-preview-table :deep(.ant-table),
 .field-setting-preview :deep(.ant-table) { max-width: 100%; }
 
+/* White editor workspace shell */
+.analysis-editor {
+  box-sizing: border-box;
+  gap: 0;
+  padding: 0;
+  background: var(--analysis-editor-page-background);
+  color: var(--analysis-editor-text-primary);
+}
+
+.editor-topbar {
+  height: 42px;
+  padding: 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--analysis-editor-border);
+  border-radius: 0;
+  background: var(--analysis-editor-panel-background);
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+}
+
+.topbar-title {
+  color: var(--analysis-editor-text-primary);
+  font-weight: 700;
+}
+
+.editor-body {
+  gap: 0;
+}
+
+.editor-left-panel,
+.editor-center-chart,
+.editor-canvas,
+.editor-right-panel {
+  border-color: var(--analysis-editor-border);
+  border-radius: 0;
+  background: var(--analysis-editor-panel-background);
+  box-shadow: none;
+}
+
+.editor-left-panel,
+.chart-config-panel,
+.editor-right-panel {
+  padding: 10px;
+}
+
+.chart-config-panel,
+.pipeline-section,
+.step-workspace,
+.field-setting-list,
+.merge-modal-aside,
+.merge-picker-side,
+.merge-picker-main,
+.merge-modal-main {
+  border-color: var(--analysis-editor-inner-border);
+  background: var(--analysis-editor-control-background);
+}
+
+.chart-config-panel {
+  border-right: 1px solid var(--analysis-editor-inner-border);
+  border-radius: 4px 0 0 4px;
+}
+
+.config-tabs-inline :deep(.ant-tabs-nav),
+.canvas-toolbar,
+.field-setting-toolbar,
+.step-config-strip,
+.group-config-panel,
+.merge-summary-panel,
+.merge-picker-toolbar,
+.merge-preview-toolbar {
+  border-color: var(--analysis-editor-inner-border);
+  background: var(--analysis-editor-control-background);
+}
+
+.canvas-filter-bar,
+.merge-updown-head,
+.merge-source-hint,
+.merge-source-select,
+.source-modal-head {
+  border-color: var(--product-border-strong);
+  background: var(--analysis-editor-selected-background);
+  color: var(--product-text-secondary);
+}
+
+.left-panel-header,
+.canvas-title,
+.pipeline-header,
+.config-title,
+.config-section-title,
+.step-canvas-title,
+.mapping-slot-header,
+.merge-picker-title,
+.merge-picker-subtitle,
+.merge-preview-title strong,
+.merge-summary-toolbar-title strong,
+.merge-summary-title,
+.merge-updown-head strong,
+.measure-config-section-title,
+.axis-name-caption,
+.field-setting-name,
+.formula-text {
+  color: var(--analysis-editor-text-primary);
+}
+
+.field-type-label,
+.field-type-icon,
+.pipeline-source-label,
+.pipeline-step-summary,
+.mapping-slot-header span:last-child,
+.mini-label,
+.formula-label,
+.merge-preview-title small,
+.merge-summary-toolbar-title small,
+.merge-summary-line,
+.merge-picker-toolbar label,
+.merge-config-grid label,
+.field-setting-count,
+.field-setting-switch-text,
+.slot-placeholder {
+  color: var(--analysis-editor-text-muted);
+}
+
+.field-name,
+.pipeline-source-name,
+.pipeline-source-compact strong,
+.source-modal-card-title strong,
+.merge-mode-card,
+.merge-table-node,
+.measure-card-summary,
+.measure-config-row,
+.merge-modal-toolbar,
+.merge-result-name-row {
+  color: var(--analysis-editor-text-secondary);
+}
+
+.field-item,
+.pipeline-step,
+.color-preset-item,
+.field-setting-item,
+.merge-table-node {
+  border: 1px solid transparent;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+
+.field-item:hover,
+.field-item-active,
+.pipeline-step:hover,
+.pipeline-step-active,
+.color-preset-item:hover,
+.field-setting-item:hover,
+.merge-table-node:hover,
+.merge-table-node.active,
+.formula-inline-bar:hover {
+  border-color: var(--product-border-strong);
+  background: var(--analysis-editor-selected-background);
+  color: var(--product-color-primary);
+  box-shadow: inset 0 0 0 1px var(--analysis-editor-border);
+}
+
+.pipeline-step-icon,
+.pipeline-step-type,
+.field-mapping-index,
+.formula-edit-icon,
+.merge-add-relation-btn,
+.drill-link {
+  color: var(--product-color-primary);
+}
+
+.pipeline-step-active,
+.field-item-active,
+.drop-slot-active,
+.merge-mode-card:hover,
+.merge-mode-card.active {
+  border-color: var(--product-color-primary);
+  background: var(--analysis-editor-selected-background);
+  box-shadow: 0 0 0 2px var(--product-focus-ring);
+}
+
+.pipeline-source-node,
+.pipeline-source-compact,
+.source-modal-card,
+.agg-item,
+.mapping-slot-card,
+.drop-slot,
+.field-mapping-card,
+.measure-card-summary,
+.metric-config-card,
+.measure-config-section,
+.measure-formula-preview,
+.measure-config-empty,
+.axis-name-grid,
+.step-workspace,
+.filter-condition-card,
+.merge-updown-table,
+.merge-summary-toolbar,
+.merge-relation-summary,
+.merge-picker-body,
+.merge-mode-card,
+.merge-preview-empty,
+.merge-modal-body,
+.merge-result-name-row,
+.merge-config-card,
+.merge-empty-config,
+.formula-inline-bar {
+  border-color: var(--analysis-editor-inner-border);
+  background: var(--analysis-editor-list-background);
+}
+
+.mapping-slot-card-primary,
+.slot-field-pill-measure,
+.merge-mode-icon,
+.pipeline-step-chart-type,
+.slot-field-pill {
+  border-color: var(--product-border-strong);
+  background: var(--product-surface-selected);
+  color: var(--product-text-primary);
+}
+
+.mapping-slot-card-line,
+.measure-card-warning,
+.measure-config-warning,
+.axis-unit-warning,
+.merge-picker-note {
+  border-color: var(--product-color-warning);
+  background: var(--product-color-warning-soft);
+  color: var(--product-color-warning);
+}
+
+.drop-slot:hover,
+.drop-slot-active {
+  background: var(--analysis-editor-selected-background);
+  border-color: var(--product-color-primary);
+  box-shadow: 0 0 0 2px var(--product-focus-ring);
+}
+
+.canvas-chart-area,
+.field-setting-preview,
+.step-preview-table,
+.merge-picker-preview,
+.merge-picker-fields {
+  background: transparent;
+}
+
+.step-preview-table :deep(.ant-table),
+.field-setting-preview :deep(.ant-table),
+.canvas-chart-area :deep(.ant-table) {
+  border-color: var(--analysis-editor-inner-border);
+  background: var(--analysis-editor-list-background);
+}
+
+.step-preview-table :deep(.ant-table-thead > tr > th),
+.field-setting-preview :deep(.ant-table-thead > tr > th),
+.canvas-chart-area :deep(.ant-table-thead > tr > th) {
+  background: var(--analysis-editor-table-header-background);
+  color: var(--product-text-secondary);
+}
+
+.step-preview-table :deep(.ant-table-tbody > tr > td),
+.field-setting-preview :deep(.ant-table-tbody > tr > td),
+.canvas-chart-area :deep(.ant-table-tbody > tr > td) {
+  background: var(--analysis-editor-list-background);
+  color: var(--product-text-primary);
+  border-color: var(--analysis-editor-inner-border);
+}
+
+.editor-canvas :deep(.ant-empty-description),
+.editor-center-chart :deep(.ant-empty-description),
+.editor-left-panel :deep(.ant-empty-description) {
+  color: var(--product-text-muted);
+}
+
+.canvas-placeholder,
+.canvas-placeholder-hint {
+  color: var(--product-text-muted);
+}
+
+.field-type-native-select,
+.field-format-native-select {
+  border-color: var(--analysis-editor-inner-border);
+  background: var(--analysis-editor-panel-background);
+  color: var(--analysis-editor-text-primary);
+}
+
 @media (max-width: 1440px) {
   .topbar-title { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .editor-left-panel { width: 160px; padding: 8px; }
@@ -6832,11 +7614,13 @@ watch(currentStepIndex, () => {
 }
 
 @media (max-width: 1180px) {
+  .editor-body { overflow-x: auto; }
+  .editor-center-chart { min-width: 680px; }
   .editor-left-panel { width: 140px; }
-  .chart-config-panel { width: 204px; }
-  .editor-right-panel { width: 232px; }
+  .chart-config-panel { width: 200px; }
+  .editor-right-panel { width: 220px; }
   .canvas-toolbar { padding: 5px 8px; flex-wrap: wrap; }
-  .config-scroll-inline { padding: 7px; }
+  .config-scroll-inline { padding: 7px 7px 16px; }
 }
 
 @media (max-width: 900px) {
@@ -6845,11 +7629,11 @@ watch(currentStepIndex, () => {
   }
 
   .chart-config-panel {
-    width: 180px;
+    width: 190px;
   }
 
   .editor-right-panel {
-    width: 190px;
+    width: 200px;
   }
 
   .canvas-toolbar {
@@ -6859,6 +7643,27 @@ watch(currentStepIndex, () => {
   .config-tabs-inline :deep(.ant-tabs-nav) {
     padding: 0 6px;
   }
+}
+
+@media (max-height: 760px) {
+  .editor-topbar { height: 36px; padding: 0 10px; }
+  .canvas-toolbar { min-height: 30px; padding: 4px 8px; }
+  .config-scroll-inline { padding: 6px 6px 16px; }
+  .pipeline-header { padding: 5px 8px; }
+  .pipeline-source { padding: 1px 8px 4px; }
+  .pipeline-source-title { margin-bottom: 0; }
+  .pipeline-source-compact { padding: 4px 7px; }
+  .pipeline-source-compact small { display: none; }
+  .pipeline-steps { padding: 0 8px 7px; }
+  .pipeline-insert-control { height: 9px; margin: 0; }
+  .pipeline-insert-dot { width: 14px; height: 14px; }
+  .pipeline-step { padding: 4px 6px; margin-bottom: 2px; }
+  .pipeline-step-input { margin-top: 1px; }
+  .config-section { margin-bottom: 7px; }
+  .config-section-title { margin-bottom: 4px; padding-bottom: 3px; }
+  .mapping-slot-card { padding: 6px; margin-bottom: 6px; }
+  .drop-slot { min-height: 32px; padding: 5px 7px; }
+  .canvas-chart-area { padding: 6px; }
 }
 
 </style>

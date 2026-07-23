@@ -14,12 +14,20 @@ export interface PermissionFunction {
   status: string;
 }
 
+export interface SubjectRef {
+  type: string;
+  id: string;
+  displayName: string;
+  secondaryLabel: string;
+}
+
 export interface DashboardAccessRule {
   id: string;
   dashboardId: string;
   subjectType: string;
-  subjectId: number;
+  subjectId: string;
   subjectName: string;
+  subject: SubjectRef;
   status: string;
   createdAt: string;
 }
@@ -30,6 +38,7 @@ export interface FieldRule {
   fieldCode: string;
   subjectType: string;
   subjectId: string;
+  subject: SubjectRef;
   accessType: string;
   maskPattern?: string | null;
   status: string;
@@ -39,11 +48,6 @@ export interface FieldRule {
 export interface RolePermissionPayload {
   roleId: string;
   permissionCodes: string[];
-}
-
-export interface PermissionPreviewQuery {
-  userId: string;
-  dashboardId: string;
 }
 
 // ---- 功能权限 ----
@@ -85,8 +89,15 @@ export async function listDashboardAccessRules(dashboardId?: string): Promise<Da
   return await get<DashboardAccessRule[]>('/api/admin/dashboard-access-rules');
 }
 
-export async function createDashboardAccessRule(data: Partial<DashboardAccessRule>): Promise<DashboardAccessRule> {
-  return await post<DashboardAccessRule>(`/api/admin/dashboards/${data.dashboardId}/access-rules`, data);
+export async function createDashboardAccessRule(data: {
+  dashboardId: string;
+  subjectType: string;
+  subjectId: string;
+}): Promise<DashboardAccessRule> {
+  return await post<DashboardAccessRule>(`/api/admin/dashboards/${data.dashboardId}/access-rules`, {
+    subjectType: data.subjectType,
+    subjectId: data.subjectId,
+  });
 }
 
 export async function deleteDashboardAccessRule(id: string): Promise<void> {
@@ -109,11 +120,6 @@ export async function deleteFieldRule(id: string): Promise<void> {
   return await del(`/api/admin/field-rules/${id}`);
 }
 
-// ---- 权限预览 ----
-export async function previewPermission(query: PermissionPreviewQuery): Promise<{ allowed: boolean; details: string }> {
-  return await get<{ allowed: boolean; details: string }>('/api/admin/permission-preview', { ...query });
-}
-
 export interface RowPermissionRule {
   id: string;
   ruleName: string;
@@ -125,10 +131,7 @@ export interface RowPermissionRule {
     dashboardId?: string;
     chartId?: string;
   };
-  subject: {
-    type: string;
-    id: string;
-  };
+  subject: SubjectRef;
   filter: {
     fieldCode: string;
     operator: string;
@@ -146,7 +149,7 @@ export interface RowPermissionRulePayload {
   ruleName: string;
   enabled: boolean;
   scope: RowPermissionRule['scope'];
-  subject: RowPermissionRule['subject'];
+  subject: Pick<SubjectRef, 'type' | 'id'>;
   filter: RowPermissionRule['filter'];
   priority?: number;
 }
@@ -162,12 +165,44 @@ export interface RowPermissionPreviewPayload {
   fieldMap?: Record<string, string>;
 }
 
-export interface RowPermissionPreviewResult {
+interface PermissionPreviewBase {
   whereSql: string;
   params: unknown[];
-  matchedRules: Array<{ ruleId: string; ruleName: string; reason: string }>;
+  matchedRules: Array<{
+    id: string;
+    name: string;
+    ruleId: string;
+    ruleName: string;
+    reason: string;
+  }>;
   denied: boolean;
 }
+
+export type PermissionPreviewState =
+  | (PermissionPreviewBase & {
+      kind: 'unrestricted';
+      message: '当前用户无行级限制';
+      matchedRules: [];
+      denied: false;
+    })
+  | (PermissionPreviewBase & {
+      kind: 'restricted';
+      message: string;
+      denied: false;
+    })
+  | (PermissionPreviewBase & {
+      kind: 'denied';
+      message: string;
+      denied: true;
+    })
+  | (PermissionPreviewBase & {
+      kind: 'error';
+      message: string;
+      matchedRules: [];
+      denied: true;
+    });
+
+export type RowPermissionPreviewResult = PermissionPreviewState;
 
 export async function listRowPermissionRules(params?: {
   datasetId?: string;

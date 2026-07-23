@@ -8,6 +8,7 @@ import {
   UserEntity,
   CommonStatus,
   PermissionEntity,
+  RoleEntity,
   RolePermissionRelEntity,
   UserRoleRelEntity,
 } from '../../database';
@@ -22,6 +23,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     @Optional()
     @InjectRepository(UserRoleRelEntity)
     private readonly userRoleRelRepository?: Repository<UserRoleRelEntity>,
+    @Optional()
+    @InjectRepository(RoleEntity)
+    private readonly roleRepository?: Repository<RoleEntity>,
     @Optional()
     @InjectRepository(RolePermissionRelEntity)
     private readonly rolePermissionRelRepository?: Repository<RolePermissionRelEntity>,
@@ -63,12 +67,17 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   private async resolvePermissionCodes(userId: string, adminLevel: string) {
     if (adminLevel === 'super_admin') return ['*'];
-    if (!this.userRoleRelRepository || !this.rolePermissionRelRepository || !this.permissionRepository) {
+    if (!this.userRoleRelRepository || !this.roleRepository || !this.rolePermissionRelRepository || !this.permissionRepository) {
       return [];
     }
 
     const roleRels = await this.userRoleRelRepository.find({ where: { userId } });
-    const roleIds = [...new Set(roleRels.map((item) => item.roleId).filter(Boolean))];
+    const relatedRoleIds = [...new Set(roleRels.map((item) => item.roleId).filter(Boolean))];
+    if (!relatedRoleIds.length) return [];
+    const activeRoles = await this.roleRepository.find({
+      where: { id: In(relatedRoleIds), status: CommonStatus.ACTIVE },
+    } as any);
+    const roleIds = activeRoles.map((role) => role.id);
     if (!roleIds.length) return [];
 
     const rolePermissionRels = await this.rolePermissionRelRepository.find({

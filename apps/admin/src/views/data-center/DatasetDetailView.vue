@@ -1,18 +1,19 @@
 <template>
   <div class="dataset-detail">
-    <!-- Header -->
-    <div class="detail-header">
-      <a-button type="text" @click="goBack"><ArrowLeftOutlined /> 返回数据中心</a-button>
-      <a-divider type="vertical" />
-      <DatabaseOutlined class="header-icon" />
-      <span class="header-title">{{ dataset?.datasetName || '加载中...' }}</span>
-      <a-tag v-if="dataset" :color="dataset.status === 'active' ? 'green' : 'default'">
-        {{ dataset.status === 'active' ? '正常' : '草稿' }}
-      </a-tag>
-    </div>
+    <PageHeader
+      :title="dataset?.datasetName || '数据集详情'"
+      description="查看数据概览、样例数据、字段目录和质量检查结果"
+    >
+      <template #actions>
+        <a-button @click="goBack"><ArrowLeftOutlined /> 返回数据中心</a-button>
+        <a-tag v-if="dataset" :color="dataset.status === 'active' ? 'green' : 'default'">
+          {{ dataset.status === 'active' ? '正常' : '草稿' }}
+        </a-tag>
+      </template>
+    </PageHeader>
 
-    <!-- Tab bar -->
-    <a-card :bordered="false" class="detail-card">
+    <PageStatePanel :state="pageState" @retry="loadDatasetDetail" @login="handleLogin">
+      <a-card :bordered="false" class="detail-card">
       <a-tabs v-model:activeKey="activeTab" size="large">
         <!-- Tab 1: 数据概览 -->
         <a-tab-pane key="overview" tab="数据概览">
@@ -21,16 +22,24 @@
               <!-- 基础统计 -->
               <a-row :gutter="16">
                 <a-col :span="6">
-                  <a-statistic title="数据表数" :value="stats.tableCount" prefix="TableOutlined" />
+                  <a-statistic title="数据表数" :value="stats.tableCount">
+                    <template #prefix><TableOutlined /></template>
+                  </a-statistic>
                 </a-col>
                 <a-col :span="6">
-                  <a-statistic title="总行数" :value="stats.totalRows" prefix="FileTextOutlined" />
+                  <a-statistic title="总行数" :value="stats.totalRows">
+                    <template #prefix><FileTextOutlined /></template>
+                  </a-statistic>
                 </a-col>
                 <a-col :span="6">
-                  <a-statistic title="字段数" :value="stats.fieldCount" prefix="ApartmentOutlined" />
+                  <a-statistic title="字段数" :value="stats.fieldCount">
+                    <template #prefix><ApartmentOutlined /></template>
+                  </a-statistic>
                 </a-col>
                 <a-col :span="6">
-                  <a-statistic title="数据覆盖" :value="stats.rowCount" suffix="行" />
+                  <a-statistic title="数据覆盖" :value="stats.rowCount" suffix="行">
+                    <template #prefix><DatabaseOutlined /></template>
+                  </a-statistic>
                 </a-col>
               </a-row>
 
@@ -43,10 +52,10 @@
 
               <!-- 表清单 -->
               <a-card title="数据表清单" size="small" style="margin-top:16px">
-                <a-table :data-source="stats.tables" :columns="tableColumns" :pagination="false" row-key="name" size="small">
+                <a-table class="product-table" :data-source="stats.tables" :columns="tableColumns" :pagination="false" row-key="name" size="small">
                   <template #bodyCell="{ column, record }">
                     <template v-if="column.key === 'name'">
-                      <TableOutlined style="color:#1677ff;margin-right:6px" />
+                      <TableOutlined class="table-name-icon" />
                       <a @click="activeTab='browse';selectedTableName=record.name">{{ record.name }}</a>
                     </template>
                   </template>
@@ -58,7 +67,7 @@
 
         <!-- Tab 2: 数据浏览 -->
         <a-tab-pane key="browse" tab="数据浏览">
-          <div class="browse-toolbar">
+          <div class="browse-toolbar product-filter-bar">
             <a-select v-model:value="selectedTableName" style="width:280px" placeholder="选择数据表" @change="loadBrowseData">
               <a-select-option v-for="t in browseTables" :key="t" :value="t">{{ t }}</a-select-option>
             </a-select>
@@ -67,6 +76,7 @@
             <a-button size="small" @click="loadBrowseData" :loading="browseLoading" style="margin-left:8px">刷新</a-button>
           </div>
           <a-table
+            class="product-table"
             :data-source="browseRows"
             :columns="browseColumns"
             :loading="browseLoading"
@@ -85,7 +95,7 @@
         <!-- Tab 3: 字段目录 -->
         <a-tab-pane key="fields" tab="字段目录">
           <a-spin :spinning="fieldsLoading">
-            <a-table :data-source="fieldList" :columns="fieldColumns" :pagination="false" row-key="physicalFieldName" size="small">
+            <a-table class="product-table" :data-source="fieldList" :columns="fieldColumns" :pagination="false" row-key="physicalFieldName" size="small">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'type'">
                   <a-tag :color="getFieldTypeColor(record.fieldType)">{{ record.fieldType }}</a-tag>
@@ -110,7 +120,7 @@
               <a-card v-for="check in qualityChecks" :key="check.table" size="small" style="margin-bottom:12px" :title="check.table">
                 <a-row :gutter="12">
                   <a-col :span="8" v-for="item in check.checks" :key="item.label">
-                    <a-statistic :title="item.label" :value="item.value" :suffix="item.suffix" :value-style="{ color: item.status === 'warn' ? '#faad14' : item.status === 'error' ? '#ff4d4f' : '#52c41a' }" />
+                    <a-statistic :title="item.label" :value="item.value" :suffix="item.suffix" :value-style="{ color: item.status === 'warn' ? 'var(--product-color-warning)' : item.status === 'error' ? 'var(--product-color-danger)' : 'var(--product-color-positive)' }" />
                   </a-col>
                 </a-row>
               </a-card>
@@ -118,7 +128,8 @@
           </a-spin>
         </a-tab-pane>
       </a-tabs>
-    </a-card>
+      </a-card>
+    </PageStatePanel>
   </div>
 </template>
 
@@ -133,12 +144,25 @@ import { getDataset, getDatasetPreview, getDatasetFields, queryDataset } from '@
 import type { Dataset, DatasetField, DatasetPreview } from '@/types/data-center'
 import dayjs from 'dayjs'
 import { formatFieldValue } from '@/utils/fieldFormat'
+import PageHeader from '../components/PageHeader.vue'
+import PageStatePanel from '@shared/components/PageStatePanel.vue'
+import { resolvePageState } from '@shared/pageState'
 
 const route = useRoute()
 const router = useRouter()
 const datasetId = computed(() => route.params.id as string)
 const activeTab = ref('overview')
 const dataset = ref<Dataset | null>(null)
+const detailLoading = ref(true)
+const detailError = ref<unknown>()
+const pageState = computed(() => resolvePageState({
+  pending: detailLoading.value,
+  authorized: Boolean(localStorage.getItem('accessToken')),
+  error: detailError.value,
+  itemCount: dataset.value ? 1 : 0,
+  emptyTitle: '未找到数据集',
+  emptyDescription: '该数据集可能已删除，请返回数据中心重新选择',
+}))
 
 type DatasetDetailCache = {
   dataset?: Dataset | null
@@ -188,15 +212,29 @@ const allBrowseRows = ref<Record<string,unknown>[]>([])
 // ---- Fields ----
 const fieldsLoading = ref(false)
 const fieldList = ref<(DatasetField & { sampleValue?: string; nullCount?: number; uniqueCount?: number })[]>([])
-const browseFieldMap = computed(() => {
-  const map = new Map<string, DatasetField>()
-  for (const field of fieldList.value) {
-    map.set(field.physicalFieldName, field)
-    if (field.businessFieldCode) map.set(field.businessFieldCode, field)
-    if (field.businessFieldName) map.set(field.businessFieldName, field)
-  }
-  return map
-})
+
+async function refreshDatasetFields() {
+  const fields = await getDatasetFields(datasetId.value)
+  getDetailCache().fields = fields
+  return fields
+}
+
+async function getDatasetFieldsForDetail() {
+  const cache = getDetailCache()
+  if (cache.fields) return cache.fields
+  return refreshDatasetFields()
+}
+
+function matchesBrowseField(field: DatasetField, key: string) {
+  return field.physicalFieldName === key || field.businessFieldCode === key || field.businessFieldName === key
+}
+
+function resolveBrowseField(key: string): DatasetField | undefined {
+  const candidates = fieldList.value.filter((field) => matchesBrowseField(field, key))
+  return candidates.find((field) => field.sourceTableName === selectedTableName.value)
+    ?? candidates.find((field) => !field.sourceTableName)
+    ?? candidates[0]
+}
 
 const fieldColumns = [
   { title: '业务字段名', key: 'businessFieldName', dataIndex: 'businessFieldName', width: 150 },
@@ -214,6 +252,8 @@ const qualityChecks = ref<{ table: string; checks: { label: string; value: numbe
 
 function goBack() { router.push('/data-center') }
 
+function handleLogin() { router.push({ name: 'login' }) }
+
 function getFieldTypeColor(type: string) {
   const t = (type || '').toLowerCase()
   if (['number','int','float','double','decimal','bigint','integer','numeric'].includes(t)) return 'blue'
@@ -228,8 +268,7 @@ async function loadStats() {
     const cache = getDetailCache()
     const preview = cache.preview ?? await getDatasetPreview(datasetId.value)
     cache.preview = preview
-    const fields = cache.fields ?? await getDatasetFields(datasetId.value)
-    cache.fields = fields
+    const fields = await getDatasetFieldsForDetail()
     const tables = preview.tables || []
     
     // Per-table row counts
@@ -355,15 +394,13 @@ function handleBrowsePageChange(pag: { current: number; pageSize: number }) {
 }
 
 function formatBrowseCell(value: unknown, key: string): string {
-  return formatFieldValue(value, browseFieldMap.value.get(key))
+  return formatFieldValue(value, resolveBrowseField(key))
 }
 
 async function loadFields() {
   fieldsLoading.value = true
   try {
-    const cache = getDetailCache()
-    const fields = cache.fields ?? await getDatasetFields(datasetId.value)
-    cache.fields = fields
+    const fields = await refreshDatasetFields()
     fieldList.value = fields.map(f => ({ ...f, sampleValue: undefined, nullCount: undefined, uniqueCount: undefined }))
   } catch { /* ignore */ }
   finally { fieldsLoading.value = false }
@@ -419,16 +456,21 @@ async function loadQuality() {
   finally { qualityLoading.value = false }
 }
 
-// Init
-onMounted(async () => {
+async function loadDatasetDetail() {
+  detailLoading.value = true
+  detailError.value = undefined
   try {
     const cache = getDetailCache()
     dataset.value = cache.dataset ?? await getDataset(datasetId.value)
     cache.dataset = dataset.value
-  } catch { /* ignore */ }
+  } catch (error) {
+    detailError.value = error
+    detailLoading.value = false
+    return
+  }
   
-  await loadStats()
   await loadFields()
+  await loadStats()
   
   // Also set up browse tables
   try {
@@ -440,7 +482,12 @@ onMounted(async () => {
       selectedTableName.value = browseTables.value[0]
       await loadBrowseData()
     }
-  } catch { /* ignore */ }
+  } catch { /* overview remains available */ }
+  finally { detailLoading.value = false }
+}
+
+onMounted(() => {
+  void loadDatasetDetail()
 })
 
 // Watch filter changes
@@ -451,14 +498,12 @@ watch(browseFilter, () => {
 </script>
 
 <style scoped>
-.dataset-detail { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
-.detail-header { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
-.header-icon { font-size: 20px; color: #1677ff; }
-.header-title { font-size: 16px; font-weight: 600; }
-.detail-card { border-radius: 8px; }
+.dataset-detail { max-width: 1400px; margin: 0 auto; padding: 0 16px; color: var(--product-text-primary); }
+.detail-card { border-radius: var(--product-radius-panel); }
 .overview-grid { padding: 4px 0; }
 .browse-toolbar { display: flex; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
-.browse-count { color: #8c8c8c; font-size: 13px; margin-left: auto; }
-.sample-text { color: #8c8c8c; font-size: 12px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
-.stat-text { display: inline-block; margin-right: 12px; font-size: 12px; color: #8c8c8c; }
+.browse-count { color: var(--product-text-secondary); font-size: 13px; margin-left: auto; }
+.sample-text { color: var(--product-text-secondary); font-size: 12px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.stat-text { display: inline-block; margin-right: 12px; font-size: 12px; color: var(--product-text-secondary); }
+.table-name-icon { margin-right: 6px; color: var(--product-color-primary); }
 </style>

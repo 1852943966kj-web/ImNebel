@@ -58,4 +58,36 @@ describe('AuthService login auditing', () => {
       lastLoginAt: expect.any(Date),
     }));
   });
+
+  it('returns only active roles in login and current-user responses', async () => {
+    const user = {
+      id: 'u1',
+      userCode: 'viewer',
+      username: 'Viewer',
+      passwordHash: 'hashed',
+      deptId: null,
+      adminLevel: 'user',
+      status: CommonStatus.ACTIVE,
+      lastLoginAt: null,
+    };
+    const service = new AuthService(
+      createRepository([user]) as any,
+      createRepository() as any,
+      createRepository([
+        { id: 'r1', roleCode: 'active', roleName: 'Active', status: CommonStatus.ACTIVE },
+        { id: 'r2', roleCode: 'inactive', roleName: 'Inactive', status: CommonStatus.INACTIVE },
+      ]) as any,
+      createRepository([
+        { userId: 'u1', roleId: 'r1' },
+        { userId: 'u1', roleId: 'r2' },
+      ]) as any,
+      { sign: jest.fn(() => 'token') } as any,
+    );
+
+    const validated = await service.validateUser('viewer', 'password');
+    const current = await service.getCurrentUser('u1');
+
+    expect(validated.roles).toEqual([{ roleId: 'r1', roleCode: 'active', roleName: 'Active' }]);
+    expect(current.roles).toEqual(validated.roles);
+  });
 });

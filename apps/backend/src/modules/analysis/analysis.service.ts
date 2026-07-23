@@ -1,6 +1,8 @@
 ﻿import {
+  Optional,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Logger,
@@ -10,7 +12,16 @@ import { Client } from "pg";
 import { TextDecoder } from "util";
 import { In, Like, Repository } from "typeorm";
 import {
+  buildChartQueryPlan,
+  migrateLegacyChartConfigToSpec,
+  normalizeAnalysisChartDefinition,
+  stableFingerprint,
+  validateChartSpec,
+} from "@sanqingqi/schemas";
+import type { AnalysisChartAsset } from "@sanqingqi/schemas";
+import {
   AnalysisTableEntity,
+  DashboardVersionEntity,
   CommonStatus,
   DatasetEntity,
   DatasetFieldEntity,
@@ -19,8 +30,22 @@ import { CreateAnalysisTableDto } from "./dto/create-analysis-table.dto";
 import { QueryAnalysisTablesDto } from "./dto/query-analysis-tables.dto";
 import { UpdateAnalysisTableDto } from "./dto/update-analysis-table.dto";
 import { PermissionResolverService } from "../permission/permission-resolver.service";
+import { canSkipRowPermission, isAiHtmlAccessContext } from "../permission/permission-access-context";
 import { PermissionService } from "../permission/permission.service";
+import {
+  assertFieldReferencesAllowed,
+  buildFieldPermissionPolicy,
+  fieldDescriptorIdentifiers,
+  FieldPermissionPolicy,
+  FieldPermissionUsage,
+  isFieldHidden,
+  normalizeFieldIdentifier,
+  readablePhysicalFields,
+} from "../permission/field-permission-policy";
+import { DashboardRevisionService } from "../dashboard-revision/dashboard-revision.service";
+import { AnalysisCacheMetricsService } from "./analysis-cache-metrics.service";
 import { assertSafeExpression } from "../../common/utils/expression-safety";
+import { projectAnalysisInput } from "../dashboard-resolution/analysis-flow-projection";
 
 type AnalysisFlowNodeType =
   | "source"
@@ -54,9 +79,56 @@ interface FlowPermissionTarget {
   pgTableName?: string;
 }
 
+type AnalysisFieldPermissionGuard = {
+  assertField: (datasetId: string, field: unknown, usage: FieldPermissionUsage) => void;
+  projectionFields: (datasetId: string, tableName?: string | null) => string[] | null;
+  isHidden: (datasetId: string, field: unknown) => boolean;
+};
+
+type AnalysisBatchCacheEntry = {
+  client: Client;
+  tableName: string;
+  fields: Set<string>;
+  dedupeAliases: Map<string, string[]>;
+  fieldGranularities: Map<string, string>;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
+  queue: Promise<void>;
+};
+
+type AnalysisBatchQueryResult = {
+  rows: any[];
+  total: number;
+  sql?: string;
+  rowPermission?: any;
+  fieldPermission?: any;
+};
+
+type PublishedAnalysisQuerySnapshot = {
+  analysisTableId?: string;
+  datasetId?: string;
+  selectedTable?: string | null;
+  sourceTableName?: string | null;
+  tableName?: string | null;
+  inputNodeId?: string;
+  sourceRevision?: string;
+  sourceFingerprint?: string;
+  dataRevision?: string;
+  permissionRevision?: string;
+  userScopeFingerprint?: string;
+  flowSnapshot?: unknown;
+  flowConfig?: unknown;
+  frozenQueryPlan?: { flowSnapshot?: unknown; inputNodeId?: string };
+  queryPlanSnapshot?: { flowSnapshot?: unknown; inputNodeId?: string };
+};
+
 @Injectable()
 export class AnalysisService {
   private readonly logger = new Logger(AnalysisService.name);
+  private readonly batchUpstreamCache = new Map<string, Promise<AnalysisBatchCacheEntry>>();
+  private batchCacheSequence = 0;
+  private readonly batchCacheTtlMs = 5 * 60 * 1000;
+  private readonly maxBatchCacheEntries = 8;
 
   constructor(
     @InjectRepository(AnalysisTableEntity)
@@ -67,7 +139,22 @@ export class AnalysisService {
     private readonly datasetFieldRepository: Repository<DatasetFieldEntity>,
     private readonly permissionResolverService?: PermissionResolverService,
     private readonly permissionService?: PermissionService,
+    private readonly dashboardRevisionService?: DashboardRevisionService,
+    @Optional()
+    private readonly analysisCacheMetricsService?: AnalysisCacheMetricsService,
+    @Optional()
+    @InjectRepository(DashboardVersionEntity)
+    private readonly dashboardVersionRepository?: Repository<DashboardVersionEntity>,
   ) {}
+
+  getCacheMetricsSnapshot() {
+    return this.analysisCacheMetricsService?.snapshot() ?? new AnalysisCacheMetricsService().snapshot();
+  }
+
+  resetCacheMetrics() {
+    this.analysisCacheMetricsService?.reset();
+    return this.getCacheMetricsSnapshot();
+  }
 
   async getAnalysisTables(query: QueryAnalysisTablesDto) {
     const baseWhere: any = { status: CommonStatus.ACTIVE };
@@ -134,6 +221,7 @@ export class AnalysisService {
 
   async updateAnalysisTable(id: string, payload: UpdateAnalysisTableDto) {
     const entity = await this.getAnalysisTableEntity(id);
+    const previousNodeFingerprints = this.analysisFlowNodeFingerprints(entity.flowConfig);
 
     Object.assign(entity, {
       tableName: payload.tableName ?? entity.tableName,
@@ -143,12 +231,21 @@ export class AnalysisService {
       chartDefs: payload.chartDefs ?? entity.chartDefs,
       tableRelations: payload.tableRelations ?? entity.tableRelations,
     });
-    return this.analysisTableRepository.save(entity);
+    const saved = await this.analysisTableRepository.save(entity);
+    await this.dashboardRevisionService?.recordAnalysisSave({
+      analysisTableId: String(saved.id),
+      analysisRevision: String((saved as any).updatedAt?.getTime?.() ?? Date.now()),
+      previousNodeFingerprints,
+      nextNodeFingerprints: this.analysisFlowNodeFingerprints(saved.flowConfig),
+    });
+    await this.clearAnalysisBatchCache(id);
+    return saved;
   }
 
   async deleteAnalysisTable(id: string) {
     const entity = await this.getAnalysisTableEntity(id);
     await this.analysisTableRepository.remove(entity);
+    await this.clearAnalysisBatchCache(id);
     return { success: true };
   }
 
@@ -180,6 +277,25 @@ export class AnalysisService {
     }
 
     const pgTable = this.getPgTableName(sourceDatasetId, tableName);
+    const activeFlowConfig = await this.repairFlowConfigFieldEncoding(
+      activeRawFlowConfig,
+      sourceDatasetId,
+    );
+    const fieldPermissionGuard = await this.createAnalysisFieldPermissionGuard(
+      activeFlowConfig,
+      sourceDatasetId,
+      body || {},
+    );
+    if (this.hasFlowConfigSteps(activeFlowConfig)) {
+      this.buildAnalysisFlowSQL(activeFlowConfig, pgTable, {
+        datasetId: sourceDatasetId,
+        dimensions: [],
+        measures: [],
+        limit: 200,
+      }, fieldPermissionGuard);
+    } else {
+      this.analysisReadProjection(fieldPermissionGuard, sourceDatasetId, tableName, 't0');
+    }
     const client = new Client({ connectionString: process.env["DATABASE_URL"] });
     try {
       await client.connect();
@@ -206,7 +322,10 @@ export class AnalysisService {
       let rowPermission:
         | { denied: boolean; matchedRules: Array<{ ruleId: string; ruleName: string; reason: string }> }
         | undefined;
-      const previewDateOrder = await this.getPreviewDateOrder(sourceDatasetId, tableName);
+      let previewDateOrder = await this.getPreviewDateOrder(sourceDatasetId, tableName);
+      if (previewDateOrder && fieldPermissionGuard?.isHidden(sourceDatasetId, previewDateOrder.field)) {
+        previewDateOrder = null;
+      }
       let previewOrderField: string | undefined;
       let previewDate: { field: string; value: string } | undefined;
       const pageNo = this.normalizePositiveInt(body?.pageNo, 1);
@@ -214,10 +333,6 @@ export class AnalysisService {
       const offset = (pageNo - 1) * pageSize;
       const usePagedPreview = body?.serverPaging === true || body?.previewMode === "latestDate";
 
-      const activeFlowConfig = await this.repairFlowConfigFieldEncoding(
-        activeRawFlowConfig,
-        sourceDatasetId,
-      );
       const isV2FlowConfig = this.isFlowV2(activeFlowConfig);
       const aggregatePreviewDateWindow =
         body?.previewMode === "latestDate" && previewDateOrder && isV2FlowConfig
@@ -260,7 +375,7 @@ export class AnalysisService {
           }
         }
         const { selectParts, groupByParts, whereParts, params, fromParts, orderByParts, permissionTargets } =
-          this.buildAnalysisFlowSQL(activeFlowConfig, pgTable, flowPayload);
+          this.buildAnalysisFlowSQL(activeFlowConfig, pgTable, flowPayload, fieldPermissionGuard);
         rowPermission = await this.applyRowPermissionWhere(
           entity,
           body || {},
@@ -281,7 +396,12 @@ export class AnalysisService {
           }
           // 防御: 当所有步骤都是 chart 等非SQL步骤时, selectParts 可能为空
           if (selectParts.length === 0) {
-            generatedSql = 'SELECT * FROM "' + pgTable + '" AS "t0"';
+            generatedSql = 'SELECT ' + this.analysisReadProjection(
+              fieldPermissionGuard,
+              sourceDatasetId,
+              tableName,
+              't0',
+            ) + ' FROM "' + pgTable + '" AS "t0"';
           } else {
             generatedSql =
               "SELECT " +
@@ -338,7 +458,12 @@ export class AnalysisService {
             fallbackWhereParts,
             fallbackParams,
           );
-          generatedSql = 'SELECT * FROM "' + pgTable + '" AS "t0"';
+          generatedSql = 'SELECT ' + this.analysisReadProjection(
+            fieldPermissionGuard,
+            sourceDatasetId,
+            tableName,
+            't0',
+          ) + ' FROM "' + pgTable + '" AS "t0"';
           if (useLatestDatePreview && previewDateOrder) {
             const fallbackLatestDate = await this.getLatestPreviewDate(
               client,
@@ -380,7 +505,12 @@ export class AnalysisService {
         const whereParts: string[] = [];
         const params: unknown[] = [];
         rowPermission = await this.applyRowPermissionWhere(entity, body || {}, whereParts, params);
-        generatedSql = 'SELECT * FROM "' + pgTable + '" AS "t0"';
+        generatedSql = 'SELECT ' + this.analysisReadProjection(
+          fieldPermissionGuard,
+          sourceDatasetId,
+          tableName,
+          't0',
+        ) + ' FROM "' + pgTable + '" AS "t0"';
         if (useLatestDatePreview && previewDateOrder) {
           const latestDate = await this.getLatestPreviewDate(
             client,
@@ -491,6 +621,43 @@ export class AnalysisService {
     }
 
     const pgTable = this.getPgTableName(sourceInfo.datasetId, tableName);
+    const activeFlowConfig = this.resolveValidationFlowConfig(
+      activeRawFlowConfig,
+      entity.flowConfig,
+      payload.expression,
+      payload.fieldName,
+    );
+    const repairedRequest = await this.repairAnalysisRequestFieldEncoding(
+      activeFlowConfig,
+      payload,
+      sourceInfo.datasetId,
+    );
+    const fieldPermissionGuard = await this.createAnalysisFieldPermissionGuard(
+      repairedRequest.flowConfig,
+      sourceInfo.datasetId,
+      payload,
+    );
+    let flowContext: ReturnType<AnalysisService['buildAnalysisFlowSQL']>;
+    let safeExpr: string;
+    try {
+      flowContext = this.buildAnalysisFlowSQL(repairedRequest.flowConfig, pgTable, {
+        datasetId: sourceInfo.datasetId,
+        dimensions: [],
+        measures: [],
+        inputNodeId: repairedRequest.payload.inputNodeId,
+      }, fieldPermissionGuard);
+      safeExpr = this.toSafeAnalysisExpression(
+        repairedRequest.payload.expression,
+        't0',
+        (field) => flowContext.fieldExpr(field, { usage: 'derived' }),
+      );
+    } catch (e: any) {
+      return {
+        valid: false,
+        error: e.message || "表达式语法错误",
+        sampleValue: null,
+      };
+    }
     const client = new Client({ connectionString: process.env["DATABASE_URL"] });
     try {
       await client.connect();
@@ -506,28 +673,6 @@ export class AnalysisService {
           sampleValue: null,
         };
       }
-      const activeFlowConfig = this.resolveValidationFlowConfig(
-        activeRawFlowConfig,
-        entity.flowConfig,
-        payload.expression,
-        payload.fieldName,
-      );
-      const repairedRequest = await this.repairAnalysisRequestFieldEncoding(
-        activeFlowConfig,
-        payload,
-        sourceInfo.datasetId,
-      );
-      const flowContext = this.buildAnalysisFlowSQL(repairedRequest.flowConfig, pgTable, {
-        datasetId: sourceInfo.datasetId,
-        dimensions: [],
-        measures: [],
-        inputNodeId: repairedRequest.payload.inputNodeId,
-      });
-      const safeExpr = this.toSafeAnalysisExpression(
-        repairedRequest.payload.expression,
-        't0',
-        (field) => flowContext.fieldExpr(field),
-      );
       const whereParts: string[] = [];
       const params: unknown[] = [];
       const fromParts = flowContext.fromParts && flowContext.fromParts.length > 0
@@ -611,6 +756,21 @@ export class AnalysisService {
     return [];
   }
 
+  private analysisFlowNodeFingerprints(flowConfig: any): Record<string, string> {
+    const parsed = this.parseFlowConfig(flowConfig);
+    const nodes = (Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.nodes)
+        ? parsed.nodes
+        : Array.isArray(parsed?.steps)
+          ? parsed.steps
+          : []) as Array<Record<string, unknown>>;
+    return Object.fromEntries(nodes.flatMap((node) => {
+      const id = String(node?.nodeId ?? node?.stepId ?? node?.id ?? '').trim();
+      return id ? [[id, stableFingerprint(node)]] : [];
+    }));
+  }
+
   private parseFlowConfig(flowConfig: any): any {
     if (Array.isArray(flowConfig)) return flowConfig;
     if (flowConfig && typeof flowConfig === "object") return flowConfig;
@@ -668,6 +828,94 @@ export class AnalysisService {
       flowConfig: this.repairValueFieldEncoding(flowConfig, aliasMap),
       payload: this.repairValueFieldEncoding(payload, aliasMap),
     };
+  }
+
+  async getAnalysisChartAssets(id: string): Promise<AnalysisChartAsset[]> {
+    const entity = await this.getAnalysisTableEntity(id);
+    const sourceRevision = this.analysisSourceRevision(entity);
+    const flowConfig = entity.flowConfig;
+    const chartStepIds = this.analysisChartStepIds(flowConfig);
+    const referenceCounts = await this.analysisChartAssetReferenceCounts(String(entity.id));
+    const assets: AnalysisChartAsset[] = [];
+
+    for (const analysisStepId of chartStepIds) {
+      const projection = projectAnalysisInput(flowConfig, analysisStepId);
+      const definition = normalizeAnalysisChartDefinition({
+        analysisTableId: String(entity.id),
+        analysisStepId,
+        datasetId: String(entity.datasetId ?? ""),
+        sourceRevision,
+        step: projection.chartStep as any,
+      });
+      const chartSpec = migrateLegacyChartConfigToSpec({
+        chartId: definition.analysisStepId,
+        viewConfig: definition as unknown as Record<string, unknown>,
+        dataSource: {
+          kind: "analysis",
+          analysisTableId: String(entity.id),
+          inputNodeId: projection.inputNodeId || undefined,
+          datasetId: String(entity.datasetId ?? ""),
+        },
+      });
+      const queryPlan = buildChartQueryPlan(chartSpec, {
+        filters: definition.analysisFilters,
+        sort: definition.sortField
+          ? { field: definition.sortField, direction: definition.sortDirection }
+          : undefined,
+      });
+      const validation = validateChartSpec(chartSpec);
+      assets.push({
+        id: definition.analysisStepId,
+        title: definition.title || definition.analysisStepId,
+        chartType: definition.chartType,
+        sourceRef: definition.sourceRef,
+        chartSpec,
+        queryPlan,
+        outputFields: projection.outputFields,
+        displayName: definition.title || definition.analysisStepId,
+        visualDefaults: definition.analysisVisualDefaults,
+        referenceCount: referenceCounts.get(definition.analysisStepId) ?? 0,
+        fieldsLockedInDashboard: true,
+        previewModes: ["analysis", "dashboard-panel", "dashboard-hero", "compact-card"],
+        diagnostics: validation.diagnostics,
+      });
+    }
+
+    return assets;
+  }
+
+  private async analysisChartAssetReferenceCounts(analysisTableId: string): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (!this.dashboardVersionRepository?.find) return counts;
+    const versions = await this.dashboardVersionRepository.find({
+      where: { isCurrent: true },
+      select: ["configJson"],
+    });
+    for (const version of versions) {
+      const components = Array.isArray((version.configJson as any)?.components)
+        ? (version.configJson as any).components
+        : [];
+      for (const component of components) {
+        const viewConfig = component?.viewConfig && typeof component.viewConfig === "object"
+          ? component.viewConfig
+          : {};
+        const sourceRef = viewConfig.sourceRef && typeof viewConfig.sourceRef === "object"
+          ? viewConfig.sourceRef
+          : null;
+        const refAnalysisTableId = String(sourceRef?.analysisTableId ?? viewConfig.analysisTableId ?? "").trim();
+        if (refAnalysisTableId !== analysisTableId) continue;
+        const chartAssetId = String(
+          sourceRef?.chartAssetId ??
+          sourceRef?.analysisStepId ??
+          viewConfig.chartAssetId ??
+          viewConfig.analysisStepId ??
+          "",
+        ).trim();
+        if (!chartAssetId) continue;
+        counts.set(chartAssetId, (counts.get(chartAssetId) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   private async repairFlowConfigFieldEncoding(flowConfig: any, primaryDatasetId: string): Promise<any> {
@@ -761,7 +1009,7 @@ export class AnalysisService {
   }
 
   private toGbkMojibake(value: string): string {
-    if (!value || /^[\x00-\x7F]*$/.test(value)) return "";
+    if (!value || [...value].every((char) => char.charCodeAt(0) <= 0x7f)) return "";
     try {
       return new TextDecoder("gbk").decode(Buffer.from(value, "utf8"));
     } catch {
@@ -973,8 +1221,743 @@ export class AnalysisService {
   // 数据查询
   // ========================
 
+  private normalizeChartRuntimeQueryPayload(payload: any): any {
+    const source = payload && typeof payload === 'object' ? payload : {};
+    const queryPlan = source.queryPlan && typeof source.queryPlan === 'object'
+      ? source.queryPlan
+      : undefined;
+    if (!queryPlan) return source;
+
+    const dimensions = (Array.isArray(queryPlan.dimensions) ? queryPlan.dimensions : [])
+      .map((dimension: any) => {
+        if (typeof dimension === 'string') return dimension;
+        const field = String(dimension?.field || '').trim();
+        return field ? { ...dimension, field } : null;
+      })
+      .filter(Boolean);
+    const measures = (Array.isArray(queryPlan.measures) ? queryPlan.measures : [])
+      .map((measure: any) => {
+        const id = String(measure?.id || measure?.field || '').trim();
+        if (!id) return null;
+        if (measure.kind === 'ratio') {
+          return {
+            field: id,
+            alias: id,
+            aggregation: 'RATIO',
+            metricKind: 'ratio',
+            numeratorField: String(measure.numerator?.field || '').trim(),
+            denominatorField: String(measure.denominator?.field || '').trim(),
+            numeratorAggregation: measure.numerator?.aggregation || 'SUM',
+            denominatorAggregation: measure.denominator?.aggregation || 'SUM',
+            ratioMultiplier: Number.isFinite(Number(measure.multiplier)) ? Number(measure.multiplier) : 100,
+          };
+        }
+        const field = String(measure.field || '').trim();
+        return field
+          ? {
+              field,
+              alias: id,
+              aggregation: measure.aggregation || 'SUM',
+            }
+          : null;
+      })
+      .filter(Boolean);
+    const planFilters = Array.isArray(queryPlan.filters) ? queryPlan.filters : [];
+    const filters = Array.isArray(source.filters) && source.filters.length > 0
+      ? source.filters
+      : planFilters;
+    const orderBy = Array.isArray(source.orderBy) && source.orderBy.length > 0
+      ? source.orderBy
+      : queryPlan.sort?.field
+        ? [queryPlan.sort]
+        : undefined;
+    const cacheFields = [...new Set([
+      ...(Array.isArray(queryPlan.cacheFields) ? queryPlan.cacheFields : []),
+      ...(Array.isArray(source.cacheFields) ? source.cacheFields : []),
+    ].map((field) => String(field || '').trim()).filter(Boolean))];
+
+    return {
+      ...source,
+      chartId: source.chartId || queryPlan.chartId,
+      inputNodeId: queryPlan.inputNodeId || source.inputNodeId || source.chartInputNodeId,
+      chartInputNodeId: queryPlan.inputNodeId || source.chartInputNodeId || source.inputNodeId,
+      dimensions,
+      measures,
+      filters,
+      orderBy,
+      cacheFields,
+    };
+  }
+
+  async queryAnalysisDataBatch(
+    id: string,
+    requests: Array<{ key: string; payload: any }>,
+  ): Promise<Record<string, AnalysisBatchQueryResult>> {
+    const entity = await this.getAnalysisTableEntity(id);
+    return this.queryAnalysisDataBatchForEntity(entity, id, requests);
+  }
+
+  async queryPublishedAnalysisDataBatch(
+    snapshot: PublishedAnalysisQuerySnapshot,
+    requests: Array<{ key: string; payload: any }>,
+  ): Promise<Record<string, AnalysisBatchQueryResult>> {
+    const entity = this.publishedAnalysisEntity(snapshot);
+    return this.queryAnalysisDataBatchForEntity(
+      entity as AnalysisTableEntity,
+      this.publishedAnalysisCacheIdentity(snapshot),
+      requests,
+    );
+  }
+
+  private async queryAnalysisDataBatchForEntity(
+    entity: AnalysisTableEntity,
+    cacheIdentity: string,
+    requests: Array<{ key: string; payload: any }>,
+  ): Promise<Record<string, AnalysisBatchQueryResult>> {
+    const normalizedRequests = (requests || []).filter((request) => request?.key && request?.payload);
+    if (normalizedRequests.length === 0) return {};
+
+    const output: Record<string, AnalysisBatchQueryResult> = {};
+    try {
+      const prepared: Array<any> = [];
+
+      for (const request of normalizedRequests) {
+        const payload = this.normalizeChartRuntimeQueryPayload(request.payload);
+        const activeRawFlowConfig = payload.flowConfig !== undefined ? payload.flowConfig : entity.flowConfig;
+        const sourceInfo = await this.resolveFlowSourceTable(
+          activeRawFlowConfig,
+          entity.datasetId,
+          payload.tableName || payload.selectedTable || entity.selectedTable,
+          payload.inputNodeId || payload.chartInputNodeId,
+        );
+        if (!sourceInfo.tableName) {
+          output[request.key] = { rows: [], total: 0 };
+          continue;
+        }
+        const pgTable = this.getPgTableName(sourceInfo.datasetId, sourceInfo.tableName);
+        let queryPayload = { ...payload, __queryMode: true, datasetId: sourceInfo.datasetId };
+        const repairedRequest = await this.repairAnalysisRequestFieldEncoding(
+          activeRawFlowConfig,
+          queryPayload,
+          sourceInfo.datasetId,
+        );
+        queryPayload = repairedRequest.payload;
+        const fieldPermissionGuard = await this.createAnalysisFieldPermissionGuard(
+          repairedRequest.flowConfig,
+          sourceInfo.datasetId,
+          payload,
+        );
+        const flowContext = this.buildAnalysisFlowSQL(
+          repairedRequest.flowConfig,
+          pgTable,
+          queryPayload,
+          fieldPermissionGuard,
+        );
+        this.assertAnalysisRuntimeFieldPermissions(flowContext, queryPayload);
+        const whereParts = [...flowContext.whereParts];
+        const params = [...flowContext.params];
+        const fromParts = [...flowContext.fromParts];
+        const rowPermission = await this.applyRowPermissionWhere(
+          entity,
+          payload,
+          whereParts,
+          params,
+          flowContext.permissionTargets,
+          fromParts,
+        );
+        const cacheVersionIdentity = this.batchCacheVersionIdentity(entity, payload, queryPayload);
+        const signature = this.stableBatchValue({
+          pgTable,
+          inputNodeId: payload.inputNodeId || payload.chartInputNodeId || '',
+          fromParts,
+          whereParts,
+          params,
+          cacheVersionIdentity,
+          userId: payload.simulateUserId || payload.userId || payload.currentUserId || '',
+          accessContext: payload.accessContext || '',
+          dashboardId: payload.dashboardId || '',
+        });
+        prepared.push({
+          key: request.key,
+          payload: queryPayload,
+          sourceDatasetId: sourceInfo.datasetId,
+          flowContext,
+          fromParts,
+          whereParts,
+          params,
+          rowPermission,
+          signature,
+        });
+      }
+
+      const groups = new Map<string, any[]>();
+      for (const request of prepared) {
+        groups.set(request.signature, [...(groups.get(request.signature) || []), request]);
+      }
+
+      for (const group of groups.values()) {
+        const cacheKey = cacheIdentity + ':' + group[0].signature;
+        if (group.length === 1) {
+          const request = group[0];
+          const cacheEntry = await this.lookupBatchCache(cacheKey, this.collectBatchRequestedFields(group));
+          if (cacheEntry) {
+            Object.assign(output, await this.executeCachedBatchGroup(group, cacheEntry));
+          } else {
+            output[request.key] = await this.queryAnalysisDataForEntity(entity, request.payload);
+          }
+          continue;
+        }
+        const cacheEntry = await this.getOrCreateBatchCache(cacheKey, group);
+        Object.assign(output, await this.executeCachedBatchGroup(group, cacheEntry));
+      }
+      return output;
+    } catch (err: any) {
+      this.logger.error("queryAnalysisDataBatch failed", err.message);
+      if (err instanceof ForbiddenException) throw err;
+      throw new BadRequestException(err.message || "批量查询失败");
+    }
+  }
+
+  private async getOrCreateBatchCache(cacheKey: string, group: Array<any>): Promise<AnalysisBatchCacheEntry> {
+    const requiredFields = this.collectBatchRequestedFields(group);
+    const existingPromise = this.batchUpstreamCache.get(cacheKey);
+    if (existingPromise) {
+      try {
+        const existing = await existingPromise;
+        const hasAllFields = [...requiredFields].every((field) => existing.fields.has(field));
+        if (existing.expiresAt > Date.now() && hasAllFields) {
+          this.recordBatchCacheMetric('warmHit');
+          this.refreshBatchCacheMetrics();
+          return existing;
+        }
+        this.recordBatchCacheMetric(existing.expiresAt <= Date.now() ? 'expiredMiss' : 'coverageMiss');
+        await this.releaseBatchCache(cacheKey, existingPromise, existing);
+      } catch {
+        this.batchUpstreamCache.delete(cacheKey);
+      }
+    }
+
+    this.recordBatchCacheMetric('admittedBuild');
+    const operation = this.createBatchCache(cacheKey, group, requiredFields);
+    this.batchUpstreamCache.set(cacheKey, operation);
+    this.refreshBatchCacheMetrics();
+    await this.trimBatchCache();
+    try {
+      const entry = await operation;
+      this.refreshBatchCacheMetrics();
+      return entry;
+    } catch (error) {
+      if (this.batchUpstreamCache.get(cacheKey) === operation) this.batchUpstreamCache.delete(cacheKey);
+      this.refreshBatchCacheMetrics();
+      throw error;
+    }
+  }
+
+  private async lookupBatchCache(
+    cacheKey: string,
+    requiredFields: Set<string>,
+  ): Promise<AnalysisBatchCacheEntry | undefined> {
+    const existingPromise = this.batchUpstreamCache.get(cacheKey);
+    if (!existingPromise) {
+      this.recordBatchCacheMetric('singleColdMiss');
+      this.refreshBatchCacheMetrics();
+      return undefined;
+    }
+    try {
+      const existing = await existingPromise;
+      if (existing.expiresAt <= Date.now()) {
+        this.recordBatchCacheMetric('expiredMiss');
+        await this.releaseBatchCache(cacheKey, existingPromise, existing);
+        return undefined;
+      }
+      const hasAllFields = [...requiredFields].every((field) => existing.fields.has(field));
+      if (!hasAllFields) {
+        this.recordBatchCacheMetric('coverageMiss');
+        this.refreshBatchCacheMetrics();
+        return undefined;
+      }
+      this.batchUpstreamCache.delete(cacheKey);
+      this.batchUpstreamCache.set(cacheKey, existingPromise);
+      this.recordBatchCacheMetric('warmHit');
+      this.refreshBatchCacheMetrics();
+      return existing;
+    } catch {
+      this.batchUpstreamCache.delete(cacheKey);
+      this.refreshBatchCacheMetrics();
+      return undefined;
+    }
+  }
+
+  private async createBatchCache(
+    cacheKey: string,
+    group: Array<any>,
+    requestedFields: Set<string>,
+  ): Promise<AnalysisBatchCacheEntry> {
+    const first = group[0];
+    const client = new Client({ connectionString: process.env["DATABASE_URL"] });
+    await client.connect();
+    try {
+      const sourceTables = [...new Set(
+        first.fromParts
+          .join(' ')
+          .match(/"(ds_[^"]+)"/g)
+          ?.map((value: string) => value.slice(1, -1)) || [],
+      )];
+      for (const tableName of sourceTables) {
+        const existsResult = await client.query(
+          "SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = $1)",
+          [tableName],
+        );
+        if (!existsResult.rows[0]?.exists) throw new Error('数据表 ' + tableName + ' 尚未同步');
+      }
+
+      const dedupeAliases = new Map<string, string[]>();
+      const fieldGranularities = new Map<string, string>();
+      const baseSelects = [...requestedFields].map((field) =>
+        first.flowContext.fieldExpr(field) + ' AS ' + this.quoteIdent(field),
+      );
+      for (const field of requestedFields) {
+        const meta = first.flowContext.fieldMeta?.(field) || {};
+        const granularity = this.normalizeDateFilterGranularity((meta as any).granularity);
+        if (granularity) fieldGranularities.set(field, granularity);
+        const keyExprs = Array.isArray(meta.aggregateKeyExprs)
+          ? [...new Set(meta.aggregateKeyExprs.filter((expr: unknown) => typeof expr === 'string' && expr))] as string[]
+          : [];
+        const aliases = keyExprs.map((expr, index) => {
+          const alias = '__dashboard_dedupe_' + dedupeAliases.size + '_' + index;
+          baseSelects.push(expr + ' AS ' + this.quoteIdent(alias));
+          return alias;
+        });
+        if (aliases.length > 0) dedupeAliases.set(field, aliases);
+      }
+      if (baseSelects.length === 0) baseSelects.push('1 AS "__dashboard_batch_value"');
+      const tableName = '__dashboard_batch_' + (++this.batchCacheSequence);
+      const fromSql = first.fromParts.join(' ');
+      const whereSql = first.whereParts.length > 0 ? ' WHERE ' + first.whereParts.join(' AND ') : '';
+      await client.query(
+        'CREATE TEMP TABLE ' + this.quoteIdent(tableName) + ' ON COMMIT PRESERVE ROWS AS SELECT ' +
+          baseSelects.join(', ') + ' FROM ' + fromSql + whereSql,
+        first.params,
+      );
+      await client.query('ANALYZE ' + this.quoteIdent(tableName));
+      const entryPromise = this.batchUpstreamCache.get(cacheKey);
+      const timer = setTimeout(() => {
+        const cached = this.batchUpstreamCache.get(cacheKey);
+        if (!cached || cached !== entryPromise) return;
+        cached.then((entry) => this.releaseBatchCache(cacheKey, cached, entry)).catch(() => undefined);
+      }, this.batchCacheTtlMs);
+      timer.unref?.();
+      return {
+        client,
+        tableName,
+        fields: requestedFields,
+        dedupeAliases,
+        fieldGranularities,
+        expiresAt: Date.now() + this.batchCacheTtlMs,
+        timer,
+        queue: Promise.resolve(),
+      };
+    } catch (error) {
+      await client.end().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private collectBatchRequestedFields(group: Array<any>): Set<string> {
+    const requestedFields = new Set<string>();
+    for (const request of group) {
+      const payload = request.payload || {};
+      (payload.cacheFields || []).forEach((field: unknown) => field && requestedFields.add(String(field)));
+      (payload.fields || []).forEach((field: unknown) => field && requestedFields.add(String(field)));
+      (payload.dimensions || []).forEach((dimension: any) => {
+        const field = typeof dimension === 'string' ? dimension : dimension?.field;
+        if (field) requestedFields.add(String(field));
+      });
+      (payload.filters || []).forEach((filter: any) => filter?.field && requestedFields.add(String(filter.field)));
+      (payload.measures || []).forEach((measure: any) => {
+        [measure?.field, measure?.numeratorField, measure?.denominatorField]
+          .filter(Boolean)
+          .forEach((field) => requestedFields.add(String(field)));
+      });
+    }
+    return requestedFields;
+  }
+
+  private buildCachedBatchSql(
+    group: Array<any>,
+    cacheEntry: AnalysisBatchCacheEntry,
+  ): { sql: string; params: unknown[] } {
+    const ctes: string[] = [];
+    const jsonEntries: string[] = [];
+    const params: unknown[] = [];
+    group.forEach((request, index) => {
+      const payload = request.payload || {};
+      const filteredName = '__dashboard_batch_filtered_' + index;
+      const queryName = '__dashboard_batch_query_' + index;
+      const filterParts = this.buildFilterSQL(
+        payload.filters || [],
+        params.length,
+        {},
+        (field) => this.quoteIdent(field),
+        (field) => ({ granularity: cacheEntry.fieldGranularities.get(field) }),
+      );
+      params.push(...filterParts.values);
+      ctes.push(
+        this.quoteIdent(filteredName) + ' AS (SELECT * FROM ' + this.quoteIdent(cacheEntry.tableName) +
+          (filterParts.sql ? ' WHERE ' + filterParts.sql : '') + ')',
+      );
+      const detailFields = Array.isArray(payload.fields) ? payload.fields.filter(Boolean).map(String) : [];
+      const dimensions = detailFields.length > 0
+        ? []
+        : (Array.isArray(payload.dimensions) ? payload.dimensions : [])
+            .map((dimension: any) => typeof dimension === 'string' ? { field: dimension } : dimension)
+            .filter((dimension: any) => dimension?.field);
+      const measures = detailFields.length > 0
+        ? []
+        : (Array.isArray(payload.measures) ? payload.measures.filter((measure: any) => measure?.field) : []);
+      const selectParts: string[] = [];
+      const groupByParts: string[] = [];
+      let scalarSubqueryCount = 0;
+      for (const dimension of dimensions) {
+        const field = String(dimension.field);
+        const alias = String(dimension.alias || field);
+        const expr = this.applyDateGranularity(this.quoteIdent(field), dimension.granularity);
+        selectParts.push(expr + ' AS ' + this.quoteIdent(alias));
+        groupByParts.push(expr);
+      }
+      for (const measure of measures) {
+        const field = String(measure.field || '');
+        const aggregation = this.normalizeMeasureAggregation(measure.aggregation, 'SUM');
+        const keys = dimensions.length === 0 && aggregation === 'SUM' && !this.isRatioMeasure(measure)
+          ? (cacheEntry.dedupeAliases.get(field) || [])
+          : [];
+        const valueSql = keys.length > 0
+          ? '(SELECT SUM("__dedupe_value") FROM (SELECT MAX(' + this.quoteIdent(field) + ') AS "__dedupe_value" FROM ' + this.quoteIdent(filteredName) + ' GROUP BY ' + keys.map((key) => this.quoteIdent(key)).join(', ') + ') AS "__dashboard_deduped")'
+          : this.buildMeasureValueSQL(measure, (measureField) => this.quoteIdent(measureField));
+        if (keys.length > 0) scalarSubqueryCount += 1;
+        selectParts.push(valueSql + ' AS ' + this.quoteIdent(this.measureAlias(measure)));
+      }
+      for (const field of detailFields) selectParts.push(this.quoteIdent(field) + ' AS ' + this.quoteIdent(field));
+      if (selectParts.length === 0) selectParts.push('*');
+      const scalarOnlyQuery = dimensions.length === 0 && detailFields.length === 0 && measures.length > 0 && scalarSubqueryCount === measures.length;
+      let querySql = 'SELECT ' + selectParts.join(', ') + (scalarOnlyQuery ? '' : ' FROM ' + this.quoteIdent(filteredName));
+      if (groupByParts.length > 0) querySql += ' GROUP BY ' + groupByParts.join(', ');
+      querySql += this.buildBatchOrderBySql(payload, detailFields, dimensions, measures);
+      querySql += ' LIMIT ' + Math.min(Number(payload.limit) || 500, 5000);
+      ctes.push(this.quoteIdent(queryName) + ' AS (' + querySql + ')');
+      jsonEntries.push(
+        this.sqlStringLiteral(request.key) +
+          ', COALESCE((SELECT jsonb_agg(to_jsonb(batch_row)) FROM ' +
+          this.quoteIdent(queryName) +
+          " AS batch_row), '[]'::jsonb)",
+      );
+    });
+    return {
+      sql: 'WITH ' + ctes.join(', ') + ' SELECT jsonb_build_object(' + jsonEntries.join(', ') + ') AS "__dashboard_batch_rows"',
+      params,
+    };
+  }
+
+  private async executeCachedBatchGroup(
+    group: Array<any>,
+    cacheEntry: AnalysisBatchCacheEntry,
+  ): Promise<Record<string, AnalysisBatchQueryResult>> {
+    const batchSql = this.buildCachedBatchSql(group, cacheEntry);
+    const result = await this.runBatchCacheQuery<any>(
+      cacheEntry,
+      () => cacheEntry.client.query(batchSql.sql, batchSql.params),
+    );
+    const groupedRows = result.rows?.[0]?.__dashboard_batch_rows || {};
+    const output: Record<string, AnalysisBatchQueryResult> = {};
+    for (const request of group) {
+      const rawRows = Array.isArray(groupedRows?.[request.key]) ? groupedRows[request.key] : [];
+      const fieldPermission = await this.applyFieldPermissionsToRows(request.sourceDatasetId, request.payload, rawRows);
+      const rows = this.formatAnalysisRowsForOutput(fieldPermission.rows);
+      output[request.key] = {
+        rows,
+        total: rows.length,
+        sql: batchSql.sql,
+        rowPermission: request.rowPermission,
+        fieldPermission: fieldPermission.summary,
+      };
+    }
+    return output;
+  }
+
+  private async releaseBatchCache(
+    cacheKey: string,
+    cachePromise: Promise<AnalysisBatchCacheEntry>,
+    entry: AnalysisBatchCacheEntry,
+  ) {
+    if (this.batchUpstreamCache.get(cacheKey) === cachePromise) this.batchUpstreamCache.delete(cacheKey);
+    clearTimeout(entry.timer);
+    await entry.queue.catch(() => undefined);
+    await entry.client.end().catch(() => undefined);
+    this.refreshBatchCacheMetrics();
+  }
+
+  private async runBatchCacheQuery<T>(entry: AnalysisBatchCacheEntry, task: () => Promise<T>): Promise<T> {
+    const previous = entry.queue;
+    let release: () => void = () => undefined;
+    entry.queue = new Promise<void>((resolve) => { release = resolve; });
+    await previous.catch(() => undefined);
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  }
+
+  private async trimBatchCache() {
+    while (this.batchUpstreamCache.size > this.maxBatchCacheEntries) {
+      const oldest = this.batchUpstreamCache.entries().next().value as [string, Promise<AnalysisBatchCacheEntry>] | undefined;
+      if (!oldest) return;
+      const [key, promise] = oldest;
+      try {
+        await this.releaseBatchCache(key, promise, await promise);
+        this.recordBatchCacheMetric('eviction');
+      } catch {
+        this.batchUpstreamCache.delete(key);
+        this.refreshBatchCacheMetrics();
+      }
+    }
+  }
+
+  private recordBatchCacheMetric(name: 'warmHit' | 'coverageMiss' | 'expiredMiss' | 'singleColdMiss' | 'admittedBuild' | 'eviction') {
+    this.analysisCacheMetricsService?.increment(name);
+  }
+
+  private refreshBatchCacheMetrics() {
+    this.analysisCacheMetricsService?.setState({
+      entries: this.batchUpstreamCache.size,
+      inflightBuilds: [...this.batchUpstreamCache.values()].length,
+      bytes: 0,
+      oldestEntryAgeMs: 0,
+    });
+  }
+
+  private async clearAnalysisBatchCache(analysisTableId?: string) {
+    const prefix = analysisTableId ? analysisTableId + ':' : '';
+    const entries = [...this.batchUpstreamCache.entries()]
+      .filter(([key]) => !prefix || key.startsWith(prefix));
+    await Promise.all(entries.map(async ([key, promise]) => {
+      try {
+        const entry = await promise;
+        await this.releaseBatchCache(key, promise, entry);
+      } catch {
+        this.batchUpstreamCache.delete(key);
+      }
+    }));
+  }
+
+  async onModuleDestroy() {
+    await this.clearAnalysisBatchCache();
+  }
+
+  private buildMaterializedBatchSql(group: Array<any>): { sql: string; params: unknown[] } {
+    const first = group[0];
+    const requestedFields = new Set<string>();
+    for (const request of group) {
+      const payload = request.payload || {};
+      (payload.fields || []).forEach((field: unknown) => field && requestedFields.add(String(field)));
+      (payload.dimensions || []).forEach((dimension: any) => {
+        const field = typeof dimension === 'string' ? dimension : dimension?.field;
+        if (field) requestedFields.add(String(field));
+      });
+      (payload.measures || []).forEach((measure: any) => {
+        [measure?.field, measure?.numeratorField, measure?.denominatorField]
+          .filter(Boolean)
+          .forEach((field) => requestedFields.add(String(field)));
+      });
+    }
+    const dedupeAliases = new Map<string, string[]>();
+    const baseSelects = [...requestedFields].map((field) =>
+      first.flowContext.fieldExpr(field) + ' AS ' + this.quoteIdent(field),
+    );
+    for (const field of requestedFields) {
+      const meta = first.flowContext.fieldMeta?.(field) || {};
+      const keyExprs = Array.isArray(meta.aggregateKeyExprs)
+        ? [...new Set(meta.aggregateKeyExprs.filter((expr: unknown) => typeof expr === 'string' && expr))]
+        : [];
+      const aliases = keyExprs.map((expr: string, index: number) => {
+        const alias = '__dashboard_dedupe_' + dedupeAliases.size + '_' + index;
+        baseSelects.push(expr + ' AS ' + this.quoteIdent(alias));
+        return alias;
+      });
+      if (aliases.length > 0) dedupeAliases.set(field, aliases);
+    }
+    if (baseSelects.length === 0) baseSelects.push('1 AS "__dashboard_batch_value"');
+    const fromSql = first.fromParts.length > 0 ? first.fromParts.join(' ') : '';
+    const whereSql = first.whereParts.length > 0 ? ' WHERE ' + first.whereParts.join(' AND ') : '';
+    const ctes = [
+      '"__dashboard_batch_base" AS MATERIALIZED (SELECT ' + baseSelects.join(', ') + ' FROM ' + fromSql + whereSql + ')',
+    ];
+    const jsonEntries: string[] = [];
+
+    group.forEach((request, index) => {
+      const payload = request.payload || {};
+      const cteName = '__dashboard_batch_query_' + index;
+      const detailFields = Array.isArray(payload.fields) ? payload.fields.filter(Boolean).map(String) : [];
+      const dimensions = detailFields.length > 0
+        ? []
+        : (Array.isArray(payload.dimensions) ? payload.dimensions : [])
+            .map((dimension: any) => typeof dimension === 'string' ? { field: dimension } : dimension)
+            .filter((dimension: any) => dimension?.field);
+      const measures = detailFields.length > 0
+        ? []
+        : (Array.isArray(payload.measures) ? payload.measures.filter((measure: any) => measure?.field) : []);
+      const selectParts: string[] = [];
+      const groupByParts: string[] = [];
+      let scalarSubqueryCount = 0;
+      for (const dimension of dimensions) {
+        const field = String(dimension.field);
+        const alias = String(dimension.alias || field);
+        const expr = this.applyDateGranularity(this.quoteIdent(field), dimension.granularity);
+        selectParts.push(expr + ' AS ' + this.quoteIdent(alias));
+        groupByParts.push(expr);
+      }
+      for (const measure of measures) {
+        const field = String(measure.field || '');
+        const aggregation = this.normalizeMeasureAggregation(measure.aggregation, 'SUM');
+        const keys = dimensions.length === 0 && aggregation === 'SUM' && !this.isRatioMeasure(measure)
+          ? (dedupeAliases.get(field) || [])
+          : [];
+        const valueSql = keys.length > 0
+          ? '(SELECT SUM("__dedupe_value") FROM (SELECT MAX(' + this.quoteIdent(field) + ') AS "__dedupe_value" FROM "__dashboard_batch_base" GROUP BY ' + keys.map((key) => this.quoteIdent(key)).join(', ') + ') AS "__dashboard_deduped")'
+          : this.buildMeasureValueSQL(measure, (measureField) => this.quoteIdent(measureField));
+        if (keys.length > 0) scalarSubqueryCount += 1;
+        selectParts.push(valueSql + ' AS ' + this.quoteIdent(this.measureAlias(measure)));
+      }
+      for (const field of detailFields) {
+        selectParts.push(this.quoteIdent(field) + ' AS ' + this.quoteIdent(field));
+      }
+      if (selectParts.length === 0) selectParts.push('*');
+      const scalarOnlyQuery = dimensions.length === 0 && detailFields.length === 0 && measures.length > 0 && scalarSubqueryCount === measures.length;
+      let querySql = 'SELECT ' + selectParts.join(', ') + (scalarOnlyQuery ? '' : ' FROM "__dashboard_batch_base"');
+      if (groupByParts.length > 0) querySql += ' GROUP BY ' + groupByParts.join(', ');
+      querySql += this.buildBatchOrderBySql(payload, detailFields, dimensions, measures);
+      querySql += ' LIMIT ' + Math.min(Number(payload.limit) || 500, 5000);
+      ctes.push(this.quoteIdent(cteName) + ' AS (' + querySql + ')');
+      jsonEntries.push(
+        this.sqlStringLiteral(request.key) +
+        ", COALESCE((SELECT jsonb_agg(to_jsonb(batch_row)) FROM " +
+        this.quoteIdent(cteName) +
+        " AS batch_row), '[]'::jsonb)",
+      );
+    });
+
+    return {
+      sql: 'WITH ' + ctes.join(', ') + ' SELECT jsonb_build_object(' + jsonEntries.join(', ') + ') AS "__dashboard_batch_rows"',
+      params: first.params,
+    };
+  }
+
+  private buildBatchOrderBySql(
+    payload: any,
+    detailFields: string[],
+    dimensions: any[],
+    measures: any[],
+  ): string {
+    if (!Array.isArray(payload.orderBy) || payload.orderBy.length === 0) return '';
+    const orderFields = new Map<string, string>();
+    for (const field of detailFields) {
+      const normalized = String(field || '').trim();
+      if (normalized) orderFields.set(normalized, this.quoteIdent(normalized));
+    }
+    for (const dimension of dimensions) {
+      const field = String(dimension?.field || '').trim();
+      const alias = String(dimension?.alias || dimension?.field || '').trim();
+      if (field) orderFields.set(field, this.quoteIdent(alias || field));
+      if (alias) orderFields.set(alias, this.quoteIdent(alias));
+    }
+    for (const measure of measures) {
+      const field = String(measure?.field || '').trim();
+      const alias = this.measureAlias(measure);
+      if (field) orderFields.set(field, this.quoteIdent(alias));
+      if (alias) orderFields.set(alias, this.quoteIdent(alias));
+    }
+    const orderParts = payload.orderBy
+      .map((order: any) => {
+        const field = String(order?.field || '').trim();
+        const expr = field ? orderFields.get(field) : undefined;
+        if (!expr) return '';
+        const direction = String(order?.direction || '').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+        return expr + ' ' + direction;
+      })
+      .filter(Boolean);
+    return orderParts.length > 0 ? ' ORDER BY ' + orderParts.join(', ') : '';
+  }
+
+  private batchCacheVersionIdentity(
+    entity: Partial<AnalysisTableEntity>,
+    payload: Record<string, any>,
+    queryPayload?: Record<string, any>,
+  ) {
+    return {
+      sourceRevision: this.firstBatchIdentityValue(
+        queryPayload?.sourceRevision,
+        payload?.sourceRevision,
+        (entity as any)?.sourceRevision,
+        this.analysisSourceRevision(entity as Record<string, any>),
+      ),
+      dataRevision: this.firstBatchIdentityValue(queryPayload?.dataRevision, payload?.dataRevision),
+      permissionRevision: this.firstBatchIdentityValue(queryPayload?.permissionRevision, payload?.permissionRevision),
+      userScopeFingerprint: this.batchUserScopeFingerprint(queryPayload, payload),
+    };
+  }
+
+  private batchUserScopeFingerprint(
+    queryPayload?: Record<string, any>,
+    payload?: Record<string, any>,
+  ): string {
+    const explicit = this.firstBatchIdentityValue(
+      queryPayload?.userScopeFingerprint,
+      payload?.userScopeFingerprint,
+    );
+    if (explicit !== '0') return explicit;
+    return this.stableBatchValue({
+      userId: queryPayload?.simulateUserId || queryPayload?.userId || queryPayload?.currentUserId ||
+        payload?.simulateUserId || payload?.userId || payload?.currentUserId || '',
+      accessContext: queryPayload?.accessContext || payload?.accessContext || '',
+      dashboardId: queryPayload?.dashboardId || payload?.dashboardId || '',
+      dataRuleMode: queryPayload?.dataRuleMode || payload?.dataRuleMode || '',
+    });
+  }
+
+  private firstBatchIdentityValue(...values: unknown[]): string {
+    for (const value of values) {
+      if (value === undefined || value === null) continue;
+      const normalized = String(value).trim();
+      if (normalized) return normalized;
+    }
+    return '0';
+  }
+
+  private stableBatchValue(value: unknown): string {
+    if (Array.isArray(value)) return '[' + value.map((item) => this.stableBatchValue(item)).join(',') + ']';
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return '{' + Object.keys(record).sort().map((key) => JSON.stringify(key) + ':' + this.stableBatchValue(record[key])).join(',') + '}';
+    }
+    return JSON.stringify(value) ?? String(value);
+  }
+
+  private sqlStringLiteral(value: unknown): string {
+    return "'" + String(value ?? '').replace(/'/g, "''") + "'";
+  }
+
   async queryAnalysisData(id: string, payload: any) {
     const entity = await this.getAnalysisTableEntity(id);
+    return this.queryAnalysisDataForEntity(entity, payload);
+  }
+
+  async queryPublishedAnalysisData(snapshot: PublishedAnalysisQuerySnapshot, payload: any) {
+    const entity = this.publishedAnalysisEntity(snapshot);
+    return this.queryAnalysisDataForEntity(entity as AnalysisTableEntity, payload);
+  }
+
+  private async queryAnalysisDataForEntity(entity: AnalysisTableEntity, payload: any) {
+    payload = this.normalizeChartRuntimeQueryPayload(payload);
     const activeRawFlowConfig = payload.flowConfig !== undefined ? payload.flowConfig : entity.flowConfig;
     const sourceInfo = await this.resolveFlowSourceTable(
       activeRawFlowConfig,
@@ -987,6 +1970,37 @@ export class AnalysisService {
     if (!tableName) return { rows: [], total: 0 };
 
     const pgTable = this.getPgTableName(sourceDatasetId, tableName);
+    let queryPayload = { ...payload, __queryMode: true, datasetId: sourceDatasetId };
+    const repairedRequest = await this.repairAnalysisRequestFieldEncoding(
+      activeRawFlowConfig,
+      queryPayload,
+      sourceDatasetId,
+    );
+    queryPayload = repairedRequest.payload;
+    const fieldPermissionGuard = await this.createAnalysisFieldPermissionGuard(
+      repairedRequest.flowConfig,
+      sourceDatasetId,
+      payload,
+    );
+    const flowContext = this.buildAnalysisFlowSQL(
+      repairedRequest.flowConfig,
+      pgTable,
+      queryPayload,
+      fieldPermissionGuard,
+    );
+    this.assertAnalysisRuntimeFieldPermissions(flowContext, queryPayload);
+    const {
+      selectParts,
+      groupByParts,
+      whereParts,
+      params,
+      fromParts,
+      orderByParts,
+      computedFields,
+      permissionTargets,
+      fieldExpr,
+      fieldMeta,
+    } = flowContext;
     const client = new Client({ connectionString: process.env["DATABASE_URL"] });
     try {
       await client.connect();
@@ -998,17 +2012,6 @@ export class AnalysisService {
       if (!existsResult.rows[0].exists) {
         return { rows: [], total: 0, warning: "数据表 " + pgTable + " 尚未同步" };
       }
-      // 防御 flowConfig 为 null
-      let queryPayload = { ...payload, __queryMode: true };
-      queryPayload.datasetId = sourceDatasetId;
-      const repairedRequest = await this.repairAnalysisRequestFieldEncoding(
-        activeRawFlowConfig,
-        queryPayload,
-        sourceDatasetId,
-      );
-      queryPayload = repairedRequest.payload;
-      const { selectParts, groupByParts, whereParts, params, fromParts, orderByParts, computedFields, permissionTargets, fieldExpr, fieldMeta } =
-        this.buildAnalysisFlowSQL(repairedRequest.flowConfig, pgTable, queryPayload);
       const rowPermission = await this.applyRowPermissionWhere(
         entity,
         payload || {},
@@ -1018,7 +2021,13 @@ export class AnalysisService {
         fromParts,
       );
       // 注入看板筛选器条件
-      const filterParts = this.buildFilterSQL(payload.filters || [], params.length, computedFields, fieldExpr);
+      const filterParts = this.buildFilterSQL(
+        payload.filters || [],
+        params.length,
+        computedFields,
+        fieldExpr,
+        fieldMeta,
+      );
       if (filterParts.sql) {
         whereParts.push(filterParts.sql);
         params.push(...filterParts.values);
@@ -1099,7 +2108,12 @@ export class AnalysisService {
         sql = "SELECT " + scalarSelectParts.join(", ");
       } else if (selectParts.length === 0) {
         // 防御: selectParts 为空时回退到全表查询
-        sql = 'SELECT * FROM "' + pgTable + '" AS "t0"';
+        sql = 'SELECT ' + this.analysisReadProjection(
+          fieldPermissionGuard,
+          sourceDatasetId,
+          tableName,
+          't0',
+        ) + ' FROM "' + pgTable + '" AS "t0"';
       } else {
         sql =
           "SELECT " +
@@ -1128,10 +2142,45 @@ export class AnalysisService {
       return { rows: outputRows, total, sql, rowPermission, fieldPermission: fieldPermission.summary };
     } catch (err: any) {
       this.logger.error("queryAnalysisData failed", err.message);
+      if (err instanceof ForbiddenException) throw err;
       throw new BadRequestException(err.message || "查询失败");
     } finally {
       await client.end();
     }
+  }
+
+  private publishedAnalysisEntity(snapshot: PublishedAnalysisQuerySnapshot): Partial<AnalysisTableEntity> {
+    const flowConfig =
+      snapshot.flowSnapshot ??
+      snapshot.flowConfig ??
+      snapshot.frozenQueryPlan?.flowSnapshot ??
+      snapshot.queryPlanSnapshot?.flowSnapshot;
+    const inputNodeId =
+      snapshot.inputNodeId ||
+      snapshot.frozenQueryPlan?.inputNodeId ||
+      snapshot.queryPlanSnapshot?.inputNodeId ||
+      '';
+    return {
+      id: String(snapshot.analysisTableId || ''),
+      datasetId: String(snapshot.datasetId || ''),
+      selectedTable: snapshot.selectedTable || snapshot.sourceTableName || snapshot.tableName || null,
+      flowConfig: flowConfig as any,
+      ...(inputNodeId ? { inputNodeId } as any : {}),
+    };
+  }
+
+  private publishedAnalysisCacheIdentity(snapshot: PublishedAnalysisQuerySnapshot): string {
+    return 'published:' + this.stableBatchValue({
+      analysisTableId: snapshot.analysisTableId || '',
+      datasetId: snapshot.datasetId || '',
+      inputNodeId: snapshot.inputNodeId || snapshot.frozenQueryPlan?.inputNodeId || snapshot.queryPlanSnapshot?.inputNodeId || '',
+      sourceRevision: snapshot.sourceRevision || '',
+      sourceFingerprint: snapshot.sourceFingerprint || '',
+      dataRevision: snapshot.dataRevision || '',
+      permissionRevision: snapshot.permissionRevision || '',
+      userScopeFingerprint: snapshot.userScopeFingerprint || '',
+      flowSnapshot: snapshot.flowSnapshot || snapshot.flowConfig || snapshot.frozenQueryPlan?.flowSnapshot || snapshot.queryPlanSnapshot?.flowSnapshot || null,
+    });
   }
 
   // ========================
@@ -1142,6 +2191,34 @@ export class AnalysisService {
     const entity = await this.analysisTableRepository.findOne({ where: { id } });
     if (!entity) throw new NotFoundException("分析表不存在");
     return entity;
+  }
+
+  private analysisSourceRevision(entity: Record<string, any>): string {
+    const updatedAt = entity.updatedAt;
+    if (updatedAt instanceof Date) return String(updatedAt.getTime());
+    if (updatedAt && typeof updatedAt.getTime === "function") return String(updatedAt.getTime());
+    if (typeof updatedAt === "string" || typeof updatedAt === "number") {
+      const parsed = new Date(updatedAt);
+      if (Number.isFinite(parsed.getTime())) return String(parsed.getTime());
+    }
+    return "0";
+  }
+
+  private analysisChartStepIds(flowConfig: any): string[] {
+    const parsed = this.parseFlowConfig(flowConfig);
+    const nodes = (Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.nodes)
+        ? parsed.nodes
+        : Array.isArray(parsed?.steps)
+          ? parsed.steps
+          : []) as Array<Record<string, unknown>>;
+    return [...new Set(nodes.flatMap((node) => {
+      const type = String(node?.nodeType ?? node?.stepType ?? node?.type ?? "").trim();
+      if (type !== "chart") return [];
+      const id = String(node?.nodeId ?? node?.stepId ?? node?.id ?? "").trim();
+      return id ? [id] : [];
+    }))];
   }
 
   private async assertDatasetExists(datasetId: string) {
@@ -1349,6 +2426,96 @@ export class AnalysisService {
     return { availableFields: [...fieldCodes], fieldMap };
   }
 
+  private async createAnalysisFieldPermissionGuard(
+    flowConfig: any,
+    primaryDatasetId: string,
+    payload: any,
+  ): Promise<AnalysisFieldPermissionGuard | undefined> {
+    const userId = payload?.simulateUserId || payload?.userId || payload?.currentUserId;
+    if (!userId || !this.permissionService) return undefined;
+
+    const datasetIds = new Set<string>([String(primaryDatasetId || '').trim()].filter(Boolean));
+    this.collectFlowDatasetIds(flowConfig, datasetIds);
+    const ids = [...datasetIds].filter(Boolean);
+    if (!ids.length) return undefined;
+
+    const repository = this.datasetFieldRepository as any;
+    const allFields: DatasetFieldEntity[] = repository && typeof repository.find === 'function'
+      ? await repository.find({
+          where: ids.length === 1 ? { datasetId: ids[0] } : { datasetId: In(ids) },
+        })
+      : [];
+    const policies = new Map<string, FieldPermissionPolicy>();
+    await Promise.all(ids.map(async (datasetId) => {
+      const resolved = await this.permissionService!.resolveFieldPermissions({ datasetId, userId });
+      const fields = allFields.filter((field) => String(field.datasetId) === datasetId);
+      policies.set(datasetId, buildFieldPermissionPolicy(resolved.hiddenFields || [], fields));
+    }));
+
+    return {
+      assertField: (datasetId, field, usage) => {
+        const policy = policies.get(String(datasetId));
+        if (!policy) return;
+        assertFieldReferencesAllowed(policy, [{ field: String(field ?? ''), usage }]);
+      },
+      projectionFields: (datasetId, tableName) => {
+        const policy = policies.get(String(datasetId));
+        if (!policy || policy.hiddenIdentifiers.size === 0) return null;
+        return readablePhysicalFields(policy, tableName);
+      },
+      isHidden: (datasetId, field) => {
+        const policy = policies.get(String(datasetId));
+        return policy ? isFieldHidden(policy, field) : false;
+      },
+    };
+  }
+
+  private analysisReadProjection(
+    guard: AnalysisFieldPermissionGuard | undefined,
+    datasetId: string,
+    tableName: string | null | undefined,
+    tableAlias: string,
+  ): string {
+    const fields = guard?.projectionFields(datasetId, tableName);
+    if (fields === null || fields === undefined) return `"${tableAlias}".*`;
+    if (!fields.length) {
+      throw new ForbiddenException('字段权限拒绝：当前用户没有可读取字段');
+    }
+    return fields
+      .map((field) => `"${tableAlias}".${this.quoteIdent(field)}`)
+      .join(', ');
+  }
+
+  private assertAnalysisRuntimeFieldPermissions(flowContext: any, payload: any): void {
+    const assertField = (field: unknown, usage: FieldPermissionUsage) => {
+      const normalized = String(field ?? '').trim();
+      if (!normalized) return;
+      flowContext.fieldExpr(normalized, { usage });
+    };
+
+    (Array.isArray(payload?.fields) ? payload.fields : [])
+      .forEach((field: unknown) => assertField(field, 'select'));
+    (Array.isArray(payload?.dimensions) ? payload.dimensions : [])
+      .forEach((dimension: any) => assertField(
+        typeof dimension === 'string' ? dimension : dimension?.field,
+        'select',
+      ));
+    (Array.isArray(payload?.measures) ? payload.measures : []).forEach((measure: any) => {
+      if (this.isRatioMeasure(measure)) {
+        assertField(measure?.numeratorField, 'aggregate');
+        assertField(measure?.denominatorField, 'aggregate');
+        return;
+      }
+      assertField(measure?.field, 'aggregate');
+    });
+    (Array.isArray(payload?.filters) ? payload.filters : [])
+      .forEach((filter: any) => assertField(filter?.field, 'filter'));
+    (Array.isArray(payload?.orderBy) ? payload.orderBy : [])
+      .forEach((order: any) => assertField(order?.field, 'sort'));
+    (Array.isArray(payload?.cacheFields) ? payload.cacheFields : [])
+      .forEach((field: unknown) => assertField(field, 'select'));
+  }
+
   private async getAvailableFieldIndexForTable(datasetId: string, tableName?: string): Promise<{
     availableFields: string[];
     fieldMap: Record<string, string>;
@@ -1393,11 +2560,15 @@ export class AnalysisService {
     }> = [],
     fromParts?: string[],
   ) {
-    if (payload?.dataRuleMode === 'skip') {
+    if (canSkipRowPermission(payload)) {
       return { denied: false, matchedRules: [] };
     }
     const userId = payload?.simulateUserId || payload?.userId || payload?.currentUserId;
-    if (!userId) return undefined;
+    if (!userId) {
+      if (!isAiHtmlAccessContext(payload?.accessContext)) return undefined;
+      whereParts.push('1 = 0');
+      return { denied: true, matchedRules: [] };
+    }
     if (!this.permissionResolverService) {
       throw new Error("行权限解析服务未初始化，已拒绝返回未授权数据");
     }
@@ -1474,32 +2645,35 @@ export class AnalysisService {
       datasetId,
       userId,
     });
-    const hiddenFields = new Set(resolved.hiddenFields || []);
+    const fields = await this.datasetFieldRepository.find({ where: { datasetId } });
+    const policy = buildFieldPermissionPolicy(resolved.hiddenFields || [], fields);
     const maskRules = resolved.maskRules || [];
-    if (hiddenFields.size === 0 && maskRules.length === 0) {
+    if (policy.hiddenIdentifiers.size === 0 && maskRules.length === 0) {
       return {
         rows,
         summary: { hiddenFields: [], maskRules: [] },
       };
     }
 
-    const fieldIndex = await this.getAvailableFieldIndex(datasetId);
-    const hiddenPhysicalFields = new Set<string>();
-    hiddenFields.forEach((field) => {
-      hiddenPhysicalFields.add(field);
-      hiddenPhysicalFields.add(fieldIndex.fieldMap[field] || field);
-    });
     const maskRuleMap = new Map<string, { fieldCode: string; maskPattern?: string | null }>();
     for (const rule of maskRules) {
-      maskRuleMap.set(rule.fieldCode, rule);
-      maskRuleMap.set(fieldIndex.fieldMap[rule.fieldCode] || rule.fieldCode, rule);
+      const ruleIdentifier = normalizeFieldIdentifier(rule.fieldCode);
+      const identifiers = new Set<string>([rule.fieldCode]);
+      for (const field of fields) {
+        const descriptorIdentifiers = fieldDescriptorIdentifiers(field);
+        if (!descriptorIdentifiers.some((identifier) => normalizeFieldIdentifier(identifier) === ruleIdentifier)) {
+          continue;
+        }
+        descriptorIdentifiers.forEach((identifier) => identifiers.add(identifier));
+      }
+      identifiers.forEach((identifier) => maskRuleMap.set(normalizeFieldIdentifier(identifier), rule));
     }
 
     const nextRows = rows.map((row) => {
       const next: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(row)) {
-        if (hiddenPhysicalFields.has(key)) continue;
-        const maskRule = maskRuleMap.get(key);
+        if (isFieldHidden(policy, key)) continue;
+        const maskRule = maskRuleMap.get(normalizeFieldIdentifier(key));
         next[key] = maskRule ? this.maskFieldValue(value, maskRule.maskPattern) : value;
       }
       return next;
@@ -1508,7 +2682,7 @@ export class AnalysisService {
     return {
       rows: nextRows,
       summary: {
-        hiddenFields: [...hiddenFields],
+        hiddenFields: policy.hiddenFields,
         maskRules,
       },
     };
@@ -1616,7 +2790,7 @@ export class AnalysisService {
       const denominatorAgg = this.normalizeMeasureAggregation(measure.denominatorAggregation, "SUM");
       const numeratorExpr = numeratorAgg + "(" + fieldExpr(String(measure.numeratorField)) + ")";
       const denominatorExpr = denominatorAgg + "(" + fieldExpr(String(measure.denominatorField)) + ")";
-      const baseExpr = "COALESCE((" + numeratorExpr + ") / NULLIF((" + denominatorExpr + "), 0), 0)";
+      const baseExpr = "(" + numeratorExpr + ") / NULLIF((" + denominatorExpr + "), 0)";
       const multiplier = this.ratioMultiplier(measure);
       return multiplier === 1 ? baseExpr : baseExpr + " * " + this.sqlNumberLiteral(multiplier);
     }
@@ -1635,16 +2809,25 @@ export class AnalysisService {
   // Flow SQL builder (expanded)
   // ========================
 
-  private buildAnalysisFlowSQL(flowConfig: any, pgTable: string, payload: any) {
+  private buildAnalysisFlowSQL(
+    flowConfig: any,
+    pgTable: string,
+    payload: any,
+    fieldPermissionGuard?: AnalysisFieldPermissionGuard,
+  ) {
     const parsed = this.parseFlowConfig(flowConfig);
     if (this.isFlowV2(parsed)) {
-      return this.buildDataFlowSQL(parsed, payload);
+      return this.buildDataFlowSQL(parsed, payload, fieldPermissionGuard);
     }
-    return this.buildFlowSQL(this.normalizeFlowConfig(parsed), pgTable, payload);
+    return this.buildFlowSQL(this.normalizeFlowConfig(parsed), pgTable, payload, fieldPermissionGuard);
   }
 
-  private buildDataFlowSQL(flow: AnalysisFlowV2, payload: any) {
-    type FieldMeta = { expr: string; rawExpr?: string; type?: string; aggregateKeyExprs?: string[] };
+  private buildDataFlowSQL(
+    flow: AnalysisFlowV2,
+    payload: any,
+    fieldPermissionGuard?: AnalysisFieldPermissionGuard,
+  ) {
+    type FieldMeta = { expr: string; rawExpr?: string; type?: string; granularity?: string; aggregateKeyExprs?: string[] };
     type DataFlowState = {
       alias: string;
       datasetId: string;
@@ -1657,6 +2840,7 @@ export class AnalysisService {
       fieldExprs: Record<string, FieldMeta>;
       computedFields: Record<string, string>;
       visibleFields: string[] | null;
+      permissionProjectionFields: string[] | null;
       permissionTargets: FlowPermissionTarget[];
     };
 
@@ -1746,10 +2930,15 @@ export class AnalysisService {
       if (!normalized) return fallback;
       return /^[a-zA-Z_]/.test(normalized) ? normalized : 'n_' + normalized;
     };
-    const fieldExpr = (state: DataFlowState, field: string, options: { rawMerged?: boolean } = {}) => {
+    const fieldExpr = (
+      state: DataFlowState,
+      field: string,
+      options: { rawMerged?: boolean; usage?: FieldPermissionUsage } = {},
+    ) => {
       if (state.computedFields[field]) return '(' + state.computedFields[field] + ')';
       const meta = state.fieldExprs[field];
       if (meta) return options.rawMerged && meta.rawExpr ? meta.rawExpr : meta.expr;
+      fieldPermissionGuard?.assertField(state.datasetId, field, options.usage || 'select');
       return '"' + state.alias + '".' + quoteIdent(field);
     };
     const cloneState = (state: DataFlowState): DataFlowState => ({
@@ -1761,6 +2950,9 @@ export class AnalysisService {
       fieldExprs: { ...state.fieldExprs },
       computedFields: { ...state.computedFields },
       visibleFields: state.visibleFields ? [...state.visibleFields] : null,
+      permissionProjectionFields: state.permissionProjectionFields
+        ? [...state.permissionProjectionFields]
+        : state.permissionProjectionFields,
       permissionTargets: [...state.permissionTargets],
     });
     const stateSelectParts = (state: DataFlowState) => {
@@ -1772,7 +2964,16 @@ export class AnalysisService {
         return parts;
       }
       if (state.wildcardAlias) {
-        parts.push('"' + state.wildcardAlias + '".*');
+        if (state.permissionProjectionFields !== null) {
+          if (!state.permissionProjectionFields.length) {
+            throw new ForbiddenException('字段权限拒绝：当前用户没有可读取字段');
+          }
+          for (const field of state.permissionProjectionFields) {
+            parts.push(fieldExpr(state, field) + ' AS ' + quoteIdent(field));
+          }
+        } else {
+          parts.push('"' + state.wildcardAlias + '".*');
+        }
       }
       for (const selected of state.extraSelects) {
         parts.push(selected.expr + ' AS ' + quoteIdent(selected.name));
@@ -1794,6 +2995,44 @@ export class AnalysisService {
         ? uniqueFields.map((field) => fieldExpr(state, field) + ' AS ' + quoteIdent(field))
         : stateSelectParts(state);
       return offsetSqlParams(buildStateSql(state, selectParts), paramOffset);
+    };
+    const toFilterArrayValue = (value: any) => {
+      if (Array.isArray(value)) return value;
+      return String(value)
+        .split(',')
+        .map((item) => item.trim())
+        .filter((item) => item !== '');
+    };
+    const hasJoinInState = (state: DataFlowState) =>
+      state.fromParts.some((part) => /\bJOIN\b/i.test(part));
+    const isLikelyMonthlySnapshotState = (state: DataFlowState) => {
+      if (hasJoinInState(state)) return false;
+      const searchable = [state.tableName, ...state.fromParts].join(' ').toLowerCase();
+      return ['target', '目标', '预算', 'budget', '计划', 'goal'].some((keyword) =>
+        searchable.includes(keyword),
+      );
+    };
+    const pushMonthlyDashboardRangeFilters = (
+      state: DataFlowState,
+      groupFields: Array<{ field: string; alias: string; granularity: string }>,
+    ) => {
+      if (!Array.isArray(payload.filters) || payload.filters.length === 0) return;
+      if (isLikelyMonthlySnapshotState(state)) return;
+      for (const groupField of groupFields) {
+        const granularity = this.normalizeDateFilterGranularity(groupField.granularity);
+        if (granularity !== 'month') continue;
+        const candidateFields = new Set([groupField.field, groupField.alias].filter(Boolean));
+        for (const filter of payload.filters) {
+          const filterField = String(filter?.field || '').trim();
+          if (!candidateFields.has(filterField)) continue;
+          if (String(filter.operator || 'eq') !== 'between') continue;
+          const range = toFilterArrayValue(filter.value);
+          if (range.length < 2) continue;
+          const idx = state.params.length + 1;
+          state.whereParts.push(fieldExpr(state, groupField.field) + ' BETWEEN $' + idx + ' AND $' + (idx + 1));
+          state.params.push(range[0], range[1]);
+        }
+      }
     };
     const states = new Map<string, DataFlowState>();
     const resolveState = (id?: string) => (id ? states.get(id) : undefined);
@@ -1828,6 +3067,7 @@ export class AnalysisService {
           fieldExprs: {},
           computedFields: {},
           visibleFields: null,
+          permissionProjectionFields: fieldPermissionGuard?.projectionFields(datasetId, tableName) ?? null,
           permissionTargets: [],
         };
         const sourceDateFilter = payload.__sourceDateFilter;
@@ -1840,6 +3080,7 @@ export class AnalysisService {
           (!sourceDateDatasetId || sourceDateDatasetId === datasetId) &&
           (!sourceDateTableName || sourceDateTableName === tableName);
         if (shouldApplySourceDateFilter) {
+          fieldPermissionGuard?.assertField(datasetId, sourceDateFilter.field, 'filter');
           state.params.push(sourceDateFilter.value);
           const granularity = String(sourceDateFilter.granularity || 'day').toLowerCase();
           const sourceDateExpr = this.applyDateGranularity(
@@ -1867,7 +3108,7 @@ export class AnalysisService {
         const expr = this.toSafeAnalysisExpression(
           String(cfg.expression),
           nextState.alias,
-          (field) => fieldExpr(nextState, field),
+          (field) => fieldExpr(nextState, field, { usage: 'derived' }),
         );
         nextState.computedFields[fieldName] = expr;
         nextState.fieldExprs[fieldName] = { expr: '(' + expr + ')', rawExpr: '(' + expr + ')', type: 'number' };
@@ -1886,16 +3127,19 @@ export class AnalysisService {
           conditions,
           nextState.params.length,
           nextState.computedFields,
-          (field) => fieldExpr(nextState, field),
+          (field) => fieldExpr(nextState, field, { usage: 'filter' }),
+          (field) => nextState.fieldExprs[field],
         );
         if (filterParts.sql) {
           nextState.whereParts.push(filterParts.sql);
           nextState.params.push(...filterParts.values);
         }
       } else if (node.nodeType === 'fieldSetting') {
-        nextState.visibleFields = Array.isArray(cfg.visibleFields)
+        const visibleFields = Array.isArray(cfg.visibleFields)
           ? cfg.visibleFields.filter((field: string) => !!field)
           : nextState.visibleFields;
+        visibleFields?.forEach((field: string) => fieldExpr(nextState, field, { usage: 'select' }));
+        nextState.visibleFields = visibleFields;
       } else if (node.nodeType === 'groupBy') {
         const groupFields = Array.isArray(cfg.groupFields)
           ? cfg.groupFields.map((item: any) => this.normalizeGroupFieldConfig(item)).filter((item) => item.field)
@@ -1913,7 +3157,7 @@ export class AnalysisService {
           if (uniqueDistinctFields.length > 0) {
             const dedupeAlias = safeAlias((node.outputNodeId || node.nodeId) + '_dedupe', 'r' + resultAliasIndex + '_dedupe');
             const distinctSelectParts = uniqueDistinctFields.map((field) =>
-              fieldExpr(nextState, field) + ' AS ' + quoteIdent(field),
+              fieldExpr(nextState, field, { usage: 'select' }) + ' AS ' + quoteIdent(field),
             );
             const distinctSql = 'SELECT DISTINCT ' + distinctSelectParts.join(', ') + ' FROM ' + nextState.fromParts.join(' ') +
               (nextState.whereParts.length > 0 ? ' WHERE ' + nextState.whereParts.join(' AND ') : '');
@@ -1923,6 +3167,7 @@ export class AnalysisService {
                 expr: '"' + dedupeAlias + '".' + quoteIdent(field),
                 rawExpr: '"' + dedupeAlias + '".' + quoteIdent(field),
                 type: nextState.fieldExprs[field]?.type,
+                granularity: nextState.fieldExprs[field]?.granularity,
               };
             }
             groupInputState = {
@@ -1937,18 +3182,21 @@ export class AnalysisService {
               fieldExprs: dedupeFieldExprs,
               computedFields: {},
               visibleFields: null,
+              permissionProjectionFields: null,
               permissionTargets: [],
             };
           }
         }
+        pushMonthlyDashboardRangeFilters(groupInputState, groupFields);
         const selectParts: string[] = [];
         const groupByParts: string[] = [];
         const outputFieldExprs: Record<string, FieldMeta> = {};
 
         for (const groupField of groupFields) {
+          const normalizedGranularity = String(groupField.granularity || 'none').toLowerCase();
           const expr = this.applyDateGranularity(
-            fieldExpr(groupInputState, groupField.field),
-            groupField.granularity,
+            fieldExpr(groupInputState, groupField.field, { usage: 'select' }),
+            normalizedGranularity,
           );
           const alias = groupField.alias || groupField.field;
           selectParts.push(expr + ' AS ' + quoteIdent(alias));
@@ -1956,14 +3204,15 @@ export class AnalysisService {
           outputFieldExprs[alias] = {
             expr: '"' + safeAlias(node.outputNodeId || node.nodeId, 'r' + resultAliasIndex) + '".' + quoteIdent(alias),
             rawExpr: '"' + safeAlias(node.outputNodeId || node.nodeId, 'r' + resultAliasIndex) + '".' + quoteIdent(alias),
-            type: groupField.granularity !== 'none' ? 'date' : undefined,
+            type: normalizedGranularity !== 'none' ? 'date' : groupInputState.fieldExprs[groupField.field]?.type,
+            granularity: normalizedGranularity !== 'none' ? normalizedGranularity : groupInputState.fieldExprs[groupField.field]?.granularity,
           };
         }
         for (const aggregation of aggregations) {
           if (!aggregation?.field) continue;
           const method = this.normalizeMeasureAggregation(aggregation.method || aggregation.aggregation, 'SUM');
           const alias = String(aggregation.alias || aggregation.name || aggregation.outputName || aggregation.field);
-          selectParts.push(method + '(' + fieldExpr(groupInputState, String(aggregation.field)) + ') AS ' + quoteIdent(alias));
+          selectParts.push(method + '(' + fieldExpr(groupInputState, String(aggregation.field), { usage: 'aggregate' }) + ') AS ' + quoteIdent(alias));
           outputFieldExprs[alias] = {
             expr: '"' + safeAlias(node.outputNodeId || node.nodeId, 'r' + resultAliasIndex) + '".' + quoteIdent(alias),
             rawExpr: '"' + safeAlias(node.outputNodeId || node.nodeId, 'r' + resultAliasIndex) + '".' + quoteIdent(alias),
@@ -1985,6 +3234,7 @@ export class AnalysisService {
             fieldExprs: outputFieldExprs,
             computedFields: {},
             visibleFields: null,
+            permissionProjectionFields: null,
             permissionTargets: [],
           };
         }
@@ -2011,25 +3261,42 @@ export class AnalysisService {
             .map((item: any) => String(item).toLowerCase()),
         );
         if (dateField && measureFields.length > 0) {
+          fieldExpr(nextState, dateField, { usage: 'sort' });
+          measureFields.forEach((measure) => fieldExpr(nextState, measure.field, { usage: 'aggregate' }));
+          const permissionPartitionFields = Array.isArray(cfg.partitionFields)
+            ? cfg.partitionFields.map((field: any) => String(field || '').trim()).filter(Boolean)
+            : [];
+          permissionPartitionFields.forEach((field: string) => fieldExpr(nextState, field, { usage: 'join' }));
           const resultAlias = safeAlias(node.outputNodeId || node.nodeId, 'r' + resultAliasIndex++);
           const baseAlias = resultAlias + '_base';
           const baseSql = buildStateSql(nextState, stateSelectParts(nextState));
           const partitionFields = Array.isArray(cfg.partitionFields)
             ? cfg.partitionFields.map((field: any) => String(field || '').trim()).filter(Boolean)
             : [];
-          const partitionSql = partitionFields.length > 0
-            ? 'PARTITION BY ' + partitionFields.map((field: string) => '"' + baseAlias + '".' + quoteIdent(field)).join(', ') + ' '
-            : '';
-          const orderExpr = '"' + baseAlias + '".' + quoteIdent(dateField) + '::date';
-          const windowSql = 'OVER (' + partitionSql + 'ORDER BY ' + orderExpr + ')';
           const normalizedGranularity = String(cfg.granularity || cfg.period || 'month').toLowerCase();
-          const yoyOffset = normalizedGranularity === 'quarter'
-            ? 4
-            : normalizedGranularity === 'year'
-              ? 1
-              : normalizedGranularity === 'day'
-                ? 365
-                : 12;
+          const previousInterval = normalizedGranularity === 'day'
+            ? "INTERVAL '1 day'"
+            : normalizedGranularity === 'quarter'
+              ? "INTERVAL '3 months'"
+              : normalizedGranularity === 'year'
+                ? "INTERVAL '1 year'"
+                : "INTERVAL '1 month'";
+          const previousAliasName = resultAlias + '_previous';
+          const previousYearAliasName = resultAlias + '_previous_year';
+          const quotedBaseAlias = '"' + baseAlias + '"';
+          const quotedPreviousAlias = '"' + previousAliasName + '"';
+          const quotedPreviousYearAlias = '"' + previousYearAliasName + '"';
+          const dateColumn = quoteIdent(dateField);
+          const partitionJoin = (targetAlias: string) => partitionFields
+            .map((field: string) => targetAlias + '.' + quoteIdent(field) + ' IS NOT DISTINCT FROM ' + quotedBaseAlias + '.' + quoteIdent(field));
+          const previousJoinConditions = [
+            ...partitionJoin(quotedPreviousAlias),
+            quotedPreviousAlias + '.' + dateColumn + '::date = ' + quotedBaseAlias + '.' + dateColumn + '::date - ' + previousInterval,
+          ];
+          const previousYearJoinConditions = [
+            ...partitionJoin(quotedPreviousYearAlias),
+            quotedPreviousYearAlias + '.' + dateColumn + '::date = ' + quotedBaseAlias + '.' + dateColumn + "::date - INTERVAL '1 year'",
+          ];
           const selectParts = ['"' + baseAlias + '".*'];
           const outputFieldExprs: Record<string, FieldMeta> = {};
           const rememberOutputField = (field: string) => {
@@ -2041,8 +3308,8 @@ export class AnalysisService {
           };
           for (const measure of measureFields) {
             const currentExpr = '"' + baseAlias + '".' + quoteIdent(measure.field);
-            const previousExpr = 'LAG(' + currentExpr + ', 1) ' + windowSql;
-            const yoyExpr = 'LAG(' + currentExpr + ', ' + yoyOffset + ') ' + windowSql;
+            const previousExpr = quotedPreviousAlias + '.' + quoteIdent(measure.field);
+            const yoyExpr = quotedPreviousYearAlias + '.' + quoteIdent(measure.field);
             const previousAlias = measure.alias + '_上期';
             const yoyAlias = measure.alias + '_去年同期';
             const momRatioAlias = measure.alias + '_环比';
@@ -2051,13 +3318,13 @@ export class AnalysisService {
             if (compareTypes.has('mom') || compareTypes.has('period') || compareTypes.has('previous')) {
               selectParts.push(previousExpr + ' AS ' + quoteIdent(previousAlias));
               selectParts.push(
-                '((' +
+                'CASE WHEN ' + previousExpr + ' IS NULL OR ' + previousExpr + ' = 0 THEN NULL ELSE ((' +
                   currentExpr +
                   ') - (' +
                   previousExpr +
-                  ')) / NULLIF((' +
+                  ')) / (' +
                   previousExpr +
-                  '), 0) AS ' +
+                  ') END AS ' +
                   quoteIdent(momRatioAlias),
               );
               rememberOutputField(previousAlias);
@@ -2066,13 +3333,13 @@ export class AnalysisService {
             if (compareTypes.has('yoy') || compareTypes.has('year')) {
               selectParts.push(yoyExpr + ' AS ' + quoteIdent(yoyAlias));
               selectParts.push(
-                '((' +
+                'CASE WHEN ' + yoyExpr + ' IS NULL OR ' + yoyExpr + ' = 0 THEN NULL ELSE ((' +
                   currentExpr +
                   ') - (' +
                   yoyExpr +
-                  ')) / NULLIF((' +
+                  ')) / (' +
                   yoyExpr +
-                  '), 0) AS ' +
+                  ') END AS ' +
                   quoteIdent(yoyRatioAlias),
               );
               rememberOutputField(yoyAlias);
@@ -2083,7 +3350,13 @@ export class AnalysisService {
             alias: resultAlias,
             datasetId: nextState.datasetId,
             tableName: nextState.tableName,
-            fromParts: ['(SELECT ' + selectParts.join(', ') + ' FROM (' + baseSql + ') AS "' + baseAlias + '") AS "' + resultAlias + '"'],
+            fromParts: [
+              '(SELECT ' + selectParts.join(', ') +
+              ' FROM (' + baseSql + ') AS ' + quotedBaseAlias +
+              ' LEFT JOIN (' + baseSql + ') AS ' + quotedPreviousAlias + ' ON ' + previousJoinConditions.join(' AND ') +
+              ' LEFT JOIN (' + baseSql + ') AS ' + quotedPreviousYearAlias + ' ON ' + previousYearJoinConditions.join(' AND ') +
+              ') AS "' + resultAlias + '"',
+            ],
             whereParts: [],
             params: [...nextState.params],
             wildcardAlias: resultAlias,
@@ -2091,6 +3364,7 @@ export class AnalysisService {
             fieldExprs: outputFieldExprs,
             computedFields: {},
             visibleFields: null,
+            permissionProjectionFields: null,
             permissionTargets: [],
           };
         }
@@ -2140,8 +3414,11 @@ export class AnalysisService {
                 : selected.rightField !== undefined
                   ? String(selected.rightField || '').trim()
                   : String(selectedField || alias).trim();
+              if (!rightState && rightField) {
+                fieldPermissionGuard?.assertField(rightDatasetId, rightField, 'select');
+              }
               const leftExpr = castUnionValueExpr(
-                leftField ? fieldExpr(nextState, leftField) : defaultValueExpr(fieldType),
+                leftField ? fieldExpr(nextState, leftField, { usage: 'select' }) : defaultValueExpr(fieldType),
                 fieldType,
               );
               const rightExpr = castUnionValueExpr(
@@ -2183,6 +3460,7 @@ export class AnalysisService {
               fieldExprs: outputFieldExprs,
               computedFields: {},
               visibleFields: null,
+              permissionProjectionFields: null,
               permissionTargets: [],
             };
             continue;
@@ -2205,10 +3483,13 @@ export class AnalysisService {
           const onConds = joinConditions
             .map((condition: any, index: number) => {
               const leftExpr = this.applyJoinFieldTransform(
-                fieldExpr(nextState, String(condition.leftField), { rawMerged: true }),
+                fieldExpr(nextState, String(condition.leftField), { rawMerged: true, usage: 'join' }),
                 condition.leftTransform,
               );
               aggregateKeyExprs.push(leftExpr);
+              if (!rightState) {
+                fieldPermissionGuard?.assertField(rightDatasetId, condition.rightField, 'join');
+              }
               const rightExpr = collapseRightRows
                 ? '"' + joinAlias + '".' + quoteIdent(joinKeyAliases[index])
                 : this.applyJoinFieldTransform(
@@ -2233,6 +3514,9 @@ export class AnalysisService {
             .map((selected: any, index: number) => {
               const field = typeof selected === 'string' ? selected : selected?.field;
               if (!field) return null;
+              if (!rightState) {
+                fieldPermissionGuard?.assertField(rightDatasetId, field, 'select');
+              }
               const alias = typeof selected === 'string'
                 ? rel.fieldAliases?.[selected] || selected
                 : selected.alias || selected.name || field;
@@ -2379,7 +3663,10 @@ export class AnalysisService {
     }
 
     for (const measure of allMeasures) {
-      selectParts.push(this.buildMeasureSelectSQL(measure, (field) => fieldExpr(finalState, field)));
+      selectParts.push(this.buildMeasureSelectSQL(
+        measure,
+        (field) => fieldExpr(finalState, field, { usage: 'aggregate' }),
+      ));
     }
 
     if (useDetailFields) {
@@ -2435,7 +3722,8 @@ export class AnalysisService {
       orderByParts,
       computedFields: finalState.computedFields,
       permissionTargets: finalState.permissionTargets,
-      fieldExpr: (field: string, options: { rawMerged?: boolean } = {}) => fieldExpr(finalState, field, options),
+      fieldExpr: (field: string, options: { rawMerged?: boolean; usage?: FieldPermissionUsage } = {}) =>
+        fieldExpr(finalState, field, options),
       fieldMeta: (field: string) => finalState.fieldExprs[field],
     };
   }
@@ -2443,7 +3731,8 @@ export class AnalysisService {
   private buildFlowSQL(
     flowConfig: any[] | null,
     pgTable: string,
-    payload: any
+    payload: any,
+    fieldPermissionGuard?: AnalysisFieldPermissionGuard,
   ) {
     const computedFields: Record<string, string> = {};
     const filterConditions: any[] = [];
@@ -2499,10 +3788,14 @@ export class AnalysisService {
       if (!field) return undefined;
       return '"' + alias + '".' + quoteIdent(field);
     };
-    const fieldExpr = (field: string, options: { rawMerged?: boolean } = {}) => {
+    const fieldExpr = (
+      field: string,
+      options: { rawMerged?: boolean; usage?: FieldPermissionUsage } = {},
+    ) => {
       if (computedFields[field]) return "(" + computedFields[field] + ")";
       const mergedMeta = mergedFieldMeta[field];
       if (mergedMeta) return options.rawMerged ? mergedMeta.rawExpr : mergedMeta.expr;
+      fieldPermissionGuard?.assertField(String(payload.datasetId || ''), field, options.usage || 'select');
       return '"t0".' + quoteIdent(field);
     };
 
@@ -2517,7 +3810,7 @@ export class AnalysisService {
         computedFields[cfg.fieldName] = this.toSafeAnalysisExpression(
           cfg.expression,
           't0',
-          (field) => fieldExpr(field),
+          (field) => fieldExpr(field, { usage: 'derived' }),
         );
       }
       
@@ -2569,13 +3862,15 @@ export class AnalysisService {
               rel.rightDatasetId || payload.datasetId,
               rel.rightTableName
             );
+            const rightDatasetId = String(rel.rightDatasetId || payload.datasetId);
             const onConds = rel.conditions
               .filter((c: any) => c.leftField && c.rightField)
               .map((c: any) => {
                 const leftExpr = this.applyJoinFieldTransform(
-                  fieldExpr(c.leftField, { rawMerged: true }),
+                  fieldExpr(c.leftField, { rawMerged: true, usage: 'join' }),
                   c.leftTransform,
                 );
+                fieldPermissionGuard?.assertField(rightDatasetId, c.rightField, 'join');
                 const rightExpr = this.applyJoinFieldTransform(
                   '"' + joinAlias + '".' + quoteIdent(c.rightField),
                   c.rightTransform,
@@ -2605,6 +3900,7 @@ export class AnalysisService {
               for (const selected of selectedFields) {
                 const field = typeof selected === "string" ? selected : selected?.field;
                 if (!field) continue;
+                fieldPermissionGuard?.assertField(rightDatasetId, field, 'select');
                 const alias = typeof selected === "string"
                   ? rel.fieldAliases?.[selected] || selected
                   : selected.alias || selected.name || field;
@@ -2629,6 +3925,7 @@ export class AnalysisService {
         // its config is stored separately and consumed by dashboard center
       }
     }
+    visibleFieldList?.forEach((field: string) => fieldExpr(field, { usage: 'select' }));
     const selectParts: string[] = [];
     const groupByParts: string[] = [];
     const whereParts: string[] = [];
@@ -2688,7 +3985,10 @@ export class AnalysisService {
 
     for (const m of allMeasures) {
       if (visibleFieldList && !visibleFieldList.includes(m.field)) continue;
-      selectParts.push(this.buildMeasureSelectSQL(m, (field) => fieldExpr(field)));
+      selectParts.push(this.buildMeasureSelectSQL(
+        m,
+        (field) => fieldExpr(field, { usage: 'aggregate' }),
+      ));
     }
 
     if (useDetailFields) {
@@ -2709,7 +4009,18 @@ export class AnalysisService {
           }
         }
       } else {
-        selectParts.push('"t0".*');
+        const permissionProjection = fieldPermissionGuard?.projectionFields(
+          String(payload.datasetId || ''),
+          payload.tableName || payload.selectedTable,
+        );
+        if (permissionProjection !== null && permissionProjection !== undefined) {
+          if (!permissionProjection.length) {
+            throw new ForbiddenException('字段权限拒绝：当前用户没有可读取字段');
+          }
+          selectParts.push(...permissionProjection.map((field) => fieldExpr(field)));
+        } else {
+          selectParts.push('"t0".*');
+        }
       }
     }
     // 将未在 dimensions/measures 中出现的计算字段加入结果集
@@ -2731,7 +4042,12 @@ export class AnalysisService {
     }
 
     // Flow 内置筛选与外部图表/看板筛选共用同一套操作符处理，避免 in/between 等能力不一致。
-    const flowFilterParts = this.buildFilterSQL(filterConditions, params.length, computedFields);
+    const flowFilterParts = this.buildFilterSQL(
+      filterConditions,
+      params.length,
+      computedFields,
+      (field) => fieldExpr(field, { usage: 'filter' }),
+    );
     if (flowFilterParts.sql) {
       whereParts.push(flowFilterParts.sql);
       params.push(...flowFilterParts.values);
@@ -3046,11 +4362,18 @@ export class AnalysisService {
     return fieldExpr;
   }
 
+  private normalizeDateFilterGranularity(granularity: unknown): string {
+    const normalized = String(granularity || '').trim().toLowerCase();
+    if (normalized === 'monthly' || normalized === 'month_start') return 'month';
+    return normalized;
+  }
+
   private buildFilterSQL(
     filters: any[],
     paramOffset: number,
     computedFields: Record<string, string> = {},
     fieldResolver?: (field: string) => string,
+    fieldMetaResolver?: (field: string) => { type?: string; granularity?: string } | undefined,
   ): { sql: string; values: any[] } {
     if (!filters || filters.length === 0) return { sql: '', values: [] };
     const parts: string[] = [];
@@ -3085,7 +4408,19 @@ export class AnalysisService {
       } else if (op === 'between') {
         const arr = toArrayValue(f.value);
         if (arr.length < 2) continue;
-        parts.push(col + ' BETWEEN $' + idx + ' AND $' + (idx + 1));
+        const granularity = this.normalizeDateFilterGranularity(fieldMetaResolver?.(String(f.field))?.granularity);
+        if (granularity === 'month') {
+          parts.push(
+            col +
+              " BETWEEN date_trunc('month', $" +
+              idx +
+              "::date)::date AND date_trunc('month', $" +
+              (idx + 1) +
+              "::date)::date",
+          );
+        } else {
+          parts.push(col + ' BETWEEN $' + idx + ' AND $' + (idx + 1));
+        }
         values.push(arr[0], arr[1]);
       } else if (op === 'contains' || op === 'like') {
         parts.push(col + '::text ILIKE $' + idx);

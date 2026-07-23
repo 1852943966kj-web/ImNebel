@@ -1,20 +1,57 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import {
   CommonStatus,
   DataRuleEntity,
   DepartmentEntity,
+  RoleEntity,
   UserEntity,
   UserOwnerRelEntity,
   UserRoleRelEntity,
 } from '../../database';
 
 export type RowPermissionRuleHit = {
+  id: string;
+  name: string;
   ruleId: string;
   ruleName: string;
   reason: string;
 };
+
+export type PermissionPreviewState =
+  | {
+      kind: 'unrestricted';
+      message: '当前用户无行级限制';
+      whereSql: string;
+      params: unknown[];
+      matchedRules: [];
+      denied: false;
+    }
+  | {
+      kind: 'restricted';
+      message: string;
+      whereSql: string;
+      params: unknown[];
+      matchedRules: RowPermissionRuleHit[];
+      denied: false;
+    }
+  | {
+      kind: 'denied';
+      message: string;
+      whereSql: string;
+      params: unknown[];
+      matchedRules: RowPermissionRuleHit[];
+      denied: true;
+    }
+  | {
+      kind: 'error';
+      message: string;
+      whereSql: string;
+      params: unknown[];
+      matchedRules: [];
+      denied: true;
+    };
 
 export type ResolveRowPermissionInput = {
   userId: string;
@@ -26,15 +63,10 @@ export type ResolveRowPermissionInput = {
   availableFields: string[];
   fieldMap?: Record<string, string>;
   startParamIndex?: number;
-  accessContext?: 'adminDesign' | 'portal' | 'export' | string;
+  accessContext?: 'adminDesign' | 'portal' | 'export' | 'aiHtml' | string;
 };
 
-export type ResolveRowPermissionResult = {
-  whereSql: string;
-  params: unknown[];
-  matchedRules: RowPermissionRuleHit[];
-  denied: boolean;
-};
+export type ResolveRowPermissionResult = Exclude<PermissionPreviewState, { kind: 'error' }>;
 
 type UserSubjectContext = {
   user: UserEntity;
@@ -54,6 +86,8 @@ export class PermissionResolverService {
     private readonly departmentRepository: Repository<DepartmentEntity>,
     @InjectRepository(UserRoleRelEntity)
     private readonly userRoleRelRepository: Repository<UserRoleRelEntity>,
+    @InjectRepository(RoleEntity)
+    private readonly roleRepository: Repository<RoleEntity>,
     @InjectRepository(UserOwnerRelEntity)
     private readonly userOwnerRelRepository: Repository<UserOwnerRelEntity>,
   ) {}
@@ -62,7 +96,9 @@ export class PermissionResolverService {
     input: ResolveRowPermissionInput,
   ): Promise<ResolveRowPermissionResult> {
     const user = await this.userRepository.findOne({ where: { id: input.userId } });
-    if (!user) return this.deny();
+    if (!user || user.status !== CommonStatus.ACTIVE) {
+      return this.deny([], '用户不存在或已停用，访问已拒绝');
+    }
 
     const [department, roleRels, ownerRels, allRules] = await Promise.all([
       user.deptId
@@ -73,31 +109,36 @@ export class PermissionResolverService {
       this.dataRuleRepository.find({ where: { status: CommonStatus.ACTIVE } }),
     ]);
 
+    const roleIds = [...new Set(roleRels.map((item) => item.roleId).filter(Boolean))];
+    const activeRoles = roleIds.length
+      ? await this.roleRepository.find({
+          where: { id: In(roleIds), status: CommonStatus.ACTIVE },
+        } as any)
+      : [];
+    const activeDepartment = department?.status === CommonStatus.ACTIVE ? department : null;
     const context: UserSubjectContext = {
       user,
-      department,
-      roleIds: roleRels.map((item) => item.roleId),
+      department: activeDepartment,
+      roleIds: activeRoles.map((role) => role.id),
       owners: ownerRels.filter((item) => this.isActiveOwner(item)),
     };
 
     const scopedRules = allRules.filter((rule) => this.isRuleInScope(rule, input));
     if (scopedRules.length === 0) {
-      return { whereSql: '', params: [], matchedRules: [], denied: false };
+      if (input.accessContext === 'aiHtml') return this.deny();
+      return this.unrestricted();
     }
 
     if (this.canBypassInAdminDesign(input, context)) {
-      return {
-        whereSql: '',
-        params: [],
-        matchedRules: [
+      return this.restricted('', [], [
           {
+            id: '__admin_design__',
+            name: '管理端制作预览',
             ruleId: '__admin_design__',
             ruleName: '管理端制作预览',
             reason: `adminLevel:${context.user.adminLevel}`,
           },
-        ],
-        denied: false,
-      };
+        ]);
     }
 
     const matchedRules = scopedRules.filter((rule) => this.doesSubjectMatch(rule, context));
@@ -118,6 +159,8 @@ export class PermissionResolverService {
       if (!fieldSet.has(rule.fieldCode)) {
         return this.deny([
           {
+            id: rule.id,
+            name: this.getRuleName(rule),
             ruleId: rule.id,
             ruleName: this.getRuleName(rule),
             reason: `field_missing:${rule.fieldCode}`,
@@ -143,15 +186,10 @@ export class PermissionResolverService {
     }
 
     if (clauses.length === 0) {
-      return { whereSql: '', params: [], matchedRules: hits, denied: false };
+      return this.restricted('', [], hits);
     }
 
-    return {
-      whereSql: clauses.join(' AND '),
-      params,
-      matchedRules: hits,
-      denied: false,
-    };
+    return this.restricted(clauses.join(' AND '), params, hits);
   }
 
   private isRuleInScope(rule: DataRuleEntity, input: ResolveRowPermissionInput) {
@@ -200,7 +238,7 @@ export class PermissionResolverService {
     if (subjectType === 'all' || subjectType === '*') return true;
     if (subjectType === 'user') return subjectId === String(context.user.id);
     if (subjectType === 'dept' || subjectType === 'department') {
-      return Boolean(context.user.deptId) && subjectId === String(context.user.deptId);
+      return Boolean(context.department?.id) && subjectId === String(context.department?.id);
     }
     if (subjectType === 'role') return context.roleIds.includes(subjectId);
     if (subjectType === 'adminLevel') return subjectId === String(context.user.adminLevel);
@@ -313,9 +351,12 @@ export class PermissionResolverService {
   }
 
   private toRuleHit(rule: DataRuleEntity, context: UserSubjectContext): RowPermissionRuleHit {
+    const name = this.getRuleName(rule);
     return {
+      id: rule.id,
+      name,
       ruleId: rule.id,
-      ruleName: this.getRuleName(rule),
+      ruleName: name,
       reason: this.getMatchReason(rule, context),
     };
   }
@@ -369,8 +410,9 @@ export class PermissionResolverService {
   }
 
   private getCurrentUserDepartmentValues(context: UserSubjectContext) {
+    if (!context.department) return [];
     const values = [
-      context.user.deptId,
+      context.department.id,
       context.department?.deptCode,
       context.department?.deptName,
     ];
@@ -385,8 +427,39 @@ export class PermissionResolverService {
     return fieldMap?.[fieldCode] || fieldCode;
   }
 
-  private deny(matchedRules: RowPermissionRuleHit[] = []): ResolveRowPermissionResult {
+  private unrestricted(): ResolveRowPermissionResult {
     return {
+      kind: 'unrestricted',
+      message: '当前用户无行级限制',
+      whereSql: '',
+      params: [],
+      matchedRules: [],
+      denied: false,
+    };
+  }
+
+  private restricted(
+    whereSql: string,
+    params: unknown[],
+    matchedRules: RowPermissionRuleHit[],
+  ): ResolveRowPermissionResult {
+    return {
+      kind: 'restricted',
+      message: `当前用户命中 ${matchedRules.length} 条行权限规则`,
+      whereSql,
+      params,
+      matchedRules,
+      denied: false,
+    };
+  }
+
+  private deny(
+    matchedRules: RowPermissionRuleHit[] = [],
+    message = '当前用户未命中可用规则，访问已拒绝',
+  ): ResolveRowPermissionResult {
+    return {
+      kind: 'denied',
+      message,
       whereSql: '1 = 0',
       params: [],
       matchedRules,

@@ -3,19 +3,16 @@
     <PageHeader title="看板访问权限" description="配置哪些角色、部门、用户可以访问指定看板" />
 
     <a-card :bordered="false">
-      <div class="toolbar">
+      <div class="toolbar product-filter-bar">
         <a-select
           v-model:value="selectedDashboard"
           placeholder="搜索并选择看板"
           style="width: 400px"
           show-search
-          :filter-option="(input: string, option: any) => option.children.toLowerCase().includes(input.toLowerCase())"
+          option-filter-prop="label"
+          :options="dashboardSelectOptions"
           @change="handleDashboardChange"
-        >
-          <a-select-option v-for="db in dashboardOptions" :key="db.dashboardId" :value="db.dashboardId">
-            {{ db.dashboardName }}
-          </a-select-option>
-        </a-select>
+        />
         <a-button
           v-if="selectedDashboard"
           type="primary"
@@ -26,10 +23,14 @@
         </a-button>
       </div>
 
-      <a-empty v-if="!selectedDashboard" description="请先选择看板" />
-
+      <PageStatePanel
+        :state="pageState"
+        @action="showAddRuleModal"
+        @retry="retryPage"
+        @login="handleLogin"
+      >
       <a-table
-        v-else
+        class="product-table"
         :data-source="ruleList"
         :columns="columns"
         :loading="loading"
@@ -42,6 +43,10 @@
               {{ record.subjectType === 'role' ? '角色' : record.subjectType === 'dept' ? '部门' : '用户' }}
             </a-tag>
           </template>
+          <template v-else-if="column.key === 'subjectName'">
+            <div>{{ record.subject.displayName }}</div>
+            <div class="secondary-label">{{ record.subject.secondaryLabel }}</div>
+          </template>
           <template v-if="column.key === 'action'">
             <a-popconfirm title="确定删除该规则?" @confirm="handleDelete(record)">
               <a-button type="link" size="small" danger>删除</a-button>
@@ -52,10 +57,11 @@
           <a-empty description="暂无访问规则" />
         </template>
       </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="addRuleVisible"
+      v-model:open="addRuleVisible"
       title="新增规则"
       :confirm-loading="addRuleLoading"
       @ok="handleAddRuleOk"
@@ -63,28 +69,21 @@
     >
       <a-form layout="vertical">
         <a-form-item label="主体类型" name="subjectType">
-          <a-radio-group v-model:value="newRule.subjectType">
+          <a-radio-group v-model:value="newRule.subjectType" @change="handleSubjectTypeChange">
             <a-radio value="role">角色</a-radio>
             <a-radio value="dept">部门</a-radio>
             <a-radio value="user">用户</a-radio>
           </a-radio-group>
         </a-form-item>
-        <a-form-item label="主体ID" name="subjectId">
+        <a-form-item label="适用对象" name="subjectId">
           <a-select
             v-model:value="newRule.subjectId"
             :placeholder="newRule.subjectType === 'role' ? '请选择角色' : newRule.subjectType === 'dept' ? '请选择部门' : '请选择用户'"
             style="width: 100%"
-          >
-            <template v-if="newRule.subjectType === 'role'">
-              <a-select-option v-for="r in roleOptions" :key="r.id" :value="r.id">{{ r.roleName }}</a-select-option>
-            </template>
-            <template v-if="newRule.subjectType === 'dept'">
-              <a-select-option v-for="d in deptOptions" :key="d.id" :value="d.id">{{ d.deptName }}</a-select-option>
-            </template>
-            <template v-if="newRule.subjectType === 'user'">
-              <a-select-option v-for="u in userOptions" :key="u.id" :value="u.id">{{ u.username }}</a-select-option>
-            </template>
-          </a-select>
+            show-search
+            option-filter-prop="label"
+            :options="subjectOptions"
+          />
         </a-form-item>
       </a-form>
     </a-modal>
@@ -92,29 +91,60 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
-import { get, post, del } from '@/utils/request';
+import { get } from '@/utils/request';
 import { listDashboards } from '@/services/dashboardCenter';
-import { listRoles } from '@/services/permission';
+import {
+  createDashboardAccessRule,
+  deleteDashboardAccessRule,
+  listDashboardAccessRules,
+  listRoles,
+  type DashboardAccessRule,
+} from '@/services/permission';
 import type { DashboardSummary } from '@/types/dashboard-center';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
-interface AccessRule {
-  id: string;
-  subjectType: string;
-  subjectName: string;
-}
-
+const router = useRouter();
 const selectedDashboard = ref<string>(undefined as unknown as string);
 const dashboardOptions = ref<DashboardSummary[]>([]);
+const dashboardSelectOptions = computed(() => dashboardOptions.value.map((dashboard) => ({
+  value: dashboard.dashboardId,
+  label: dashboard.dashboardName,
+})));
 const loading = ref(false);
-const ruleList = ref<AccessRule[]>([]);
+const optionsLoading = ref(true);
+const pageError = ref<unknown>();
+const ruleList = ref<DashboardAccessRule[]>([]);
+const pageState = computed(() => {
+  const selected = Boolean(selectedDashboard.value);
+  return resolvePageState({
+    pending: optionsLoading.value || (selected && loading.value),
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: pageError.value,
+    itemCount: selected ? ruleList.value.length : 0,
+    emptyTitle: selected ? '暂无访问规则' : '请先选择看板',
+    emptyDescription: selected ? '新增角色、部门或用户规则后即可开放看板访问' : '选择看板后可查看和配置访问对象',
+    emptyActionLabel: selected ? '新增规则' : undefined,
+  });
+});
 
 const roleOptions = ref<{ id: string; roleName: string }[]>([]);
 const deptOptions = ref<{ id: string; deptName: string }[]>([]);
 const userOptions = ref<{ id: string; username: string }[]>([]);
+const subjectOptions = computed(() => {
+  if (newRule.subjectType === 'role') {
+    return roleOptions.value.map((role) => ({ value: role.id, label: role.roleName }));
+  }
+  if (newRule.subjectType === 'dept') {
+    return deptOptions.value.map((department) => ({ value: department.id, label: department.deptName }));
+  }
+  return userOptions.value.map((user) => ({ value: user.id, label: user.username }));
+});
 
 const columns = [
   { title: '', dataIndex: 'subjectType', key: 'subjectType' },
@@ -130,6 +160,8 @@ const newRule = reactive({
 });
 
 async function fetchData() {
+  optionsLoading.value = true;
+  pageError.value = undefined;
   try {
     const [dashResult, rolesResult, deptsResult, usersResult] = await Promise.all([
       listDashboards(undefined, undefined, undefined, 1, 500),
@@ -142,21 +174,38 @@ async function fetchData() {
     deptOptions.value = Array.isArray(deptsResult) ? deptsResult : (deptsResult.list || []);
     userOptions.value = Array.isArray(usersResult) ? usersResult : (usersResult.list || []);
   } catch (error) {
+    pageError.value = error;
     message.error(errorMessage(error, '加载看板、角色、部门或用户选项失败，请检查组织与账号接口'));
+  } finally {
+    optionsLoading.value = false;
   }
 }
 
 async function handleDashboardChange() {
   if (!selectedDashboard.value) return;
   loading.value = true;
+  pageError.value = undefined;
   try {
-    ruleList.value = await get<AccessRule[]>(`/api/admin/dashboards/${selectedDashboard.value}/access-rules`);
+    ruleList.value = await listDashboardAccessRules(selectedDashboard.value);
   } catch (error) {
     ruleList.value = [];
+    pageError.value = error;
     message.error(errorMessage(error, '加载看板访问规则失败'));
   } finally {
     loading.value = false;
   }
+}
+
+function retryPage() {
+  if (selectedDashboard.value) {
+    void handleDashboardChange();
+    return;
+  }
+  void fetchData();
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 function showAddRuleModal() {
@@ -165,14 +214,19 @@ function showAddRuleModal() {
   addRuleVisible.value = true;
 }
 
+function handleSubjectTypeChange() {
+  newRule.subjectId = undefined;
+}
+
 async function handleAddRuleOk() {
   if (!newRule.subjectId) {
-    message.warning('请注意');
+    message.warning('请选择适用对象');
     return;
   }
   addRuleLoading.value = true;
   try {
-    await post(`/api/admin/dashboards/${selectedDashboard.value}/access-rules`, {
+    await createDashboardAccessRule({
+      dashboardId: selectedDashboard.value,
       subjectType: newRule.subjectType,
       subjectId: newRule.subjectId,
     });
@@ -186,9 +240,9 @@ async function handleAddRuleOk() {
   }
 }
 
-async function handleDelete(record: AccessRule) {
+async function handleDelete(record: DashboardAccessRule) {
   try {
-    await del(`/api/admin/dashboard-access-rules/${record.id}`);
+    await deleteDashboardAccessRule(record.id);
     message.success('规则已删除');
     handleDashboardChange();
   } catch (error) {
@@ -211,5 +265,14 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   margin-bottom: 16px;
+}
+
+.secondary-label {
+  color: var(--product-text-secondary);
+  font-size: 12px;
+}
+
+.dashboard-access-view {
+  color: var(--product-text-primary);
 }
 </style>

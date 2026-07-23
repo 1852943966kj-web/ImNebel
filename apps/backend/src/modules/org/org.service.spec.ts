@@ -1,4 +1,13 @@
-import { CommonStatus } from '../../database';
+import {
+  CommonStatus,
+  DashboardAccessRuleEntity,
+  DashboardScopeRuleEntity,
+  DataRuleEntity,
+  FieldRuleEntity,
+  RoleEntity,
+  RolePermissionRelEntity,
+  UserRoleRelEntity,
+} from '../../database';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { CreateUserOwnerRelationDto } from './dto/create-user-owner-relation.dto';
@@ -66,17 +75,20 @@ describe('OrgService user owner relations', () => {
 
   function createService(ownerRows: any[] = []) {
     const userRepository = createRepository([{ id: 'u1', userCode: 'U001', username: 'User One' }]);
+    const departmentRepository = createRepository([{ id: 'dept1', deptCode: 'tmall', deptName: '天猫部' }]);
     const ownerRepository = createRepository(ownerRows);
     const operationLogRepository = createRepository([]);
+    const revisionService = { commitPermissionRevision: jest.fn(async () => '1') };
     const service = new OrgService(
       userRepository as any,
-      createRepository() as any,
+      departmentRepository as any,
       createRepository() as any,
       ownerRepository as any,
       undefined,
       operationLogRepository as any,
+      revisionService as any,
     );
-    return { service, ownerRepository, operationLogRepository };
+    return { service, ownerRepository, operationLogRepository, departmentRepository, revisionService };
   }
 
   it('returns user display fields with owner relations', async () => {
@@ -105,7 +117,7 @@ describe('OrgService user owner relations', () => {
   });
 
   it('accepts frontend alias fields when creating user owner relations', async () => {
-    const { service, ownerRepository } = createService();
+    const { service, ownerRepository, revisionService } = createService();
 
     const saved = await service.createUserOwnerRelation({
       userId: 'u1',
@@ -131,6 +143,15 @@ describe('OrgService user owner relations', () => {
     );
     expect(saved.effectiveFrom).toBeInstanceOf(Date);
     expect(saved.effectiveTo).toBeInstanceOf(Date);
+    expect(revisionService.commitPermissionRevision).toHaveBeenCalledWith({});
+  });
+
+  it('increments permission revision after department mutations', async () => {
+    const { service, revisionService } = createService();
+
+    await service.updateDepartment('dept1', { deptName: '天猫业务部' } as any, 'admin1');
+
+    expect(revisionService.commitPermissionRevision).toHaveBeenCalledWith({});
   });
 
   it('keeps frontend alias fields after validation whitelist', () => {
@@ -507,21 +528,60 @@ describe('OrgService user owner relations', () => {
     );
   });
 
-  it('enables and deletes roles', async () => {
+  it('atomically disables, enables and deletes roles with permission revisions', async () => {
     const roleRepository = createRepository([
       { id: 'r1', roleCode: 'custom_role', roleName: 'Custom', status: CommonStatus.INACTIVE },
     ]);
+    const userRoleRepository = createRepository([{ id: 'ur1', userId: 'u1', roleId: 'r1' }]);
+    const rolePermissionRepository = createRepository([{ id: 'rp1', roleId: 'r1', permissionId: 'p1' }]);
+    const dashboardAccessRepository = createRepository([{ id: 'da1', subjectType: 'role', subjectId: 'r1' }]);
+    const dashboardScopeRepository = createRepository([{ id: 'ds1', subjectType: 'role', subjectId: 'r1' }]);
+    const dataRuleRepository = createRepository([{ id: 'dr1', subjectType: 'role', subjectId: 'r1' }]);
+    const fieldRuleRepository = createRepository([{ id: 'fr1', subjectType: 'role', subjectId: 'r1' }]);
+    const revisionService = { commitPermissionRevision: jest.fn(async () => '1') };
+    const repositories = new Map<any, any>([
+      [RoleEntity, roleRepository],
+      [UserRoleRelEntity, userRoleRepository],
+      [RolePermissionRelEntity, rolePermissionRepository],
+      [DashboardAccessRuleEntity, dashboardAccessRepository],
+      [DashboardScopeRuleEntity, dashboardScopeRepository],
+      [DataRuleEntity, dataRuleRepository],
+      [FieldRuleEntity, fieldRuleRepository],
+    ]);
+    const dataSource = {
+      transaction: jest.fn(async (callback: any) => callback({
+        getRepository: (entity: any) => repositories.get(entity),
+      })),
+    };
     const service = new OrgService(
       createRepository() as any,
       createRepository() as any,
       roleRepository as any,
       createRepository() as any,
+      userRoleRepository as any,
+      undefined,
+      revisionService as any,
+      dataSource as any,
     );
+
+    const disabled = await service.disableRole('r1');
+    expect(disabled.status).toBe(CommonStatus.INACTIVE);
 
     const enabled = await service.enableRole('r1');
     await service.deleteRole('r1');
 
     expect(enabled.status).toBe(CommonStatus.ACTIVE);
     expect(roleRepository.items).toEqual([]);
+    expect(userRoleRepository.items).toEqual([]);
+    expect(rolePermissionRepository.items).toEqual([]);
+    expect(dashboardAccessRepository.items).toEqual([]);
+    expect(dashboardScopeRepository.items).toEqual([]);
+    expect(dataRuleRepository.items).toEqual([]);
+    expect(fieldRuleRepository.items).toEqual([]);
+    expect(dataSource.transaction).toHaveBeenCalledTimes(3);
+    expect(revisionService.commitPermissionRevision).toHaveBeenCalledTimes(3);
+    expect(revisionService.commitPermissionRevision).toHaveBeenNthCalledWith(1, {}, expect.any(Object));
+    expect(revisionService.commitPermissionRevision).toHaveBeenNthCalledWith(2, {}, expect.any(Object));
+    expect(revisionService.commitPermissionRevision).toHaveBeenNthCalledWith(3, {}, expect.any(Object));
   });
 });

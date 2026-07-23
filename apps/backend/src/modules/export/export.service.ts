@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import * as XLSX from 'xlsx';
 import {
   CommonStatus,
@@ -11,6 +11,7 @@ import {
   OperationLogEntity,
   DashboardStatus,
   SyncTaskStatus,
+  RoleEntity,
   UserEntity,
   UserRoleRelEntity,
 } from '../../database';
@@ -42,6 +43,9 @@ export class ExportService {
     @Optional()
     @InjectRepository(OperationLogEntity)
     private readonly operationLogRepository?: Repository<OperationLogEntity>,
+    @Optional()
+    @InjectRepository(RoleEntity)
+    private readonly roleRepository?: Repository<RoleEntity>,
   ) {}
 
   async getExportRecords(userId: string, pageNo: number = 1, pageSize: number = 20) {
@@ -172,9 +176,17 @@ export class ExportService {
     if (!publish.allowExport) throw new ForbiddenException('该看板不允许导出');
 
     const user = await this.userRepository.findOne({ where: { id: userId } });
-    if (!user) throw new ForbiddenException('用户不存在，不能导出');
+    if (!user || user.status !== CommonStatus.ACTIVE) {
+      throw new ForbiddenException('用户不存在或已停用，不能导出');
+    }
 
     const roleRels = await this.userRoleRelRepository.find({ where: { userId } });
+    const relatedRoleIds = [...new Set(roleRels.map((rel) => rel.roleId).filter(Boolean))];
+    const activeRoles = this.roleRepository && relatedRoleIds.length
+      ? await this.roleRepository.find({
+          where: { id: In(relatedRoleIds), status: CommonStatus.ACTIVE },
+        } as any)
+      : [];
 
     const [scopeRules, accessRules] = await Promise.all([
       this.dashboardScopeRuleRepository.find({ where: { dashboardId, status: CommonStatus.ACTIVE } }),
@@ -188,7 +200,7 @@ export class ExportService {
       user: {
         userId,
         deptId: user.deptId,
-        roleIds: roleRels.map((rel) => rel.roleId),
+        roleIds: activeRoles.map((role) => role.id),
       },
     });
     if (!decision.visible) {

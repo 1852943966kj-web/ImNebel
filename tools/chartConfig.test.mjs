@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
@@ -21,7 +21,619 @@ const {
   normalizeChartViewConfig,
   chartMeasuresForQuery,
   buildAxisChartOption,
+  buildDashboardChartOption,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
+
+const runtimeOutfile = new URL('chartRuntimeOption.mjs', outdir);
+await build({
+  entryPoints: ['apps/shared/chartRuntimeOption.ts'],
+  outfile: fileURLToPath(runtimeOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { buildRuntimeChartOption } = await import(
+  pathToFileURL(fileURLToPath(runtimeOutfile)).href
+);
+
+const presentationOutfile = new URL('chartPresentation.mjs', outdir);
+await build({
+  entryPoints: ['apps/shared/chartPresentation.ts'],
+  outfile: fileURLToPath(presentationOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { buildChartPresentationResult } = await import(
+  pathToFileURL(fileURLToPath(presentationOutfile)).href
+);
+
+const softTokens = {
+  text: { primary: '#18352E', secondary: '#596E67', muted: '#5D726B' },
+  border: { subtle: '#DDE9E4' },
+  surface: { plot: '#F2F7F5' },
+  chart: { axis: '#BFD0CA', grid: '#E5EFEB', palette: ['#4D87C7'], barRadius: 6 },
+  tooltip: { background: '#F8FCFA', text: '#18352E', border: '#DDE9E4' },
+};
+
+const unifiedTokens = {
+  text: { primary: '#FFF7EE', secondary: '#D9B8C5', muted: '#967887' },
+  border: { subtle: 'rgba(255, 177, 74, 0.24)' },
+  surface: { component: 'rgba(42, 18, 38, 0.84)', plot: 'transparent' },
+  chart: {
+    axis: '#8E7583',
+    grid: 'rgba(255, 177, 74, 0.12)',
+    palette: ['#35D0C3', '#FFB14A'],
+    barRadius: 4,
+    bar: {
+      radius: 8,
+      maxWidth: 26,
+      fillMode: 'gradient',
+      gradientStops: ['#35D0C3', '#176C69'],
+      glow: 'rgba(53, 208, 195, 0.32)',
+    },
+    line: {
+      width: 3,
+      glow: 'rgba(255, 177, 74, 0.34)',
+      areaOpacity: 0.18,
+      symbolSize: 7,
+    },
+    label: { color: '#D9B8C5', fontSize: 12 },
+    legend: { color: '#D9B8C5', inactiveColor: '#7F6572', itemWidth: 14, itemHeight: 8 },
+  },
+  gauge: {
+    track: 'rgba(255, 177, 74, 0.16)',
+    progress: ['#35D0C3', '#FFB14A', '#FF6B45'],
+    pointer: '#FFF7EE',
+  },
+  tooltip: { background: '#21111C', text: '#FFF7EE', border: 'rgba(255, 177, 74, 0.3)' },
+};
+
+function adaptiveComboOption({ width, height, categories }) {
+  return buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['owner'],
+      barMeasures: [{ field: 'sales', displayName: '销售额', aggregation: 'SUM', unit: 'wan' }],
+      lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unitSuffix: '%' }],
+    },
+    rows: Array.from({ length: categories }, (_, index) => ({
+      owner: `类目-${index + 1}`,
+      sales: 100_000 + index * 10_000,
+      rate: 60 + index,
+    })),
+    size: { width, height },
+  });
+}
+
+const denseAdaptiveCombo = adaptiveComboOption({ width: 560, height: 360, categories: 84 });
+assert.equal(denseAdaptiveCombo.grid.containLabel, false);
+assert.equal(denseAdaptiveCombo.grid.outerBoundsMode, 'none');
+assert.equal(denseAdaptiveCombo.grid.left <= 10 && denseAdaptiveCombo.grid.right <= 10, true);
+assert.equal(denseAdaptiveCombo.yAxis[0].axisLabel.inside, true);
+assert.equal(denseAdaptiveCombo.yAxis[1].axisLabel.inside, true);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.interval, 0);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.hideOverlap, false);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.rotate, 0);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.fontSize >= 6 && denseAdaptiveCombo.xAxis.axisLabel.fontSize <= 11, true);
+assert.equal(denseAdaptiveCombo.xAxis.data.length, 84, '系统导航不得裁剪类目源数组');
+assert.equal(denseAdaptiveCombo.series.every((series) => series.data.length === 84), true, '系统导航不得裁剪系列源数组');
+assert.equal(denseAdaptiveCombo.dataZoom?.length, 1, '密集组合图只能生成一个系统类目导航轴');
+assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.id, 'dashboard-category-navigator');
+assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.type, 'slider');
+assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.orient, 'horizontal');
+assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.xAxisIndex, 0);
+assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.startValue, 0);
+assert.equal(
+  denseAdaptiveCombo.dataZoom?.[0]?.endValue >= 1
+    && denseAdaptiveCombo.dataZoom?.[0]?.endValue < denseAdaptiveCombo.xAxis.data.length - 1,
+  true,
+  '密集组合图的初始窗口必须至少容纳两个类目且小于全集',
+);
+const denseLabelOne = denseAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 0);
+const denseLabelTwo = denseAdaptiveCombo.xAxis.axisLabel.formatter('类目-2', 1);
+assert.notEqual(denseLabelOne, denseLabelTwo, '密集换行不能把不同类目截断成相同文本');
+assert.match(denseLabelOne, /1/);
+assert.match(denseLabelTwo, /2/);
+const denseFormattedLabels = Array.from({ length: 84 }, (_, index) => (
+  denseAdaptiveCombo.xAxis.axisLabel.formatter(`类目-${index + 1}`, index)
+));
+assert.equal(new Set(denseFormattedLabels).size, 84, '84 个类目格式化后必须仍然逐项可区分');
+
+function denseCategoryFormatter(labels, size = { width: 560, height: 360 }) {
+  return buildAxisChartOption({
+    config: { chartType: 'bar', xField: ['category'], yFields: [{ field: 'sales', aggregation: 'SUM' }] },
+    rows: labels.map((category, index) => ({ category, sales: index + 1 })),
+    size,
+  }).xAxis.axisLabel.formatter;
+}
+
+for (const labels of [
+  Array.from({ length: 84 }, (_, index) => `华东区域销售收入-${String(index + 1).padStart(2, '0')}-2024`),
+  Array.from({ length: 84 }, (_, index) => `North Region ${String(index + 1).padStart(2, '0')} Sales 2024`),
+]) {
+  const formatter = denseCategoryFormatter(labels);
+  const formatted = labels.map((label, index) => formatter(label, index));
+  assert.deepEqual(
+    formatted.map((label) => label.replaceAll('\n', '')),
+    labels,
+    '共享前缀或后缀的 84 个类目必须逐项保留完整原文',
+  );
+}
+
+for (const [count, size] of [[84, { width: 80, height: 60 }], [163, { width: 180, height: 128 }]]) {
+  const source = '完全相同的类目';
+  const formatter = denseCategoryFormatter(Array.from({ length: count }, () => source), size);
+  const formatted = Array.from({ length: count }, (_, index) => formatter('完全相同的类目', index));
+  assert.equal(
+    new Set(formatted.map((label) => label.replaceAll('\n', ''))).size,
+    1,
+    `${size.width}x${size.height} 重复类目不得伪造编号`,
+  );
+  assert.equal(
+    formatted.every((label) => label.replaceAll('\n', '') === source),
+    true,
+    '极小容器的重复类目也必须完整保留原文',
+  );
+}
+
+const fallbackLabels = Array.from({ length: 84 }, () => '重复类目');
+fallbackLabels[42] = '自然唯一类目';
+const fallbackFormatter = denseCategoryFormatter(fallbackLabels);
+assert.equal(
+  fallbackFormatter('自然唯一类目'),
+  fallbackFormatter('自然唯一类目', 42),
+  'formatter 缺少 index 时必须按 categories.indexOf 解析自然唯一类目',
+);
+assert.equal(
+  fallbackFormatter('重复类目'),
+  fallbackFormatter('重复类目', 0),
+  '重复文本缺少 index 时只能回退到首个类目',
+);
+
+const expandedAdaptiveCombo = adaptiveComboOption({ width: 1200, height: 520, categories: 21 });
+assert.equal(expandedAdaptiveCombo.xAxis.data.length, 21, '导航不得裁剪宽容器的源类目');
+assert.equal(expandedAdaptiveCombo.series.every((series) => series.data.length === 21), true);
+assert.equal(expandedAdaptiveCombo.dataZoom?.length, 1, '21 类目超过实际安全槽位时必须生成唯一导航轴');
+assert.equal(expandedAdaptiveCombo.dataZoom?.[0]?.id, 'dashboard-category-navigator');
+assert.equal(
+  expandedAdaptiveCombo.dataZoom?.[0]?.endValue >= 1
+    && expandedAdaptiveCombo.dataZoom?.[0]?.endValue < 20,
+  true,
+  '宽容器也必须基于实际标签槽位计算窗口容量，而非固定按类目数量关闭导航',
+);
+assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.fontSize >= denseAdaptiveCombo.xAxis.axisLabel.fontSize, true);
+assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 1), '类目-1');
+
+const denseHorizontalNavigatorOption = buildAxisChartOption({
+  config: {
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', displayName: '销售额', aggregation: 'SUM' }],
+  },
+  rows: Array.from({ length: 163 }, (_, index) => ({ category: `类目-${index + 1}`, amount: index * 17 })),
+  size: { width: 560, height: 360 },
+});
+assert.equal(denseHorizontalNavigatorOption.yAxis.data.length, 163);
+assert.equal(denseHorizontalNavigatorOption.series[0].data.length, 163);
+assert.equal(denseHorizontalNavigatorOption.dataZoom?.length, 1);
+assert.equal(denseHorizontalNavigatorOption.dataZoom?.[0]?.id, 'dashboard-category-navigator');
+assert.equal(denseHorizontalNavigatorOption.dataZoom?.[0]?.orient, 'vertical');
+assert.equal(denseHorizontalNavigatorOption.dataZoom?.[0]?.yAxisIndex, 0);
+assert.equal('xAxisIndex' in denseHorizontalNavigatorOption.dataZoom[0], false);
+
+for (const chartType of ['bar', 'combo']) {
+  const sixCategoryOption = buildAxisChartOption({
+    config: chartType === 'combo'
+      ? {
+          chartType,
+          xField: ['category'],
+          barMeasures: [{ field: 'amount', displayName: '销售额' }],
+          lineMeasures: [{ field: 'rate', displayName: '完成率', unitSuffix: '%' }],
+        }
+      : {
+          chartType,
+          xField: ['category'],
+          yFields: [{ field: 'amount', displayName: '销售额' }],
+        },
+    rows: Array.from({ length: 6 }, (_, index) => ({ category: `类目-${index + 1}`, amount: 100 + index, rate: 70 + index })),
+    size: { width: 720, height: 360 },
+  });
+  assert.equal(sixCategoryOption.dataZoom, undefined, `${chartType} 的 6 类目宽容器不得生成导航轴`);
+  assert.equal(sixCategoryOption.xAxis.data.length, 6);
+  assert.equal(sixCategoryOption.series.every((series) => series.data.length === 6), true);
+}
+
+assert.doesNotMatch(
+  JSON.stringify(denseAdaptiveCombo),
+  /(?:显示\s*)?\d+\s*\/\s*\d+/,
+  '系统类目导航不得生成 n/N 披露文本',
+);
+
+const chartConfigSource = await readFile('apps/shared/chartConfig.ts', 'utf8');
+assert.doesNotMatch(chartConfigSource, /rotateCategoryLabels/, '横轴旋转决策必须由 viewport 唯一持有');
+
+const visibleXAxisOption = buildAxisChartOption({
+  config: { chartType: 'bar', xField: ['month'], yFields: [{ field: 'sales', aggregation: 'SUM' }], showXAxisLabels: true },
+  rows: [{ month: '一月', sales: 10 }, { month: '二月', sales: 20 }],
+  size: { width: 420, height: 300 },
+});
+const hiddenXAxisOption = buildAxisChartOption({
+  config: { chartType: 'bar', xField: ['month'], yFields: [{ field: 'sales', aggregation: 'SUM' }], showXAxisLabels: false },
+  rows: [{ month: '一月', sales: 10 }, { month: '二月', sales: 20 }],
+  size: { width: 420, height: 300 },
+});
+assert.equal(hiddenXAxisOption.xAxis.axisLabel.show, true, '历史关闭横轴标签配置不得隐藏标签');
+assert.equal(hiddenXAxisOption.grid.bottom, visibleXAxisOption.grid.bottom, '强制显示横轴标签时 viewport 底部预算必须保持一致');
+
+const runtimeGaugeOption = buildRuntimeChartOption({
+  spec: {
+    id: 'gauge-chart',
+    version: 2,
+    chartType: 'gaugeFull',
+    dataSource: { kind: 'analysis', analysisTableId: '20' },
+    dimensions: [],
+    measures: [
+      { id: '实际销售额', kind: 'value', field: '实际销售额', aggregation: 'SUM' },
+      { id: '销售目标', kind: 'value', field: '销售目标', aggregation: 'SUM' },
+    ],
+    encodings: { y: ['实际销售额', '销售目标'], value: '实际销售额', target: '销售目标' },
+    visual: { gaugeDisplayMode: 'both' },
+    interaction: {},
+  },
+  result: {
+    chartId: 'gauge-chart',
+    state: 'ready',
+    rows: [{ 实际销售额: 60, 销售目标: 100 }],
+    categories: [],
+    series: [],
+    diagnostics: [],
+    sourceFingerprint: 'fixture',
+  },
+  size: { width: 360, height: 240 },
+  renderTokens: softTokens,
+});
+assert.equal(runtimeGaugeOption.series[0].type, 'gauge');
+assert.equal(runtimeGaugeOption.series[0].data[0].value, 60);
+
+const tokenOption = buildAxisChartOption({ config: { chartType: 'bar', xField: ['month'], yFields: [{ field: 'sales', aggregation: 'SUM' }] }, rows: [{ month: '1月', sales: 10 }], renderTokens: softTokens });
+assert.equal(tokenOption.backgroundColor, '#F2F7F5');
+assert.equal(tokenOption.xAxis.axisLine.lineStyle.color, '#BFD0CA');
+assert.equal(tokenOption.xAxis.splitLine.lineStyle.color, '#E5EFEB');
+assert.equal(tokenOption.xAxis.axisLabel.color, '#596E67');
+assert.equal(tokenOption.tooltip.backgroundColor, '#F8FCFA');
+assert.equal(tokenOption.series[0].itemStyle.color, '#4D87C7');
+assert.deepEqual(tokenOption.series[0].itemStyle.borderRadius, [6, 6, 0, 0]);
+
+const themedBarOption = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['month'],
+    yFields: [{ field: 'sales', aggregation: 'SUM' }],
+    showLabel: true,
+  },
+  rows: [{ month: '1月', sales: 10 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(themedBarOption.backgroundColor, 'transparent');
+assert.equal(themedBarOption.series[0].barMaxWidth, 26);
+assert.equal(themedBarOption.series[0].itemStyle.color.type, 'linear');
+assert.deepEqual(
+  themedBarOption.series[0].itemStyle.color.colorStops.map((stop) => stop.color),
+  ['#35D0C3', '#176C69'],
+);
+assert.equal(themedBarOption.series[0].itemStyle.shadowColor, 'rgba(53, 208, 195, 0.32)');
+assert.equal(themedBarOption.series[0].label.color, '#D9B8C5');
+assert.equal(themedBarOption.series[0].label.fontSize, 12);
+
+const themedBarOptionWithLegacyMeasureColor = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['month'],
+    yFields: [{ field: 'sales', aggregation: 'SUM', color: '#ff00ff' }],
+    showLabel: true,
+  },
+  rows: [{ month: '1月', sales: 10 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(
+  themedBarOptionWithLegacyMeasureColor.series[0].itemStyle.color.type,
+  'linear',
+  '看板主题存在柱体渐变 token 时，历史指标颜色不能绕过主题柱体语言',
+);
+assert.deepEqual(
+  themedBarOptionWithLegacyMeasureColor.series[0].itemStyle.color.colorStops.map((stop) => stop.color),
+  ['#35D0C3', '#176C69'],
+);
+
+const themedLineOption = buildAxisChartOption({
+  config: {
+    chartType: 'line',
+    xField: ['month'],
+    yFields: [{ field: 'rate', aggregation: 'AVG', color: '#ff00ff' }],
+  },
+  rows: [{ month: '1月', rate: 72 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(
+  themedLineOption.series[0].itemStyle.color,
+  '#35D0C3',
+  '看板主题存在系列调色盘时，历史指标颜色不能覆盖折线主题色',
+);
+assert.equal(
+  themedLineOption.series[0].lineStyle.color,
+  '#35D0C3',
+  '折线主体颜色必须显式使用主题调色盘，不能只给 symbol 设置颜色',
+);
+assert.equal(themedLineOption.series[0].lineStyle.width, 3);
+assert.equal(themedLineOption.series[0].lineStyle.shadowColor, 'rgba(255, 177, 74, 0.34)');
+assert.equal(themedLineOption.series[0].symbolSize, 7);
+assert.equal(themedLineOption.series[0].areaStyle.opacity, 0.18);
+
+const lightFusionTokens = {
+  ...unifiedTokens,
+  mode: 'light',
+  text: { primary: '#14314A', secondary: '#486173', muted: '#8FA2B1' },
+  surface: { component: 'rgba(255, 255, 255, 0.82)', plot: 'transparent' },
+  chart: {
+    ...unifiedTokens.chart,
+    axis: 'rgba(121, 169, 190, 0.36)',
+    grid: 'rgba(121, 169, 190, 0.12)',
+    palette: ['#4E9AF8', '#22B8A8', '#F5A524'],
+    bar: {
+      radius: 5,
+      maxWidth: 34,
+      fillMode: 'solid',
+      gradientStops: ['#4E9AF8', '#9CCBFF'],
+      glow: 'transparent',
+    },
+    line: {
+      width: 2,
+      glow: 'transparent',
+      areaOpacity: 0.05,
+      symbolSize: 5,
+    },
+    label: { color: '#14314A', fontSize: 11 },
+    legend: { color: '#14314A', inactiveColor: '#9AADBB', itemWidth: 12, itemHeight: 8 },
+  },
+};
+const denseRows = Array.from({ length: 17 }, (_, index) => ({
+  owner: `负责人${index + 1}`,
+  actual: 20 + index * 4,
+  target: 30 + index * 3,
+  rate: 120 - index,
+}));
+const denseLightCombo = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [
+      { field: 'actual', displayName: '实际销售额', aggregation: 'SUM' },
+      { field: 'target', displayName: '销售目标', aggregation: 'SUM' },
+    ],
+    lineMeasures: [{ field: 'rate', displayName: '人员销售完成率', aggregation: 'AVG' }],
+    showLabel: true,
+  },
+  rows: denseRows,
+  renderTokens: lightFusionTokens,
+  size: { width: 560, height: 280 },
+});
+assert.equal(
+  denseLightCombo.series.every((series) => series.label.show === true),
+  true,
+  '密集业务图也必须生成全量数据标签，不能静默降级成关键点标签',
+);
+assert.equal(
+  denseLightCombo.series.every((series) => series.data.every((value, dataIndex) => series.label.formatter({ value, dataIndex }) !== '')),
+  true,
+  '启用标签时 formatter 必须为每个数据点返回内容',
+);
+assert.equal(
+  denseLightCombo.series.every((series) => typeof series.label.formatter === 'function' && series.label.formatter({ value: 42, dataIndex: 13 }) !== ''),
+  true,
+  '全量标签 formatter 对每个数据点都必须返回非空文本',
+);
+assert.equal(
+  denseLightCombo.series.every((series) => typeof series.labelLayout === 'function'),
+  true,
+  '全量标签必须使用 labelLayout 回调错位，而不是依赖 ECharts 隐藏重叠标签',
+);
+assert.equal(
+  denseLightCombo.series.every((series) => series.labelLine?.show === true && series.labelLine?.lineStyle?.type === 'dashed'),
+  true,
+  '错位后的全量标签必须提供虚线引导线，明确标签归属',
+);
+assert.notDeepEqual(
+  denseLightCombo.series[0].itemStyle.color,
+  denseLightCombo.series[1].itemStyle.color,
+  '实际销售额和销售目标必须有明确对比，不能共用近似柱体颜色',
+);
+assert.equal(denseLightCombo.series[0].itemStyle.shadowBlur || 0, 0, '白底业务图不应沿用大屏 glow');
+assert.equal(denseLightCombo.series[2].areaStyle.opacity <= 0.06, true, '白底业务图折线面积填充必须轻，避免压暗画布');
+
+const darkFusionTokens = structuredClone(unifiedTokens);
+darkFusionTokens.mode = 'dark';
+darkFusionTokens.chart.palette = ['#4DB5FF', '#32E0C4', '#FFD075'];
+const denseDarkCombo = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [
+      { field: 'actual', displayName: '实际销售额', aggregation: 'SUM' },
+      { field: 'target', displayName: '销售目标', aggregation: 'SUM' },
+    ],
+    lineMeasures: [{ field: 'rate', displayName: '人员销售完成率', aggregation: 'AVG' }],
+    showLabel: true,
+  },
+  rows: denseRows,
+  renderTokens: darkFusionTokens,
+  size: { width: 560, height: 280 },
+});
+assert.equal(
+  denseDarkCombo.series.every((series) => series.label.show === true && typeof series.labelLayout === 'function'),
+  true,
+  '深色大屏也必须保留全量标签并通过布局错位处理碰撞',
+);
+assert.notDeepEqual(
+  denseDarkCombo.series[0].itemStyle.color,
+  denseDarkCombo.series[1].itemStyle.color,
+  '深色大屏中实际值和目标值也必须有角色级对比',
+);
+
+const noLabelTokens = structuredClone(unifiedTokens);
+const themeNoLabelAxisOption = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['month'],
+    yFields: [{ field: 'sales', aggregation: 'SUM' }],
+    showLabel: true,
+  },
+  rows: [{ month: '1月', sales: 10 }],
+  renderTokens: noLabelTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(
+  themeNoLabelAxisOption.series[0].label.show,
+  true,
+  '主题样式不得关闭显式启用的数据标签',
+);
+
+const staleShowLabelOffOption = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['month'],
+    yFields: [{ field: 'sales', aggregation: 'SUM' }],
+    showLabel: false,
+  },
+  rows: [{ month: '1月', sales: 10 }],
+  renderTokens: lightFusionTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(staleShowLabelOffOption.series[0].label.show, true, '历史 showLabel=false 配置不得关闭数据标签');
+
+const themeNoLabelPresentation = buildChartPresentationResult(themeNoLabelAxisOption, {
+  mode: 'presentation',
+});
+assert.equal(
+  themeNoLabelPresentation.option.series[0].label.show,
+  true,
+  'presentation 阅读层必须恢复笛卡尔图全量数据标签',
+);
+
+const themedLegendOption = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['month'],
+    barMeasures: [{ field: 'sales', aggregation: 'SUM' }],
+    lineMeasures: [{ field: 'rate', aggregation: 'AVG', unitSuffix: '%' }],
+  },
+  rows: [{ month: '1月', sales: 10, rate: 72 }],
+  renderTokens: unifiedTokens,
+  size: { width: 520, height: 320 },
+});
+assert.equal(themedLegendOption.legend.textStyle.color, '#D9B8C5');
+assert.equal(themedLegendOption.legend.inactiveColor, '#7F6572');
+assert.equal(themedLegendOption.legend.itemWidth, 14);
+assert.equal(themedLegendOption.legend.itemHeight, 8);
+
+const unifiedAxisOption = buildDashboardChartOption({
+  config: { chartType: 'bar', xField: ['month'], yFields: [{ field: 'sales', aggregation: 'SUM' }] },
+  rows: [{ month: '1月', sales: 10 }],
+  renderTokens: softTokens,
+  size: { width: 360, height: 240 },
+});
+assert.equal(unifiedAxisOption.backgroundColor, '#F2F7F5');
+assert.equal(unifiedAxisOption.xAxis.axisLine.lineStyle.color, '#BFD0CA');
+assert.equal(unifiedAxisOption.series[0].itemStyle.color, '#4D87C7');
+
+const unifiedGaugeOption = buildDashboardChartOption({
+  config: {
+    chartType: 'gauge',
+    title: '完成率',
+    yFields: [
+      { field: 'actual', aggregation: 'SUM', unit: 'wan' },
+      { field: 'target', aggregation: 'SUM', unit: 'wan' },
+    ],
+    gaugeDisplayMode: 'both',
+    gaugePercentLabel: '完成率',
+  },
+  rows: [{ actual: 60, target: 100 }],
+  renderTokens: softTokens,
+  size: { width: 360, height: 240 },
+});
+assert.equal(unifiedGaugeOption.backgroundColor, '#F2F7F5');
+assert.equal(unifiedGaugeOption.series[0].progress.itemStyle.color, '#4D87C7');
+assert.equal(unifiedGaugeOption.series[0].detail.color, '#18352E');
+
+const themedGaugeOption = buildDashboardChartOption({
+  config: {
+    chartType: 'gaugeFull',
+    title: '完成率',
+    yFields: [
+      { field: 'actual', aggregation: 'SUM', color: '#ff00ff' },
+      { field: 'target', aggregation: 'SUM' },
+    ],
+  },
+  rows: [{ actual: 60, target: 100 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(themedGaugeOption.series[0].progress.itemStyle.color, '#35D0C3');
+assert.deepEqual(themedGaugeOption.series[0].axisLine.lineStyle.color, [
+  [0.3, '#35D0C3'],
+  [0.7, '#FFB14A'],
+  [1, '#FF6B45'],
+]);
+assert.equal(themedGaugeOption.series[0].pointer.itemStyle.color, '#FFF7EE');
+
+const unifiedPieOption = buildDashboardChartOption({
+  config: {
+    chartType: 'pie',
+    title: '渠道占比',
+    xField: ['channel'],
+    yFields: [{ field: 'amount', aggregation: 'SUM', unit: 'wan' }],
+    showLabel: true,
+  },
+  rows: [
+    { channel: '线上', amount: 120000 },
+    { channel: '线下', amount: 80000 },
+  ],
+  renderTokens: softTokens,
+  size: { width: 360, height: 240 },
+});
+assert.equal(unifiedPieOption.backgroundColor, '#F2F7F5');
+assert.equal(unifiedPieOption.series[0].type, 'pie');
+assert.deepEqual(unifiedPieOption.series[0].data, [
+  { name: '线上', value: 120000 },
+  { name: '线下', value: 80000 },
+]);
+assert.equal(unifiedPieOption.legend.textStyle.color, '#596E67');
+
+const themeNoLabelPieOption = buildDashboardChartOption({
+  config: {
+    chartType: 'pie',
+    title: '渠道占比',
+    xField: ['channel'],
+    yFields: [{ field: 'amount', aggregation: 'SUM', unit: 'wan' }],
+    showLabel: true,
+  },
+  rows: [
+    { channel: '线上', amount: 120000 },
+    { channel: '线下', amount: 80000 },
+  ],
+  renderTokens: noLabelTokens,
+  size: { width: 360, height: 240 },
+});
+assert.equal(
+  themeNoLabelPieOption.series[0].label.show,
+  true,
+  '主题样式不得覆盖饼图数据标签开关',
+);
 
 const oldConfig = normalizeChartViewConfig({
   chartType: 'combo',
@@ -31,6 +643,15 @@ const oldConfig = normalizeChartViewConfig({
     { field: '完成率', aggregation: 'AVG', unit: '%' },
   ],
 });
+const normalizedUnknownConfig = normalizeChartViewConfig({
+  chartType: 'bar',
+  xField: ['category'],
+  yFields: [{ field: 'amount' }],
+  labelDensity: 'none',
+  readingPolicy: { categoryMode: 'topN' },
+});
+assert.equal('labelDensity' in normalizedUnknownConfig, false, 'normalizeChartViewConfig must drop unknown legacy fields');
+assert.equal('readingPolicy' in normalizedUnknownConfig, false, 'normalizeChartViewConfig must project only supported fields');
 
 assert.deepEqual(oldConfig.barMeasures.map((item) => item.field), ['实际销售额']);
 assert.deepEqual(oldConfig.lineMeasures.map((item) => item.field), ['完成率']);
@@ -46,6 +667,20 @@ const splitConfig = normalizeChartViewConfig({
 });
 
 assert.deepEqual(chartMeasuresForQuery(splitConfig).map((item) => item.field), ['实际销售额', '完成率']);
+
+const gaugeConfig = normalizeChartViewConfig({
+  chartType: 'gaugeFull',
+  yFields: [
+    { field: 'actual_sales', aggregation: 'SUM', displayName: '实际销售额' },
+    { field: 'target_sales', aggregation: 'SUM', displayName: '目标销售额' },
+  ],
+});
+
+assert.deepEqual(
+  chartMeasuresForQuery(gaugeConfig).map((item) => item.field),
+  ['actual_sales', 'target_sales'],
+  'gauge charts imported from analysis tables must query current and target measures from yFields',
+);
 
 const option = buildAxisChartOption({
   config: splitConfig,
@@ -101,7 +736,6 @@ const ratioConfig = normalizeChartViewConfig({
       denominatorAggregation: 'SUM',
       ratioMultiplier: 100,
       unit: '%',
-      labelDensity: 'auto',
       color: '#f97316',
       colorOpacity: 85,
     },
@@ -109,8 +743,67 @@ const ratioConfig = normalizeChartViewConfig({
   barGap: '-100%',
   barCategoryGap: '24%',
   showLabel: true,
-  labelDensity: 'auto',
 });
+
+function normalizeRatioFormatInput(ratioMultiplier) {
+  return normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'actual_sales', aggregation: 'SUM' }],
+    lineMeasures: [{
+      field: 'completion_rate',
+      aggregation: 'RATIO',
+      metricKind: 'ratio',
+      ratioMultiplier,
+      unit: '   ',
+      unitSuffix: '   ',
+      decimalPlaces: 2,
+    }],
+  }).lineMeasures[0];
+}
+
+const nullRatioFormat = normalizeRatioFormatInput(null);
+const emptyRatioFormat = normalizeRatioFormatInput('');
+const zeroRatioFormat = normalizeRatioFormatInput(0);
+const nullRatioFormatOption = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'actual_sales', aggregation: 'SUM' }],
+    lineMeasures: [{
+      field: 'completion_rate',
+      aggregation: 'RATIO',
+      metricKind: 'ratio',
+      ratioMultiplier: null,
+      unitSuffix: '   ',
+      decimalPlaces: 2,
+    }],
+  },
+  rows: [{ owner: 'A', actual_sales: 80, completion_rate: 82 }],
+});
+assert.deepEqual(
+  {
+    nullRatio: {
+      multiplier: nullRatioFormat.ratioMultiplier,
+      unit: nullRatioFormat.unit,
+      unitSuffix: nullRatioFormat.unitSuffix,
+    },
+    emptyRatio: {
+      multiplier: emptyRatioFormat.ratioMultiplier,
+      unit: emptyRatioFormat.unit,
+      unitSuffix: emptyRatioFormat.unitSuffix,
+    },
+    zeroMultiplier: zeroRatioFormat.ratioMultiplier,
+    formattedAxisValue: nullRatioFormatOption.yAxis[1].axisLabel.formatter(82),
+  },
+  {
+    nullRatio: { multiplier: undefined, unit: undefined, unitSuffix: undefined },
+    emptyRatio: { multiplier: undefined, unit: undefined, unitSuffix: undefined },
+    zeroMultiplier: 0,
+    formattedAxisValue: '82.00%',
+  },
+  'chartConfig 必须与 schema 统一 ratio 空值、空白单位和显式 0 语义',
+);
 
 const ratioMeasures = chartMeasuresForQuery(ratioConfig);
 assert.equal(ratioMeasures[2].metricKind, 'ratio');
@@ -131,8 +824,10 @@ assert.equal(ratioOption.series[0].barCategoryGap, '24%');
 assert.equal(ratioOption.series[0].itemStyle.opacity, 0.55);
 assert.equal(ratioOption.series[1].itemStyle.opacity, 0.7);
 assert.equal(ratioOption.series[2].itemStyle.opacity, 0.85);
-assert.equal(ratioOption.series[0].labelLayout.hideOverlap, true);
-assert.equal(ratioOption.series[2].labelLayout.hideOverlap, true);
+assert.equal(typeof ratioOption.series[0].labelLayout, 'function', '12 类目以内必须执行全量错位标签策略');
+assert.equal(typeof ratioOption.series[2].labelLayout, 'function', '12 类目以内必须执行全量错位标签策略');
+assert.equal(ratioOption.series[0].labelLayout({ dataIndex: 0 }).hideOverlap, false, '全量错位标签不能再隐藏重叠标签');
+assert.equal(ratioOption.series[2].labelLayout({ dataIndex: 0 }).hideOverlap, false, '全量错位标签不能再隐藏重叠标签');
 
 const namedAxisOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -179,10 +874,12 @@ const defaultAxisNameOption = buildAxisChartOption({
   rows: [{ owner: 'A', target: 1200000, rate: 95.84 }],
 });
 
-assert.equal(defaultAxisNameOption.yAxis[0].name, 'Target（万）');
+assert.equal(defaultAxisNameOption.yAxis[0].name, '');
 assert.equal(defaultAxisNameOption.yAxis[0].axisLabel.formatter(1200000), '120万');
-assert.equal(defaultAxisNameOption.yAxis[1].name, 'Rate（%）');
+assert.equal(defaultAxisNameOption.yAxis[1].name, '');
 assert.equal(defaultAxisNameOption.yAxis[1].axisLabel.formatter(95.84), '95.84%');
+assert.equal(defaultAxisNameOption.grid.top <= 10, true, '数据标签局部布局不能再制造整块顶部空白');
+assert.equal(plotAreaRatio(defaultAxisNameOption, 360, 240) >= 0.7, true, '双轴图必须把主要空间交给绘图区');
 
 const horizontalOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -195,7 +892,298 @@ const horizontalOption = buildAxisChartOption({
   rows: [{ category: 'A', amount: 945300 }],
 });
 
-assert.equal(horizontalOption.series[0].label.position, 'right');
+assert.equal(horizontalOption.series[0].label.position, 'inside');
 assert.equal(horizontalOption.xAxis.axisLabel.formatter(945300), '94.53万');
+assert.deepEqual(horizontalOption.series[0].itemStyle.borderRadius, [0, 4, 4, 0]);
+assert.equal(horizontalOption.grid.right <= 24, true, '条内标签不应占用右侧外部安全区');
+
+const visualOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    xField: ['month'],
+    yFields: [{ field: 'sales', aggregation: 'SUM', unit: 'wan', decimalPlaces: 2 }],
+    showGridLines: false,
+    softenAxisLines: true,
+    roundedBars: true,
+  }),
+  rows: [{ month: '2026-06', sales: 120000 }],
+});
+
+assert.equal(visualOption.yAxis.splitLine.show, false);
+assert.equal(visualOption.yAxis.axisLabel.formatter(120000), '12.00万');
+assert.equal(visualOption.xAxis.axisLine.lineStyle.color, '#d7dde8');
+assert.equal(visualOption.xAxis.axisTick.lineStyle.color, '#d7dde8');
+assert.deepEqual(visualOption.series[0].itemStyle.borderRadius, [4, 4, 0, 0]);
+
+const horizontalTightRows = [
+  { product: '经典木器漆-水性耐磨清面漆-哑光白', sales: 1185600 },
+  { product: '石墨烯墙面漆-净味抗菌全效-天猫专供', sales: 441700 },
+  { product: '水性金属漆-金属质感系列-高级灰', sales: 267000 },
+];
+const horizontalTightOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    title: '主产品销售额',
+    xAxisName: '主产品',
+    xField: ['product'],
+    yFields: [{ field: 'sales', displayName: '实际销售额', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' }],
+    showLabel: true,
+  }),
+  rows: horizontalTightRows,
+  size: { width: 520, height: 320 },
+});
+
+assert.equal(horizontalTightOption.title.show, false, '常用尺寸条形图不应在 ECharts 内部保留标题占位');
+assert.equal(horizontalTightOption.grid.containLabel, false, '视口必须显式拥有标签边距，不能再交给 ECharts 二次扩张');
+assert.equal(
+  horizontalTightOption.grid.left >= horizontalTightOption.yAxis.axisLabel.width + 10,
+  true,
+  '横向条形图的左侧网格必须覆盖类目标签列，避免标签被组件边界裁切',
+);
+assert.equal(horizontalTightOption.yAxis.name, '主产品', '横向条形图必须保留类目轴名称');
+assert.equal(horizontalTightOption.yAxis.axisLabel.overflow, 'breakAll', '横向条形图长类目标签必须完整换行，不能截断');
+const longestHorizontalCategoryWidth = Math.max(...horizontalTightRows.map(({ product }) => (
+  [...product].reduce((width, character) => (
+    width + (/^[\x00-\xff]$/.test(character) ? horizontalTightOption.yAxis.axisLabel.fontSize * 0.62 : horizontalTightOption.yAxis.axisLabel.fontSize)
+  ), 0)
+)));
+assert.equal(
+  horizontalTightOption.yAxis.axisLabel.width * 3 + 0.5 >= longestHorizontalCategoryWidth,
+  true,
+  '横向条形图类目标签列必须在最多三行内完整容纳最长原文',
+);
+assert.equal(horizontalTightOption.yAxis.axisLabel.interval, 0, '横向条形图类目标签必须由布局策略控制，不能交给 ECharts 自动全部隐藏');
+assert.equal(horizontalTightOption.xAxis.axisLabel.show, true, '横向条形图底部数值轴标签必须显式可见');
+
+const horizontalRankOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['product'],
+    yFields: [{ field: 'sales', displayName: '实际销售额', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' }],
+    showLabel: true,
+  }),
+  rows: Array.from({ length: 84 }, (_, index) => ({
+    product: `主产品-${index + 1}-水性环保系列`,
+    sales: 7_060_000 - index * 52_000,
+  })),
+  renderTokens: unifiedTokens,
+  size: { width: 560, height: 760 },
+});
+assert.equal(horizontalRankOption.backgroundColor, 'transparent');
+assert.equal(horizontalRankOption.yAxis.data.length, 84);
+assert.equal(horizontalRankOption.yAxis.axisLabel.show, true, '真实排行类目轴标签必须显式可见');
+assert.equal(horizontalRankOption.yAxis.axisLabel.interval, 0, '真实排行类目轴标签必须稳定显示，不允许 ECharts 自动隐藏');
+assert.equal(horizontalRankOption.yAxis.axisLabel.color, '#D9B8C5');
+assert.equal(horizontalRankOption.xAxis.axisLabel.show, true, '真实排行数值轴标签必须显式可见');
+assert.equal(horizontalRankOption.grid.left < 250, true, '横向排行左侧标签栏不能继续吞掉主要绘图区');
+assert.equal(horizontalRankOption.series[0].label.show, true, '真实排行右侧数据标签必须可见');
+assert.equal(horizontalRankOption.series[0].itemStyle.color.type, 'linear', '真实排行柱体必须使用主题渐变而不是默认蓝色');
+assert.equal(horizontalRankOption.series[0].itemStyle.color.x2, 1, '横向条形图柱体渐变方向必须沿条形横向展开');
+assert.equal(horizontalRankOption.series[0].itemStyle.color.y2, 0, '横向条形图柱体渐变不应沿纵向柱状图方向渲染');
+assert.equal(plotAreaRatio(horizontalRankOption, 560, 760) >= 0.62, true, '真实排行左侧标签列不能吞掉主要绘图区');
+
+const scaledHorizontalRankPresentation = buildChartPresentationResult(horizontalRankOption, {
+  mode: 'presentation',
+  renderScale: 0.4,
+  textColor: '#F2FBFF',
+  fontWeight: 650,
+  axisFontSize: 30,
+  labelFontSize: 28,
+});
+const scaledHorizontalOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['product'],
+    yFields: [{ field: 'sales', aggregation: 'SUM' }],
+  }),
+  rows: [{ product: '一月', sales: 120 }, { product: '二月', sales: 80 }],
+  size: { width: 560, height: 760 },
+  renderScale: 0.4,
+});
+assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 >= 6, true, '横条缩放后横轴视觉字号不能低于 6px');
+assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 <= 11, true, '横条缩放后横轴视觉字号不能超过 11px');
+assert.equal(scaledHorizontalRankPresentation.option.yAxis.axisLabel.width < 180, true, '大屏类目标签列必须受视觉宽度上限约束');
+assert.equal(
+  scaledHorizontalRankPresentation.option.grid.left >= scaledHorizontalRankPresentation.option.yAxis.axisLabel.width + 14,
+  true,
+  '大屏缩放后横向条形图网格必须为类目标签让位，避免标签被裁切到像消失',
+);
+assert.equal(
+  typeof scaledHorizontalRankPresentation.option.yAxis.axisLabel.formatter,
+  'function',
+  '横向条形图类目轴必须提供稳定 formatter，避免 ECharts 在缩放和截断组合下不绘制类目文字',
+);
+assert.equal(
+  scaledHorizontalRankPresentation.option.yAxis.axisLabel.show,
+  true,
+  '横向条形图类目轴标签必须显式 show=true，不能依赖 ECharts 默认值',
+);
+assert.equal(
+  scaledHorizontalRankPresentation.option.yAxis.axisLabel.formatter('经典木器漆-木器漆'),
+  '经典木器漆-木器漆',
+);
+
+const compactAxisOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    title: '紧凑图表',
+    xField: ['category'],
+    yFields: [{ field: 'amount', aggregation: 'SUM' }],
+    showLabel: true,
+  }),
+  rows: Array.from({ length: 12 }, (_, index) => ({ category: `分类${index + 1}`, amount: index * 10 + 5 })),
+  size: { width: 180, height: 128 },
+});
+
+assert.equal(compactAxisOption.title.show, false, '小尺寸普通图表应隐藏内置标题以减少空白');
+assert.equal(compactAxisOption.legend.show, false, '单指标小尺寸图表不应保留底部图例空白');
+assert.equal(compactAxisOption.grid.top <= 10, true, '小尺寸普通图表不能保留整块顶部空白');
+assert.equal(compactAxisOption.grid.left <= 10, true, '小尺寸数值轴标签必须内置以释放绘图区');
+assert.equal(compactAxisOption.grid.right <= 10, true, '小尺寸普通图表只保留边缘安全区');
+assert.equal(compactAxisOption.grid.bottom >= 22, true, '小尺寸普通图表仍须保留可见横轴标签区');
+assert.equal(compactAxisOption.xAxis.axisLabel.fontSize <= 9, true, '小尺寸普通图表坐标标签字号应收敛');
+assert.equal(compactAxisOption.series[0].label.show, true, '小尺寸图也必须显示数据标签，重叠应通过布局处理');
+assert.equal(plotAreaRatio(compactAxisOption, 180, 128) >= 0.3, true, '小尺寸安全边距不能完全吞掉绘图区');
+
+const denseAutoLabelOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    title: '密集自动标签',
+    xField: ['category'],
+    yFields: [{ field: 'amount', aggregation: 'SUM' }],
+    showLabel: true,
+  }),
+  rows: Array.from({ length: 48 }, (_, index) => ({ category: `分类${index + 1}`, amount: index + 5 })),
+  size: { width: 520, height: 320 },
+});
+
+assert.equal(denseAutoLabelOption.xAxis.axisLabel.interval, 0, '编辑态密集横轴必须显示当前视窗内全部标签');
+assert.equal(denseAutoLabelOption.xAxis.axisLabel.hideOverlap, false, '编辑态密集横轴不得二次隐藏标签');
+
+assert.equal(
+  denseAutoLabelOption.series[0].label.formatter({ value: 12, dataIndex: 7 }),
+  '12.00',
+  '密集自动标签必须为每个数据点返回数值，重叠由布局负责',
+);
+
+function plotAreaRatio(option, width, height) {
+  const grid = option.grid || {};
+  const left = Number(grid.left || 0);
+  const right = Number(grid.right || 0);
+  const top = Number(grid.top || 0);
+  const bottom = Number(grid.bottom || 0);
+  return ((width - left - right) * (height - top - bottom)) / (width * height);
+}
+
+const normalSingleAxisOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    title: '正常尺寸单指标',
+    xField: ['month'],
+    yFields: [{ field: 'sales', displayName: '销售额', aggregation: 'SUM' }],
+  }),
+  rows: Array.from({ length: 8 }, (_, index) => ({ month: `2026-${String(index + 1).padStart(2, '0')}`, sales: 100 + index * 20 })),
+  size: { width: 400, height: 300 },
+});
+
+assert.equal(normalSingleAxisOption.legend.show, false, '正常尺寸单指标图表不应保留底部图例空白');
+assert.equal(normalSingleAxisOption.title.show, false, '400x300 看板图表不应在 ECharts 内部保留标题占位');
+assert.equal(normalSingleAxisOption.grid.top <= 10, true, '400x300 图表顶部必须贴边');
+assert.equal(normalSingleAxisOption.grid.left <= 10, true, '400x300 数值轴必须内置');
+assert.equal(normalSingleAxisOption.grid.right <= 10, true, '400x300 图表只保留右侧边缘安全区');
+assert.equal(normalSingleAxisOption.grid.bottom <= 300 * 0.22 + 10, true, '400x300 横轴标签带必须受高度预算约束');
+assert.equal(plotAreaRatio(normalSingleAxisOption, 400, 300) >= 0.7, true, '400x300 图表必须把主要空间交给绘图区');
+
+const normalComboAxisOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    title: '正常尺寸组合图',
+    xField: ['owner'],
+    barMeasures: [{ field: 'target', displayName: '目标', aggregation: 'SUM', unit: 'wan' }],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unit: '%' }],
+  }),
+  rows: Array.from({ length: 6 }, (_, index) => ({ owner: `负责人${index + 1}`, target: 800000 + index * 100000, rate: 70 + index })),
+  size: { width: 500, height: 350 },
+});
+
+assert.notEqual(normalComboAxisOption.legend.show, false, '多指标正常尺寸图表仍应保留图例');
+assert.equal(normalComboAxisOption.title.show, false, '500x350 看板图表不应在 ECharts 内部保留标题占位');
+assert.equal(normalComboAxisOption.grid.containLabel, false, '组合图必须由唯一视口计算轴标签边距');
+assert.equal(normalComboAxisOption.grid.top <= 10, true, '500x350 双轴图表顶部必须贴边');
+assert.equal(normalComboAxisOption.grid.left <= 10, true, '500x350 图表左轴标签必须内置');
+assert.equal(normalComboAxisOption.grid.right <= 10, true, '500x350 图表右轴标签必须内置');
+assert.equal(normalComboAxisOption.grid.bottom <= 350 * 0.22 + 10, true, '组合图底部文字与图例带必须受高度预算约束');
+assert.equal(plotAreaRatio(normalComboAxisOption, 500, 350) >= 0.7, true, '500x350 图表必须把主要空间交给绘图区');
+assert.equal(normalComboAxisOption.xAxis.show, true, '非迷你组合图必须显式显示横轴，否则 ECharts 6 会跳过分类轴和标签渲染');
+assert.equal(normalComboAxisOption.yAxis[0].show, true, '非迷你组合图必须显式显示左侧纵轴');
+
+const billionScaleComboOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'revenue', displayName: '收入', aggregation: 'SUM', decimalPlaces: 0 }],
+    lineMeasures: [{ field: 'target', displayName: '目标', aggregation: 'SUM', decimalPlaces: 0 }],
+  }),
+  rows: [
+    { owner: '华东区', revenue: 1_280_000_000, target: 9_600_000_000 },
+    { owner: '华南区', revenue: 820_000_000, target: 7_300_000_000 },
+  ],
+  size: { width: 560, height: 360 },
+});
+
+assert.match(billionScaleComboOption.yAxis[0].axisLabel.formatter(1_280_000_000), /亿$/, '十亿级左轴应自动使用紧凑单位');
+assert.match(billionScaleComboOption.yAxis[1].axisLabel.formatter(9_600_000_000), /亿$/, '十亿级右轴应自动使用紧凑单位');
+assert.equal(billionScaleComboOption.grid.left <= 10, true, '十亿级左轴也必须内置');
+assert.equal(billionScaleComboOption.grid.right <= 10, true, '十亿级右轴也必须内置');
+assert.equal(plotAreaRatio(billionScaleComboOption, 560, 360) >= 0.7, true, '大数轴格式化不能挤压绘图区');
+
+const trueCompactComboOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'target', displayName: '目标', aggregation: 'SUM' }],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unitSuffix: '%' }],
+  }),
+  rows: Array.from({ length: 6 }, (_, index) => ({ owner: `负责人${index + 1}`, target: 100 + index * 20, rate: 60 + index * 5 })),
+  size: { width: 220, height: 160 },
+});
+
+assert.notEqual(trueCompactComboOption.legend.show, false, '真正 compact 的多系列图仍须显示图例');
+assert.equal(trueCompactComboOption.grid.bottom >= 22, true, 'compact 图在保留顶部标签安全带后仍须为横轴与图例留出底部空间');
+assert.equal(plotAreaRatio(trueCompactComboOption, 220, 160) >= 0.3, true, 'compact 图的安全区不能吞掉主要绘图区');
+assert.equal(trueCompactComboOption.xAxis.axisLabel.interval, 0, 'compact 编辑态横轴也必须显示当前视窗内全部标签');
+
+const tinyComboOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'target', displayName: '目标', aggregation: 'SUM' }],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unitSuffix: '%' }],
+  }),
+  rows: Array.from({ length: 3 }, (_, index) => ({ owner: `负责人${index + 1}`, target: 100 + index * 20, rate: 60 + index * 5 })),
+  size: { width: 160, height: 120 },
+});
+assert.equal(tinyComboOption.legend.show, false, '极小画布应隐藏次要图例，把有限空间优先交给数据标签、坐标轴和类目导航');
+
+const mixedUnitAxisOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['region'],
+    barMeasures: [
+      { field: 'revenueWan', displayName: '收入（万）', aggregation: 'SUM', unit: 'wan', decimalPlaces: 0 },
+      { field: 'rawTarget', displayName: '原始目标', aggregation: 'SUM', decimalPlaces: 0 },
+    ],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unitSuffix: '%' }],
+  }),
+  rows: [
+    { region: '华东区', revenueWan: 1_280_000_000, rawTarget: 9_600_000_000, rate: 78 },
+    { region: '华南区', revenueWan: 820_000_000, rawTarget: 7_300_000_000, rate: 84 },
+  ],
+  size: { width: 560, height: 360 },
+});
+
+assert.equal(mixedUnitAxisOption.yAxis[0].axisLabel.formatter, undefined, '混合单位轴不能套用单一 formatter');
+assert.equal(mixedUnitAxisOption.grid.left <= 10, true, '混合单位数值轴也必须内置，不能扩展外部空白');
+assert.equal(plotAreaRatio(mixedUnitAxisOption, 560, 360) >= 0.7, true, '混合单位轴不能吞掉绘图区');
 
 console.log('chartConfig tests passed');

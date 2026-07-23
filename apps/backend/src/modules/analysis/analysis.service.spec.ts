@@ -1,4 +1,5 @@
 import { AnalysisService } from './analysis.service';
+import { AnalysisCacheMetricsService } from './analysis-cache-metrics.service';
 import { CommonStatus } from '../../database';
 import { Client } from 'pg';
 
@@ -11,7 +12,15 @@ describe('AnalysisService', () => {
     jest.clearAllMocks();
   });
 
-  function createService(entity: any, permissionResolver?: any, datasetFieldRepository: any = {}, permissionService?: any) {
+  function createService(
+    entity: any,
+    permissionResolver?: any,
+    datasetFieldRepository: any = {},
+    permissionService?: any,
+    dashboardRevisionService?: any,
+    cacheMetrics?: AnalysisCacheMetricsService,
+    dashboardVersionRepository: any = {},
+  ) {
     const analysisTableRepository = {
       findOne: jest.fn().mockResolvedValue(entity),
     };
@@ -21,6 +30,9 @@ describe('AnalysisService', () => {
       datasetFieldRepository as any,
       permissionResolver,
       permissionService,
+      dashboardRevisionService,
+      cacheMetrics,
+      dashboardVersionRepository as any,
     );
   }
 
@@ -39,6 +51,726 @@ describe('AnalysisService', () => {
       'END',
     ].join(' ');
   }
+
+  it('materializes a shared upstream flow once for batched dashboard queries', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) {
+        return { rows: [{ exists: true }] };
+      }
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      expect(sql).toContain('__dashboard_batch_rows');
+      return {
+        rows: [{
+          __dashboard_batch_rows: {
+            chart1: [{ region: '华东', amount: '100' }],
+            metric1: [{ amount: '100' }],
+          },
+        }],
+      };
+    });
+    const end = jest.fn().mockResolvedValue(undefined);
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+    const service = createService({
+      id: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    });
+
+    const result = await service.queryAnalysisDataBatch('analysis1', [
+      {
+        key: 'chart1',
+        payload: {
+          dimensions: ['region'],
+          measures: [{ field: 'amount', aggregation: 'SUM' }],
+          filters: [{ field: 'year', operator: 'eq', value: '2026' }],
+          limit: 5000,
+        },
+      },
+      {
+        key: 'metric1',
+        payload: {
+          dimensions: [],
+          measures: [{ field: 'amount', aggregation: 'SUM' }],
+          filters: [{ field: 'year', operator: 'eq', value: '2026' }],
+          limit: 5000,
+        },
+      },
+    ]);
+
+    expect(result.chart1.rows).toEqual([{ region: '华东', amount: '100' }]);
+    expect(result.metric1.rows).toEqual([{ amount: '100' }]);
+    expect(query.mock.calls.map(([sql]) => String(sql)).filter((sql) => sql.startsWith('CREATE TEMP TABLE'))).toHaveLength(1);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('warms with two components then serves one component without a second materialization', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      return {
+        rows: [{
+          __dashboard_batch_rows: {
+            chart: [{ region: '华东', amount: '100' }],
+            metric: [{ amount: '100' }],
+            linked: [{ region: '华东', amount: '100' }],
+          },
+        }],
+      };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] });
+    const chart = { key: 'chart', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } };
+    const metric = { key: 'metric', payload: { dimensions: [], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } };
+    const linked = { key: 'linked', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], filters: [{ field: 'region', operator: 'eq', value: '华东' }], inputNodeId: 'shared' } };
+
+    await service.queryAnalysisDataBatch('analysis1', [chart, metric]);
+    await service.queryAnalysisDataBatch('analysis1', [linked]);
+
+    const sqlCalls = query.mock.calls.map(([sql]) => String(sql));
+    expect(sqlCalls.filter((sql) => sql.startsWith('CREATE TEMP TABLE'))).toHaveLength(1);
+    expect(sqlCalls.filter((sql) => sql.includes('__dashboard_batch_rows'))).toHaveLength(2);
+    expect(Client).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not serve a warm batch cache after data or permission revision changes', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      if (sql.includes('__dashboard_batch_rows')) {
+        return {
+          rows: [{
+            __dashboard_batch_rows: {
+              chart: [{ region: '华东', amount: '100' }],
+              metric: [{ amount: '100' }],
+              linked: [{ region: '华东', amount: '100' }],
+            },
+          }],
+        };
+      }
+      return { rows: [{ region: '华东', amount: '200' }] };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({
+      id: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'sales',
+      flowConfig: [],
+      updatedAt: new Date('2026-07-01T00:00:00.000Z'),
+    });
+    const chart = {
+      key: 'chart',
+      payload: {
+        dimensions: ['region'],
+        measures: [{ field: 'amount', aggregation: 'SUM' }],
+        inputNodeId: 'shared',
+        dataRevision: 'data-1',
+        permissionRevision: 'permission-1',
+        userScopeFingerprint: 'role-admin',
+      },
+    };
+    const metric = {
+      key: 'metric',
+      payload: {
+        dimensions: [],
+        measures: [{ field: 'amount', aggregation: 'SUM' }],
+        inputNodeId: 'shared',
+        dataRevision: 'data-1',
+        permissionRevision: 'permission-1',
+        userScopeFingerprint: 'role-admin',
+      },
+    };
+    const linkedAfterRevision = {
+      key: 'linked',
+      payload: {
+        dimensions: ['region'],
+        measures: [{ field: 'amount', aggregation: 'SUM' }],
+        filters: [{ field: 'region', operator: 'eq', value: '华东' }],
+        inputNodeId: 'shared',
+        dataRevision: 'data-2',
+        permissionRevision: 'permission-2',
+        userScopeFingerprint: 'role-admin',
+      },
+    };
+
+    await service.queryAnalysisDataBatch('analysis1', [chart, metric]);
+    const linkedResult = await service.queryAnalysisDataBatch('analysis1', [linkedAfterRevision]);
+
+    const sqlCalls = query.mock.calls.map(([sql]) => String(sql));
+    expect(sqlCalls.filter((sql) => sql.includes('__dashboard_batch_rows'))).toHaveLength(1);
+    expect(sqlCalls.at(-1)).toContain('FROM "ds_1__sales"');
+    expect(linkedResult.linked.rows).toEqual([{ region: '华东', amount: '200' }]);
+    expect(Client).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports batch cache build and warm single hits to cache metrics', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      return {
+        rows: [{
+          __dashboard_batch_rows: {
+            chart: [{ region: '华东', amount: '100' }],
+            metric: [{ amount: '100' }],
+            linked: [{ region: '华东', amount: '100' }],
+          },
+        }],
+      };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const metrics = new AnalysisCacheMetricsService();
+    const service = createService(
+      { id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] },
+      undefined,
+      {},
+      undefined,
+      undefined,
+      metrics,
+    );
+    const chart = { key: 'chart', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } };
+    const metric = { key: 'metric', payload: { dimensions: [], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } };
+    const linked = { key: 'linked', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], filters: [{ field: 'region', operator: 'eq', value: '华东' }], inputNodeId: 'shared' } };
+
+    await service.queryAnalysisDataBatch('analysis1', [chart, metric]);
+    await service.queryAnalysisDataBatch('analysis1', [linked]);
+
+    expect(metrics.snapshot()).toMatchObject({
+      admittedBuild: 1,
+      warmHit: 1,
+      singleColdMiss: 0,
+      entries: 1,
+    });
+  });
+
+  it('keeps a shared warm batch cache across changing downstream filters', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      return {
+        rows: [{
+          __dashboard_batch_rows: {
+            chart: [{ region: '华东', amount: '100' }],
+            metric: [{ amount: '100' }],
+          },
+        }],
+      };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const metrics = new AnalysisCacheMetricsService();
+    const service = createService(
+      { id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] },
+      undefined,
+      {},
+      undefined,
+      undefined,
+      metrics,
+    );
+    const chart = (value: string) => ({
+      key: 'chart',
+      payload: {
+        dimensions: ['region'],
+        measures: [{ field: 'amount', aggregation: 'SUM' }],
+        filters: [{ field: 'store', operator: 'eq', value }],
+        inputNodeId: 'shared',
+        cacheFields: ['store'],
+      },
+    });
+    const metric = {
+      key: 'metric',
+      payload: {
+        dimensions: [],
+        measures: [{ field: 'amount', aggregation: 'SUM' }],
+        inputNodeId: 'shared',
+        cacheFields: ['store'],
+      },
+    };
+
+    await service.queryAnalysisDataBatch('analysis1', [chart('sample-0'), metric]);
+    await service.queryAnalysisDataBatch('analysis1', [chart('sample-1'), metric]);
+
+    const sqlCalls = query.mock.calls.map(([sql]) => String(sql));
+    expect(sqlCalls.filter((sql) => sql.startsWith('CREATE TEMP TABLE'))).toHaveLength(1);
+    expect(metrics.snapshot()).toMatchObject({
+      admittedBuild: 1,
+      warmHit: 1,
+      singleColdMiss: 0,
+      entries: 1,
+    });
+  });
+
+  it('applies monthly dashboard date filters when serving batched cached target charts', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      return {
+        rows: [{
+          __dashboard_batch_rows: {
+            targetChart: [{ stat_date: '2026-06-01', target_sales: '7000000' }],
+            targetMetric: [{ target_sales: '7000000' }],
+          },
+        }],
+      };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({
+      id: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'monthly_target',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    });
+    const flowConfig = {
+      flowVersion: 2,
+      chartNodeId: 'chart_target',
+      nodes: [
+        {
+          nodeId: 'source_target',
+          nodeType: 'source',
+          config: { datasetId: '1', tableName: 'monthly_target', label: 'monthly_target' },
+        },
+        {
+          nodeId: 'group_month',
+          nodeType: 'groupBy',
+          inputNodeId: 'source_target',
+          outputNodeId: 'target_by_month',
+          config: {
+            groupFields: [{ field: 'stat_date', granularity: 'month' }],
+            aggregations: [{ field: 'target_sales', method: 'SUM', alias: 'target_sales' }],
+          },
+        },
+        {
+          nodeId: 'chart_target',
+          nodeType: 'chart',
+          inputNodeId: 'target_by_month',
+          config: { chartType: 'gauge' },
+        },
+      ],
+    };
+
+    await service.queryAnalysisDataBatch('analysis1', [
+      {
+        key: 'targetChart',
+        payload: {
+          selectedTable: 'monthly_target',
+          flowConfig,
+          dimensions: ['stat_date'],
+          measures: [{ field: 'target_sales', aggregation: 'SUM' }],
+          filters: [{ field: 'stat_date', operator: 'between', value: ['2026-06-02', '2026-06-30'] }],
+          inputNodeId: 'target_by_month',
+        },
+      },
+      {
+        key: 'targetMetric',
+        payload: {
+          selectedTable: 'monthly_target',
+          flowConfig,
+          dimensions: [],
+          measures: [{ field: 'target_sales', aggregation: 'SUM' }],
+          inputNodeId: 'target_by_month',
+        },
+      },
+    ]);
+
+    const batchSql = query.mock.calls.map(([sql]) => String(sql)).find((sql) => sql.includes('__dashboard_batch_rows')) || '';
+    expect(batchSql).toContain(
+      '"stat_date" BETWEEN date_trunc(\'month\', $1::date)::date AND date_trunc(\'month\', $2::date)::date',
+    );
+    expect(query.mock.calls.find(([sql]) => String(sql).includes('__dashboard_batch_rows'))?.[1]).toEqual([
+      '2026-06-02',
+      '2026-06-30',
+    ]);
+  });
+
+  it('does not materialize a cold single target', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ exists: true }] })
+      .mockResolvedValueOnce({ rows: [{ region: '华东', amount: '100' }] });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] });
+
+    await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'linked', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } },
+    ]);
+
+    const sqlCalls = query.mock.calls.map(([sql]) => String(sql));
+    expect(sqlCalls.filter((sql) => sql.startsWith('CREATE TEMP TABLE'))).toHaveLength(0);
+    expect(sqlCalls.some((sql) => sql.includes('__dashboard_batch_rows'))).toBe(false);
+    expect(sqlCalls.at(-1)).toContain('FROM "ds_1__sales"');
+  });
+
+  it('does not hit when warm coverage lacks the linkage field', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      if (sql.includes('__dashboard_batch_rows')) {
+        return { rows: [{ __dashboard_batch_rows: { chart: [{ region: '华东', amount: '100' }], metric: [{ amount: '100' }] } }] };
+      }
+      return { rows: [{ city: '上海', amount: '100' }] };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] });
+
+    await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'chart', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } },
+      { key: 'metric', payload: { dimensions: [], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } },
+    ]);
+    await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'linked', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], filters: [{ field: 'city', operator: 'eq', value: '上海' }], inputNodeId: 'shared' } },
+    ]);
+
+    const sqlCalls = query.mock.calls.map(([sql]) => String(sql));
+    expect(sqlCalls.filter((sql) => sql.startsWith('CREATE TEMP TABLE'))).toHaveLength(1);
+    expect(sqlCalls.at(-1)).toContain('"t0"."city"');
+  });
+
+  it('keeps cached and ordinary orderBy semantics equivalent', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      return { rows: [{ __dashboard_batch_rows: { sorted: [{ region: '华东', amount: '200' }], metric: [{ amount: '200' }] } }] };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] });
+    const sorted = { key: 'sorted', payload: { dimensions: ['region'], measures: [{ field: 'amount', aggregation: 'SUM' }], orderBy: [{ field: 'amount', direction: 'desc' }], inputNodeId: 'shared' } };
+    const metric = { key: 'metric', payload: { dimensions: [], measures: [{ field: 'amount', aggregation: 'SUM' }], inputNodeId: 'shared' } };
+
+    await service.queryAnalysisDataBatch('analysis1', [sorted, metric]);
+    await service.queryAnalysisDataBatch('analysis1', [sorted]);
+
+    const cachedSql = query.mock.calls.map(([sql]) => String(sql)).filter((sql) => sql.includes('__dashboard_batch_rows')).at(-1)!;
+    expect(cachedSql).toContain('ORDER BY "amount" DESC');
+  });
+
+  it('records analysis save fingerprints for downstream dashboard revision propagation', async () => {
+    const previousFlow = {
+      flowVersion: 2,
+      nodes: [
+        { nodeId: 'source1', nodeType: 'source', outputNodeId: 'source_out', config: { fields: ['region', 'sales'] } },
+        { nodeId: 'chart1', nodeType: 'chart', inputNodeId: 'source_out', config: { chartType: 'bar', xField: ['region'], yFields: [{ field: 'sales' }] } },
+      ],
+    };
+    const nextFlow = {
+      flowVersion: 2,
+      nodes: [
+        { nodeId: 'source1', nodeType: 'source', outputNodeId: 'source_out', config: { fields: ['region', 'sales', 'profit'] } },
+        { nodeId: 'chart1', nodeType: 'chart', inputNodeId: 'source_out', config: { chartType: 'bar', xField: ['region'], yFields: [{ field: 'profit' }] } },
+      ],
+    };
+    const analysisTableRepository = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'analysis1',
+        datasetId: 'dataset1',
+        tableCode: 'sales',
+        tableName: '销售分析',
+        flowConfig: previousFlow,
+      }),
+      save: jest.fn(async (entity: any) => ({ ...entity, updatedAt: new Date('2026-07-11T08:00:00.000Z') })),
+    };
+    const revisionService = { recordAnalysisSave: jest.fn() };
+    const service = new AnalysisService(
+      analysisTableRepository as any,
+      {} as any,
+      {} as any,
+      undefined,
+      undefined,
+      revisionService as any,
+    );
+
+    await service.updateAnalysisTable('analysis1', { flowConfig: nextFlow } as any);
+
+    expect(revisionService.recordAnalysisSave).toHaveBeenCalledWith(expect.objectContaining({
+      analysisTableId: 'analysis1',
+      analysisRevision: expect.any(String),
+      previousNodeFingerprints: expect.objectContaining({ source1: expect.any(String), chart1: expect.any(String) }),
+      nextNodeFingerprints: expect.objectContaining({ source1: expect.any(String), chart1: expect.any(String) }),
+    }));
+  });
+
+  it('exposes versioned chart assets with source refs, chart specs and query plans', async () => {
+    const updatedAt = new Date('2026-07-18T08:00:00.000Z');
+    const service = createService({
+      id: 'analysis_tmall_sales',
+      datasetId: 'dataset_tmall',
+      tableCode: 'tmall_sales',
+      tableName: '天猫销售分析',
+      selectedTable: 'sales',
+      updatedAt,
+      flowConfig: {
+        flowVersion: 2,
+        nodes: [
+          {
+            nodeId: 'source_sales',
+            nodeType: 'source',
+            outputNodeId: 'sales_out',
+            config: { datasetId: 'dataset_tmall', fields: ['date', 'sales_amount', 'category'] },
+          },
+          {
+            nodeId: 'chart_sales_trend',
+            nodeType: 'chart',
+            inputNodeId: 'sales_out',
+            config: {
+              chartType: 'bar',
+              title: '销售额趋势',
+              xField: ['date'],
+              yFields: [{ field: 'sales_amount', aggregation: 'SUM', unit: '万', decimalPlaces: 2 }],
+              showLabel: true,
+              filters: [{ field: 'category', operator: 'eq', value: '女装' }],
+            },
+          },
+        ],
+      },
+    });
+
+    const assets = await service.getAnalysisChartAssets('analysis_tmall_sales');
+
+    expect(assets).toHaveLength(1);
+    expect(assets[0]).toMatchObject({
+      id: 'chart_sales_trend',
+      title: '销售额趋势',
+      chartType: 'bar',
+      outputFields: expect.arrayContaining(['date', 'sales_amount', 'category']),
+      fieldsLockedInDashboard: true,
+      previewModes: ['analysis', 'dashboard-panel', 'dashboard-hero', 'compact-card'],
+      sourceRef: {
+        kind: 'analysisChart',
+        analysisTableId: 'analysis_tmall_sales',
+        analysisStepId: 'chart_sales_trend',
+        chartAssetId: 'chart_sales_trend',
+        sourceRevision: String(updatedAt.getTime()),
+        sourceFingerprint: expect.stringMatching(/^sha256:/),
+      },
+      chartSpec: {
+        version: 2,
+        id: 'chart_sales_trend',
+        chartType: 'bar',
+        dataSource: {
+          kind: 'analysis',
+          analysisTableId: 'analysis_tmall_sales',
+          inputNodeId: 'sales_out',
+          datasetId: 'dataset_tmall',
+        },
+      },
+      queryPlan: {
+        chartId: 'chart_sales_trend',
+        inputNodeId: 'sales_out',
+        requiredFields: expect.arrayContaining(['date', 'sales_amount', 'category']),
+      },
+      referenceCount: 0,
+    });
+  });
+
+  it('counts dashboard components that reference analysis chart assets', async () => {
+    const updatedAt = new Date('2026-07-18T08:00:00.000Z');
+    const dashboardVersionRepository = {
+      find: jest.fn().mockResolvedValue([
+        {
+          configJson: {
+            components: [
+              {
+                id: 'chart_a',
+                viewConfig: {
+                  sourceRef: {
+                    kind: 'analysisChart',
+                    analysisTableId: 'analysis_tmall_sales',
+                    analysisStepId: 'chart_sales_trend',
+                    chartAssetId: 'chart_sales_trend',
+                  },
+                },
+              },
+              {
+                id: 'chart_b',
+                viewConfig: {
+                  analysisTableId: 'analysis_tmall_sales',
+                  analysisStepId: 'chart_sales_trend',
+                },
+              },
+              {
+                id: 'chart_other',
+                viewConfig: {
+                  sourceRef: {
+                    kind: 'analysisChart',
+                    analysisTableId: 'analysis_tmall_sales',
+                    analysisStepId: 'chart_other',
+                    chartAssetId: 'chart_other',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ]),
+    };
+    const service = createService({
+      id: 'analysis_tmall_sales',
+      datasetId: 'dataset_tmall',
+      tableCode: 'tmall_sales',
+      tableName: '天猫销售分析',
+      selectedTable: 'sales',
+      updatedAt,
+      flowConfig: {
+        flowVersion: 2,
+        nodes: [
+          {
+            nodeId: 'source_sales',
+            nodeType: 'source',
+            outputNodeId: 'sales_out',
+            config: { datasetId: 'dataset_tmall', fields: ['date', 'sales_amount', 'category'] },
+          },
+          {
+            nodeId: 'chart_sales_trend',
+            nodeType: 'chart',
+            inputNodeId: 'sales_out',
+            config: {
+              chartType: 'bar',
+              title: '销售额趋势',
+              xField: ['date'],
+              yFields: [{ field: 'sales_amount', aggregation: 'SUM' }],
+            },
+          },
+        ],
+      },
+    }, undefined, {}, undefined, undefined, undefined, dashboardVersionRepository);
+
+    const assets = await service.getAnalysisChartAssets('analysis_tmall_sales');
+
+    expect(assets[0].referenceCount).toBe(2);
+    expect(dashboardVersionRepository.find).toHaveBeenCalledWith({
+      where: { isCurrent: true },
+      select: ['configJson'],
+    });
+  });
+
+  it('keeps deduplicated scalar measures to one row in materialized batches', () => {
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] });
+    const group = [
+      {
+        key: 'metric1',
+        payload: { dimensions: [], measures: [{ field: 'amount', aggregation: 'SUM' }], limit: 5000 },
+        flowContext: {
+          fieldExpr: (field: string) => `"flow"."${field}"`,
+          fieldMeta: (field: string) => field === 'amount'
+            ? { aggregateKeyExprs: ['"flow"."order_id"'] }
+            : {},
+        },
+        fromParts: ['"sales" AS "flow"'],
+        whereParts: [],
+        params: [],
+      },
+      {
+        key: 'metric2',
+        payload: { dimensions: [], measures: [{ field: 'amount', aggregation: 'SUM' }], limit: 5000 },
+        flowContext: {
+          fieldExpr: (field: string) => `"flow"."${field}"`,
+          fieldMeta: (field: string) => field === 'amount'
+            ? { aggregateKeyExprs: ['"flow"."order_id"'] }
+            : {},
+        },
+        fromParts: ['"sales" AS "flow"'],
+        whereParts: [],
+        params: [],
+      },
+    ];
+
+    const batch = (service as any).buildMaterializedBatchSql(group);
+
+    expect(batch.sql).toContain('AS (SELECT (SELECT SUM');
+    expect(batch.sql).not.toMatch(/AS "amount" FROM "__dashboard_batch_base" LIMIT/);
+  });
+
+  it('reuses a permission-scoped temporary upstream table across different linkage values', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      return {
+        rows: [{
+          __dashboard_batch_rows: {
+            chart1: [{ region: '华东', amount: '100' }],
+            metric1: [{ amount: '100' }],
+          },
+        }],
+      };
+    });
+    const end = jest.fn().mockResolvedValue(undefined);
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+    const service = createService({
+      id: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    });
+    const requests = (store: string) => [
+      {
+        key: 'chart1',
+        payload: {
+          dimensions: ['region'],
+          measures: [{ field: 'amount', aggregation: 'SUM' }],
+          filters: [{ field: 'store', operator: 'eq', value: store }],
+          inputNodeId: 'shared_out',
+        },
+      },
+      {
+        key: 'metric1',
+        payload: {
+          dimensions: [],
+          measures: [{ field: 'amount', aggregation: 'SUM' }],
+          filters: [{ field: 'store', operator: 'eq', value: store }],
+          inputNodeId: 'shared_out',
+        },
+      },
+    ];
+
+    await service.queryAnalysisDataBatch('analysis1', requests('旗舰店'));
+    await service.queryAnalysisDataBatch('analysis1', requests('专卖店'));
+
+    const sqlCalls = query.mock.calls.map(([sql]) => String(sql));
+    expect(sqlCalls.filter((sql) => sql.startsWith('CREATE TEMP TABLE'))).toHaveLength(1);
+    expect(sqlCalls.filter((sql) => sql.includes('__dashboard_batch_rows'))).toHaveLength(2);
+    expect(Client).toHaveBeenCalledTimes(1);
+    expect(end).not.toHaveBeenCalled();
+  });
 
   it('skips row permission resolver when publish config does not inherit data rules', async () => {
     const permissionResolver = {
@@ -60,6 +792,65 @@ describe('AnalysisService', () => {
     );
 
     expect(result).toEqual({ denied: false, matchedRules: [] });
+    expect(permissionResolver.resolveRowPermission).not.toHaveBeenCalled();
+  });
+
+  it('does not allow dataRuleMode skip to bypass AI HTML row permissions', async () => {
+    const permissionResolver = {
+      resolveRowPermission: jest.fn().mockResolvedValue({
+        whereSql: '1 = 0',
+        params: [],
+        matchedRules: [],
+        denied: true,
+      }),
+    };
+    const service = createService({
+      id: '8',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    }, permissionResolver);
+    jest.spyOn(service as any, 'getAvailableFieldIndexForTable').mockResolvedValue({
+      availableFields: ['region'],
+      fieldMap: { region: 'region' },
+    });
+    const whereParts: string[] = [];
+
+    const result = await (service as any).applyRowPermissionWhere(
+      { id: '8', datasetId: '1' },
+      { userId: 'u1', dashboardId: 'dash1', accessContext: 'aiHtml', dataRuleMode: 'skip' },
+      whereParts,
+      [],
+    );
+
+    expect(result).toEqual({ denied: true, matchedRules: [] });
+    expect(whereParts).toEqual(['1 = 0']);
+    expect(permissionResolver.resolveRowPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ accessContext: 'aiHtml', userId: 'u1' }),
+    );
+  });
+
+  it('fails closed for AI HTML when the current user is missing', async () => {
+    const permissionResolver = { resolveRowPermission: jest.fn() };
+    const service = createService({
+      id: '8',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    }, permissionResolver);
+    const whereParts: string[] = [];
+
+    const result = await (service as any).applyRowPermissionWhere(
+      { id: '8', datasetId: '1' },
+      { dashboardId: 'dash1', accessContext: 'aiHtml', dataRuleMode: 'skip' },
+      whereParts,
+      [],
+    );
+
+    expect(result).toEqual({ denied: true, matchedRules: [] });
+    expect(whereParts).toEqual(['1 = 0']);
     expect(permissionResolver.resolveRowPermission).not.toHaveBeenCalled();
   });
 
@@ -719,7 +1510,7 @@ describe('AnalysisService', () => {
 
     const fallbackSql = query.mock.calls[2][0];
     const fallbackParams = query.mock.calls[2][1];
-    expect(fallbackSql).toContain('SELECT * FROM "ds_1__sales_table" AS "t0"');
+    expect(fallbackSql).toContain('SELECT "t0".* FROM "ds_1__sales_table" AS "t0"');
     expect(fallbackSql).toContain('WHERE "t0"."region" = $1');
     expect(fallbackParams).toEqual(['华东']);
     expect(result.rowPermission).toEqual({
@@ -3065,7 +3856,16 @@ describe('AnalysisService', () => {
 
     const sql = query.mock.calls[1][0] as string;
     expect(sql).toContain('SUM("brush_by_month"."刷单本金求和") AS "刷单本金求和"');
-    expect(sql).toContain('WHERE "brush_by_month"."统计月份" BETWEEN $1 AND $2');
+    expect(sql).toContain('WHERE "t0"."统计日期" BETWEEN $1 AND $2');
+    expect(sql).toContain(
+      'WHERE "brush_by_month"."统计月份" BETWEEN date_trunc(\'month\', $3::date)::date AND date_trunc(\'month\', $4::date)::date',
+    );
+    expect(query.mock.calls[1][1]).toEqual([
+      '2026-06-01',
+      '2026-06-30',
+      '2026-06-01',
+      '2026-06-30',
+    ]);
     expect(sql).not.toContain('"t0"."刷单本金求和"');
     expect(end).toHaveBeenCalled();
   });
@@ -3107,7 +3907,10 @@ describe('AnalysisService', () => {
             inputNodeId: 'source_sales',
             outputNodeId: 'month_sales',
             config: {
-              groupFields: [{ field: 'order_date', alias: 'month', granularity: 'month' }],
+              groupFields: [
+                { field: 'order_date', alias: 'month', granularity: 'month' },
+                { field: 'region', granularity: 'none' },
+              ],
               aggregations: [{ field: 'amount', method: 'SUM', alias: 'amount_sum' }],
             },
           },
@@ -3120,7 +3923,7 @@ describe('AnalysisService', () => {
               dateField: 'month',
               granularity: 'month',
               measureFields: [{ field: 'amount_sum' }],
-              partitionFields: [],
+              partitionFields: ['region'],
               compareTypes: ['mom', 'yoy'],
             },
           },
@@ -3129,10 +3932,37 @@ describe('AnalysisService', () => {
     });
 
     const sql = query.mock.calls[1][0] as string;
-    expect(sql).toContain('LAG("month_sales_compare_base"."amount_sum", 1) OVER (ORDER BY "month_sales_compare_base"."month"::date) AS "amount_sum_上期"');
-    expect(sql).toContain('LAG("month_sales_compare_base"."amount_sum", 12) OVER (ORDER BY "month_sales_compare_base"."month"::date) AS "amount_sum_去年同期"');
+    expect(sql).not.toContain('LAG(');
+    expect(sql).toContain('AS "month_sales_compare_previous" ON');
+    expect(sql).toContain('"month_sales_compare_previous"."region" IS NOT DISTINCT FROM "month_sales_compare_base"."region"');
+    expect(sql).toContain('"month_sales_compare_previous"."month"::date = "month_sales_compare_base"."month"::date - INTERVAL \'1 month\'');
+    expect(sql).toContain('"month_sales_compare_previous_year"."month"::date = "month_sales_compare_base"."month"::date - INTERVAL \'1 year\'');
+    expect(sql).toContain('CASE WHEN "month_sales_compare_previous"."amount_sum" IS NULL OR "month_sales_compare_previous"."amount_sum" = 0 THEN NULL');
     expect(sql).toContain('AS "amount_sum_环比"');
     expect(sql).toContain('AS "amount_sum_同比"');
+    expect(end).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['day', "INTERVAL '1 day'"],
+    ['quarter', "INTERVAL '3 months'"],
+    ['year', "INTERVAL '1 year'"],
+  ])('previewAnalysisTable uses calendar shift for %s comparisons', async (granularity, interval) => {
+    const query = jest.fn().mockResolvedValueOnce({ rows: [{ exists: true }] }).mockResolvedValueOnce({ rows: [] });
+    const end = jest.fn().mockResolvedValue(undefined);
+    (Client as unknown as jest.Mock).mockImplementation(() => ({ connect: jest.fn().mockResolvedValue(undefined), query, end }));
+    const service = createService({ id: '8', datasetId: '1', selectedTable: 'sales', status: CommonStatus.ACTIVE, flowConfig: [] });
+    await service.previewAnalysisTable('8', {
+      selectedTable: 'sales',
+      flowConfig: { flowVersion: 2, nodes: [
+        { nodeId: 'source', nodeType: 'source', config: { datasetId: '1', tableName: 'sales' } },
+        { nodeId: 'compare', nodeType: 'timeCompare', inputNodeId: 'source', outputNodeId: 'calendar_compare', config: { dateField: 'order_date', granularity, measureFields: [{ field: 'amount' }], compareTypes: ['mom', 'yoy'] } },
+      ] },
+    });
+    const sql = query.mock.calls[1][0] as string;
+    expect(sql).toContain(`"calendar_compare_previous"."order_date"::date = "calendar_compare_base"."order_date"::date - ${interval}`);
+    expect(sql).toContain('"calendar_compare_previous_year"."order_date"::date = "calendar_compare_base"."order_date"::date - INTERVAL \'1 year\'');
+    expect(sql).not.toContain('LAG(');
     expect(end).toHaveBeenCalled();
   });
 
@@ -3862,7 +4692,7 @@ describe('AnalysisService', () => {
 
     const result = await service.queryAnalysisData('8', {
       userId: 'u1',
-      fields: ['shop', 'cost', 'mobile'],
+      fields: ['shop', 'mobile'],
     });
 
     expect(result.rows).toEqual([{ shop: 'A', mobile: '138****5678' }]);
@@ -4128,6 +4958,176 @@ describe('AnalysisService', () => {
     expect(sql).toContain('GROUP BY "t0"."shop"');
     expect(query.mock.calls[1][1]).toEqual(['2026-06-01', '2026-06-30']);
     expect(sql).not.toContain('SUM("t0"."profit")');
+    expect(end).toHaveBeenCalled();
+  });
+
+  it('queryAnalysisData keeps monthly target rows when a dashboard date range starts after month day one', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ exists: true }] })
+      .mockResolvedValueOnce({ rows: [{ stat_date: '2026-06-01', target_sales: '7000000' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+
+    const service = createService({
+      id: '8',
+      datasetId: '1',
+      selectedTable: 'monthly_target',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    });
+
+    await service.queryAnalysisData('8', {
+      selectedTable: 'monthly_target',
+      flowConfig: {
+        flowVersion: 2,
+        chartNodeId: 'chart_target',
+        nodes: [
+          {
+            nodeId: 'source_target',
+            nodeType: 'source',
+            config: { datasetId: '1', tableName: 'monthly_target', label: 'monthly_target' },
+          },
+          {
+            nodeId: 'group_month',
+            nodeType: 'groupBy',
+            inputNodeId: 'source_target',
+            outputNodeId: 'target_by_month',
+            config: {
+              groupFields: [{ field: 'stat_date', granularity: 'month' }],
+              aggregations: [{ field: 'target_sales', method: 'SUM', alias: 'target_sales' }],
+            },
+          },
+          {
+            nodeId: 'chart_target',
+            nodeType: 'chart',
+            inputNodeId: 'target_by_month',
+            config: { chartType: 'gauge' },
+          },
+        ],
+      },
+      dimensions: ['stat_date'],
+      measures: [{ field: 'target_sales', aggregation: 'SUM' }],
+      filters: [{ field: 'stat_date', operator: 'between', value: ['2026-06-02', '2026-06-30'] }],
+      inputNodeId: 'target_by_month',
+    });
+
+    const sql = query.mock.calls[1][0] as string;
+    const monthExpr = 'date_trunc(\'month\', "t0"."stat_date"::date)::date';
+    expect(sql).toContain(monthExpr + ' AS "stat_date"');
+    expect(sql).toContain(
+      '"target_by_month"."stat_date" BETWEEN date_trunc(\'month\', $1::date)::date AND date_trunc(\'month\', $2::date)::date',
+    );
+    expect(query.mock.calls[1][1]).toEqual(['2026-06-02', '2026-06-30']);
+    expect(end).toHaveBeenCalled();
+  });
+
+  it('queryAnalysisData pushes custom date ranges before monthly aggregation while keeping monthly target buckets', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ exists: true }] })
+      .mockResolvedValueOnce({ rows: [{ stat_month: '2026-06-01', actual_sales: '6800000', target_sales: '7000000' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+
+    const service = createService({
+      id: '8',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [],
+    });
+
+    await service.queryAnalysisData('8', {
+      selectedTable: 'sales',
+      flowConfig: {
+        flowVersion: 2,
+        chartNodeId: 'chart_sales_target',
+        nodes: [
+          {
+            nodeId: 'source_sales',
+            nodeType: 'source',
+            config: { datasetId: '1', tableName: 'sales', label: 'sales' },
+          },
+          {
+            nodeId: 'merge_target',
+            nodeType: 'dataMerge',
+            inputNodeId: 'source_sales',
+            outputNodeId: 'sales_with_target',
+            config: {
+              leftInputNodeId: 'source_sales',
+              relations: [
+                {
+                  mergeMode: 'leftRight',
+                  rightDatasetId: '1',
+                  rightTableName: 'monthly_target',
+                  joinType: 'LEFT',
+                  cardinality: 'many_to_one',
+                  conditions: [
+                    {
+                      leftField: 'stat_date',
+                      rightField: 'stat_date',
+                      operator: '=',
+                      leftTransform: 'month_start',
+                      rightTransform: 'date',
+                    },
+                  ],
+                  selectedFields: [{ field: 'target_sales', alias: 'target_sales', type: 'number' }],
+                },
+              ],
+            },
+          },
+          {
+            nodeId: 'group_month',
+            nodeType: 'groupBy',
+            inputNodeId: 'sales_with_target',
+            outputNodeId: 'sales_target_by_month',
+            config: {
+              groupFields: [{ field: 'stat_date', alias: 'stat_month', granularity: 'month' }],
+              aggregations: [
+                { field: 'sales_amount', method: 'SUM', alias: 'actual_sales' },
+                { field: 'target_sales', method: 'SUM', alias: 'target_sales' },
+              ],
+            },
+          },
+          {
+            nodeId: 'chart_sales_target',
+            nodeType: 'chart',
+            inputNodeId: 'sales_target_by_month',
+            config: { chartType: 'bar' },
+          },
+        ],
+      },
+      dimensions: ['stat_month'],
+      measures: [
+        { field: 'actual_sales', aggregation: 'SUM' },
+        { field: 'target_sales', aggregation: 'SUM' },
+      ],
+      filters: [{ field: 'stat_month', operator: 'between', value: ['2026-06-02', '2026-06-30'] }],
+      inputNodeId: 'sales_target_by_month',
+    });
+
+    const sql = query.mock.calls[1][0] as string;
+    expect(sql).toContain('"t0"."stat_date" BETWEEN $1 AND $2');
+    expect(sql).toContain(
+      '"sales_target_by_month"."stat_month" BETWEEN date_trunc(\'month\', $3::date)::date AND date_trunc(\'month\', $4::date)::date',
+    );
+    expect(query.mock.calls[1][1]).toEqual([
+      '2026-06-02',
+      '2026-06-30',
+      '2026-06-02',
+      '2026-06-30',
+    ]);
     expect(end).toHaveBeenCalled();
   });
 
@@ -4467,27 +5467,31 @@ describe('AnalysisService', () => {
           },
         ],
       },
-      dimensions: ['owner'],
-      measures: [
-        {
-          field: 'completion_rate',
-          alias: 'completion_rate',
-          aggregation: 'RATIO',
-          metricKind: 'ratio',
-          numeratorField: 'actual_sales',
-          denominatorField: 'budget_target',
-          numeratorAggregation: 'SUM',
-          denominatorAggregation: 'SUM',
-          ratioMultiplier: 100,
-        },
-      ],
-      inputNodeId: 'source_sales',
+      queryPlan: {
+        chartId: 'chart_completion',
+        inputNodeId: 'source_sales',
+        dimensions: [{ id: 'owner', field: 'owner' }],
+        measures: [
+          {
+            id: 'completion_rate',
+            kind: 'ratio',
+            numerator: { field: 'actual_sales', aggregation: 'SUM' },
+            denominator: { field: 'budget_target', aggregation: 'SUM' },
+            multiplier: 100,
+          },
+        ],
+        filters: [],
+        requiredFields: ['owner', 'actual_sales', 'budget_target'],
+        cacheFields: ['owner', 'actual_sales', 'budget_target'],
+        fingerprint: 'ratio-query-plan',
+      },
     });
 
     const sql = query.mock.calls[1][0] as string;
     expect(sql).toContain(
-      'COALESCE((SUM("t0"."actual_sales")) / NULLIF((SUM("t0"."budget_target")), 0), 0) * 100 AS "completion_rate"',
+      '(SUM("t0"."actual_sales")) / NULLIF((SUM("t0"."budget_target")), 0) * 100 AS "completion_rate"',
     );
+    expect(sql).not.toContain('COALESCE((SUM("t0"."actual_sales")) / NULLIF((SUM("t0"."budget_target")), 0), 0)');
     expect(sql).not.toContain('SUM("t0"."completion_rate")');
     expect(sql).not.toContain('RATIO("t0"."completion_rate")');
     expect(end).toHaveBeenCalled();

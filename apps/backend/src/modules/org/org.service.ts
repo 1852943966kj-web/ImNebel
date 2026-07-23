@@ -10,12 +10,17 @@
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
-import { In, Like, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Like, Repository } from 'typeorm';
 import {
   CommonStatus,
+  DashboardAccessRuleEntity,
+  DashboardScopeRuleEntity,
+  DataRuleEntity,
   DepartmentEntity,
+  FieldRuleEntity,
   OperationLogEntity,
   RoleEntity,
+  RolePermissionRelEntity,
   UserEntity,
   UserOwnerRelEntity,
   UserRoleRelEntity,
@@ -29,6 +34,7 @@ import { QueryUsersDto } from './dto/query-users.dto';
 import { UpdateDepartmentDto } from './dto/update-department.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { DashboardRevisionService } from '../dashboard-revision/dashboard-revision.service';
 
 const INTERNAL_BI_DEPARTMENTS = [
   { deptCode: 'tmall', deptName: '天猫部', sortNo: 10 },
@@ -68,6 +74,10 @@ export class OrgService implements OnModuleInit {
     @Optional()
     @InjectRepository(OperationLogEntity)
     private readonly operationLogRepository?: Repository<OperationLogEntity>,
+    @Optional()
+    private readonly dashboardRevisionService?: DashboardRevisionService,
+    @Optional()
+    private readonly dataSource?: DataSource,
   ) {}
 
   async onModuleInit() {
@@ -197,6 +207,7 @@ export class OrgService implements OnModuleInit {
 
     const saved = await this.userRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'create_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -216,6 +227,7 @@ export class OrgService implements OnModuleInit {
 
     const saved = await this.userRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'update_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -228,6 +240,7 @@ export class OrgService implements OnModuleInit {
     entity.status = CommonStatus.INACTIVE;
     const saved = await this.userRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'disable_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -240,6 +253,7 @@ export class OrgService implements OnModuleInit {
     entity.status = CommonStatus.ACTIVE;
     const saved = await this.userRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'enable_user', 'user', saved.id, saved.username, { userCode: saved.userCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -255,6 +269,7 @@ export class OrgService implements OnModuleInit {
     await this.userOwnerRelRepository.delete({ userId: id });
     await this.userRepository.delete({ id });
     await this.writeOperationLog(operatorUserId, 'delete_user', 'user', entity.id, entity.username, { userCode: entity.userCode });
+    await this.commitDashboardPermissionRevision();
     return { success: true };
   }
 
@@ -306,6 +321,7 @@ export class OrgService implements OnModuleInit {
 
     const saved = await this.departmentRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'create_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -323,6 +339,7 @@ export class OrgService implements OnModuleInit {
 
     const saved = await this.departmentRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'update_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -335,6 +352,7 @@ export class OrgService implements OnModuleInit {
     entity.status = CommonStatus.INACTIVE;
     const saved = await this.departmentRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'disable_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -347,6 +365,7 @@ export class OrgService implements OnModuleInit {
     entity.status = CommonStatus.ACTIVE;
     const saved = await this.departmentRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'enable_department', 'department', saved.id, saved.deptName, { deptCode: saved.deptCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -358,6 +377,7 @@ export class OrgService implements OnModuleInit {
 
     await this.departmentRepository.delete({ id });
     await this.writeOperationLog(operatorUserId, 'delete_department', 'department', entity.id, entity.deptName, { deptCode: entity.deptCode });
+    await this.commitDashboardPermissionRevision();
     return { success: true };
   }
 
@@ -382,6 +402,7 @@ export class OrgService implements OnModuleInit {
 
     const saved = await this.roleRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'create_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -399,6 +420,7 @@ export class OrgService implements OnModuleInit {
 
     const saved = await this.roleRepository.save(entity);
     await this.writeOperationLog(operatorUserId, 'update_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -408,8 +430,7 @@ export class OrgService implements OnModuleInit {
       throw new NotFoundException('Role not found');
     }
 
-    entity.status = CommonStatus.INACTIVE;
-    const saved = await this.roleRepository.save(entity);
+    const saved = await this.saveRoleStatus(entity, CommonStatus.INACTIVE);
     await this.writeOperationLog(operatorUserId, 'disable_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
     return saved;
   }
@@ -420,8 +441,7 @@ export class OrgService implements OnModuleInit {
       throw new NotFoundException('Role not found');
     }
 
-    entity.status = CommonStatus.ACTIVE;
-    const saved = await this.roleRepository.save(entity);
+    const saved = await this.saveRoleStatus(entity, CommonStatus.ACTIVE);
     await this.writeOperationLog(operatorUserId, 'enable_role', 'role', saved.id, saved.roleName, { roleCode: saved.roleCode });
     return saved;
   }
@@ -432,7 +452,22 @@ export class OrgService implements OnModuleInit {
       throw new NotFoundException('Role not found');
     }
 
-    await this.roleRepository.delete({ id });
+    if (this.dataSource) {
+      await this.dataSource.transaction(async (manager) => {
+        await manager.getRepository(UserRoleRelEntity).delete({ roleId: id });
+        await manager.getRepository(RolePermissionRelEntity).delete({ roleId: id });
+        await manager.getRepository(DashboardAccessRuleEntity).delete({ subjectType: 'role', subjectId: id });
+        await manager.getRepository(DashboardScopeRuleEntity).delete({ subjectType: 'role', subjectId: id });
+        await manager.getRepository(DataRuleEntity).delete({ subjectType: 'role', subjectId: id });
+        await manager.getRepository(FieldRuleEntity).delete({ subjectType: 'role', subjectId: id });
+        await manager.getRepository(RoleEntity).delete({ id });
+        await this.commitDashboardPermissionRevision(manager);
+      });
+    } else {
+      await this.userRoleRelRepository?.delete({ roleId: id });
+      await this.roleRepository.delete({ id });
+      await this.commitDashboardPermissionRevision();
+    }
     await this.writeOperationLog(operatorUserId, 'delete_role', 'role', entity.id, entity.roleName, { roleCode: entity.roleCode });
     return { success: true };
   }
@@ -497,6 +532,7 @@ export class OrgService implements OnModuleInit {
       ownerType: saved.ownerType,
       ownerObjectCode: saved.ownerObjectCode,
     });
+    await this.commitDashboardPermissionRevision();
     return saved;
   }
 
@@ -537,7 +573,30 @@ export class OrgService implements OnModuleInit {
       ownerType: entity.ownerType,
       ownerObjectCode: entity.ownerObjectCode,
     });
+    await this.commitDashboardPermissionRevision();
     return { success: true };
+  }
+
+  private async saveRoleStatus(entity: RoleEntity, status: CommonStatus) {
+    if (!this.dataSource) {
+      entity.status = status;
+      const saved = await this.roleRepository.save(entity);
+      await this.commitDashboardPermissionRevision();
+      return saved;
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      entity.status = status;
+      const saved = await manager.getRepository(RoleEntity).save(entity);
+      await this.commitDashboardPermissionRevision(manager);
+      return saved;
+    });
+  }
+
+  private async commitDashboardPermissionRevision(manager?: EntityManager) {
+    if (!this.dashboardRevisionService) return;
+    if (manager) await this.dashboardRevisionService.commitPermissionRevision({}, manager);
+    else await this.dashboardRevisionService.commitPermissionRevision({});
   }
 
   private normalizeOperatorUserId(operatorUserId?: string) {

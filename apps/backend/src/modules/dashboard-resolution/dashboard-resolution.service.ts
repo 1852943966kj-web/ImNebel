@@ -1,0 +1,322 @@
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import {
+  buildChartQueryPlan,
+  mergeResolvedDefinition,
+  migrateLegacyChartConfigToSpec,
+  normalizeAnalysisChartDefinition,
+  validateDashboardChartOverrides,
+  validateChartSpec,
+} from '@sanqingqi/schemas';
+import type { DashboardChartOverrides, DashboardChartSourceRef, DashboardRenderTokens } from '@sanqingqi/schemas';
+import type { Repository } from 'typeorm';
+import { AnalysisTableEntity, DashboardComponentDependencyEntity, DashboardDefinitionResolutionEntity } from '../../database/entities';
+import { projectAnalysisInput } from './analysis-flow-projection';
+
+type ResolutionDiagnostic = {
+  code: string;
+  message: string;
+  retryable: boolean;
+  field?: string;
+};
+
+@Injectable()
+export class DashboardResolutionService {
+  constructor(
+    @InjectRepository(AnalysisTableEntity) private readonly analysisRepository: Repository<any>,
+    @InjectRepository(DashboardDefinitionResolutionEntity) private readonly resolutionRepository: Repository<any>,
+    @InjectRepository(DashboardComponentDependencyEntity) private readonly dependencyRepository: Repository<any>,
+  ) {}
+
+  async resolveComponent(binding: Record<string, any>, dashboardOwned: Record<string, unknown>, _theme: DashboardRenderTokens) {
+    const previous = await this.resolutionRepository.findOne({ where: { dashboardId: binding.dashboardId, componentId: binding.componentId } });
+    const sourceRefResult = this.resolveSourceRef(binding);
+    if (!sourceRefResult.sourceRef) {
+      return this.failure(binding, previous, sourceRefResult.code, sourceRefResult.missingFields);
+    }
+    const dashboardOverridesInput = this.dashboardChartOverridesInput(binding, dashboardOwned);
+    const overrideValidation = validateDashboardChartOverrides(dashboardOverridesInput);
+    if (!overrideValidation.valid) {
+      return this.failure(
+        binding,
+        previous,
+        'INVALID_DASHBOARD_OVERRIDE',
+        overrideValidation.diagnostics.map((item) => item.path),
+      );
+    }
+    const dashboardOverrides = this.isRecord(dashboardOverridesInput)
+      ? dashboardOverridesInput as DashboardChartOverrides
+      : undefined;
+    const sourceRef = sourceRefResult.sourceRef;
+    if (sourceRef.chartAssetId !== sourceRef.analysisStepId) {
+      return this.failure(binding, previous, 'SOURCE_ASSET_MISMATCH', ['sourceRef.chartAssetId']);
+    }
+    const lockedDefinition = this.resolveLockedSnapshotDefinition(
+      binding,
+      dashboardOwned,
+      dashboardOverrides,
+      sourceRef,
+      sourceRefResult.diagnostics,
+    );
+    if (lockedDefinition) {
+      const entity = previous ?? this.resolutionRepository.create({ dashboardId: binding.dashboardId, componentId: binding.componentId });
+      Object.assign(entity, {
+        resolvedDefinition: lockedDefinition,
+        lastGoodDefinition: lockedDefinition,
+        sourceRevision: sourceRef.sourceRevision,
+        sourceFingerprint: sourceRef.sourceFingerprint,
+        status: 'ready',
+        issues: [],
+        availableFilterFields: Array.isArray(lockedDefinition.queryPlan?.requiredFields)
+          ? lockedDefinition.queryPlan.requiredFields
+          : [],
+        lastSuccessAt: new Date(),
+      });
+      await this.resolutionRepository.save(entity);
+      return { definition: lockedDefinition, status: 'ready', projection: null };
+    }
+    const analysis = await this.analysisRepository.findOne({ where: { id: sourceRef.analysisTableId } });
+    if (!analysis) return this.failure(binding, previous, 'REFERENCE_MISSING', []);
+    try {
+      const projection = projectAnalysisInput(analysis.flowConfig, sourceRef.analysisStepId);
+      const definition = normalizeAnalysisChartDefinition({ analysisTableId: sourceRef.analysisTableId, analysisStepId: sourceRef.analysisStepId, datasetId: String(analysis.datasetId ?? ''), sourceRevision: String(analysis.updatedAt?.getTime?.() ?? 0), step: projection.chartStep });
+      const chartSpec = migrateLegacyChartConfigToSpec({
+        chartId: definition.sourceRef.chartAssetId,
+        viewConfig: definition as unknown as Record<string, unknown>,
+        dataSource: {
+          kind: 'analysis',
+          analysisTableId: sourceRef.analysisTableId,
+          inputNodeId: projection.inputNodeId || undefined,
+          datasetId: String(analysis.datasetId ?? ''),
+        },
+      });
+      const validation = validateChartSpec(chartSpec);
+      if (validation.state === 'invalid-config') {
+        return this.failure(
+          binding,
+          previous,
+          'INVALID_CHART_CONFIG',
+          validation.diagnostics.map((item) => item.field || item.code),
+        );
+      }
+      const queryPlan = buildChartQueryPlan(chartSpec, {
+        filters: definition.analysisFilters,
+        sort: definition.sortField
+          ? { field: definition.sortField, direction: definition.sortDirection }
+          : undefined,
+      });
+      const missingFields = projection.outputFields.length
+        ? queryPlan.requiredFields.filter((field) => !projection.outputFields.includes(field))
+        : [];
+      if (missingFields.length) return this.failure(binding, previous, 'FIELD_MISSING', missingFields);
+      const diagnostics = [
+        ...sourceRefResult.diagnostics,
+        ...this.sourceRefFreshnessDiagnostics(sourceRef, definition.sourceRef),
+      ];
+      const merged = {
+        ...mergeResolvedDefinition(definition, {
+          ...binding,
+          ...dashboardOwned,
+          analysisTableId: sourceRef.analysisTableId,
+          analysisStepId: sourceRef.analysisStepId,
+          titleOverride: this.titleOverride(binding, dashboardOwned, dashboardOverrides),
+          dashboardOverrides,
+        }),
+        diagnostics,
+        chartSpec,
+        chartSpecSnapshot: structuredClone(chartSpec),
+        queryPlan,
+        queryPlanSnapshot: structuredClone(queryPlan),
+      };
+      const entity = previous ?? this.resolutionRepository.create({ dashboardId: binding.dashboardId, componentId: binding.componentId });
+      Object.assign(entity, { resolvedDefinition: merged, lastGoodDefinition: merged, sourceRevision: definition.sourceRevision, sourceFingerprint: definition.sourceFingerprint, status: 'ready', issues: [], availableFilterFields: projection.outputFields, lastSuccessAt: new Date() });
+      await this.resolutionRepository.save(entity);
+      await this.dependencyRepository.delete({
+        dashboardId: String(binding.dashboardId),
+        componentId: String(binding.componentId),
+        analysisTableId: sourceRef.analysisTableId,
+      });
+      const dependency = this.dependencyRepository.create({
+        dashboardId: String(binding.dashboardId),
+        componentId: String(binding.componentId),
+        analysisTableId: sourceRef.analysisTableId,
+        inputNodeId: projection.inputNodeId || null,
+        datasetId: definition.datasetId || projection.datasetIds[0] || null,
+        upstreamNodeIds: projection.upstreamNodeIds,
+        upstreamFingerprints: projection.nodeFingerprints,
+      });
+      await this.dependencyRepository.save(dependency);
+      return { definition: merged, status: 'ready', projection };
+    } catch (error: any) {
+      const code = error?.code === 'STEP_MISSING' ? 'STEP_MISSING' : 'SOURCE_UNAVAILABLE';
+      return this.failure(binding, previous, code, []);
+    }
+  }
+
+  private async failure(binding: Record<string, any>, previous: any, code: string, missingFields: string[]) {
+    const issue = { componentId: binding.componentId, code, message: code, missingFields, retryable: code === 'SOURCE_UNAVAILABLE' };
+    const entity = previous ?? this.resolutionRepository.create({ dashboardId: binding.dashboardId, componentId: binding.componentId, lastGoodDefinition: null });
+    Object.assign(entity, { status: code === 'SOURCE_UNAVAILABLE' ? 'stale' : 'invalidDefinition', issues: [issue] });
+    await this.resolutionRepository.save(entity);
+    return { definition: entity.lastGoodDefinition ?? null, issue, status: entity.status };
+  }
+
+  private resolveLockedSnapshotDefinition(
+    binding: Record<string, any>,
+    dashboardOwned: Record<string, unknown>,
+    dashboardOverrides: DashboardChartOverrides | undefined,
+    sourceRef: DashboardChartSourceRef,
+    diagnostics: ResolutionDiagnostic[],
+  ): Record<string, any> | null {
+    if (!dashboardOverrides?.lockSourceRevision) return null;
+    const chartSpecSnapshot = this.isRecord(binding.chartSpecSnapshot)
+      ? structuredClone(binding.chartSpecSnapshot)
+      : this.isRecord(dashboardOwned.chartSpecSnapshot)
+        ? structuredClone(dashboardOwned.chartSpecSnapshot)
+        : null;
+    const queryPlanSnapshot = this.isRecord(binding.queryPlanSnapshot)
+      ? structuredClone(binding.queryPlanSnapshot)
+      : this.isRecord(dashboardOwned.queryPlanSnapshot)
+        ? structuredClone(dashboardOwned.queryPlanSnapshot)
+        : null;
+    if (!chartSpecSnapshot || !queryPlanSnapshot) return null;
+    return {
+      ...structuredClone(binding),
+      ...structuredClone(dashboardOwned),
+      analysisTableId: sourceRef.analysisTableId,
+      analysisStepId: sourceRef.analysisStepId,
+      sourceRef: structuredClone(sourceRef),
+      sourceRevision: sourceRef.sourceRevision,
+      sourceFingerprint: sourceRef.sourceFingerprint,
+      dashboardOverrides,
+      chartSpec: structuredClone(chartSpecSnapshot),
+      chartSpecSnapshot,
+      queryPlan: structuredClone(queryPlanSnapshot),
+      queryPlanSnapshot,
+      diagnostics: [
+        ...diagnostics,
+        {
+          code: 'SOURCE_UPDATE_AVAILABLE',
+          message: '当前看板图表已锁定快照，分析表侧新定义不会自动覆盖。',
+          retryable: false,
+          field: 'dashboardOverrides.lockSourceRevision',
+        },
+      ],
+    };
+  }
+
+  private resolveSourceRef(binding: Record<string, any>): {
+    sourceRef: DashboardChartSourceRef | null;
+    diagnostics: ResolutionDiagnostic[];
+    code: string;
+    missingFields: string[];
+  } {
+    const raw = binding.sourceRef;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      if (raw.kind !== 'analysisChart') {
+        return { sourceRef: null, diagnostics: [], code: 'SOURCE_REF_INVALID', missingFields: ['sourceRef.kind'] };
+      }
+      const sourceRef: DashboardChartSourceRef = {
+        kind: 'analysisChart',
+        analysisTableId: String(raw.analysisTableId ?? '').trim(),
+        analysisStepId: String(raw.analysisStepId ?? '').trim(),
+        chartAssetId: String(raw.chartAssetId ?? '').trim(),
+        sourceRevision: String(raw.sourceRevision ?? '').trim(),
+        sourceFingerprint: String(raw.sourceFingerprint ?? '').trim(),
+      };
+      const missingFields = Object.entries(sourceRef)
+        .filter(([key, value]) => key !== 'kind' && !value)
+        .map(([key]) => `sourceRef.${key}`);
+      if (missingFields.length > 0) {
+        return { sourceRef: null, diagnostics: [], code: 'SOURCE_REF_INVALID', missingFields };
+      }
+      return { sourceRef, diagnostics: [], code: '', missingFields: [] };
+    }
+
+    const analysisTableId = String(binding.analysisTableId ?? '').trim();
+    const analysisStepId = String(binding.analysisStepId ?? '').trim();
+    if (!analysisTableId || !analysisStepId) {
+      const missingFields = [
+        !analysisTableId ? 'sourceRef.analysisTableId' : '',
+        !analysisStepId ? 'sourceRef.analysisStepId' : '',
+      ].filter(Boolean);
+      return { sourceRef: null, diagnostics: [], code: 'SOURCE_REF_REQUIRED', missingFields: missingFields.length ? missingFields : ['sourceRef'] };
+    }
+
+    return {
+      sourceRef: {
+        kind: 'analysisChart',
+        analysisTableId,
+        analysisStepId,
+        chartAssetId: analysisStepId,
+        sourceRevision: String(binding.sourceRevision ?? '').trim(),
+        sourceFingerprint: String(binding.sourceFingerprint ?? '').trim(),
+      },
+      diagnostics: [{
+        code: 'SOURCE_REF_MIGRATED',
+        message: '旧版分析表字段已转换为图表来源引用',
+        retryable: false,
+        field: 'sourceRef',
+      }],
+      code: '',
+      missingFields: [],
+    };
+  }
+
+  private dashboardChartOverridesInput(binding: Record<string, any>, dashboardOwned: Record<string, unknown>): unknown {
+    const raw = dashboardOwned.dashboardOverrides ?? binding.dashboardOverrides;
+    if (raw !== undefined && raw !== null && !this.isRecord(raw)) return raw;
+    const base: Record<string, unknown> = this.isRecord(raw)
+      ? structuredClone(raw)
+      : {};
+    const legacyVisual = dashboardOwned.dashboardVisualOverrides ?? binding.dashboardVisualOverrides;
+    if (legacyVisual !== undefined && legacyVisual !== null) {
+      if (this.isRecord(base.visual) && this.isRecord(legacyVisual)) {
+        base.visual = { ...legacyVisual, ...base.visual };
+      } else if (base.visual === undefined) {
+        base.visual = legacyVisual;
+      }
+    }
+    const titleOverride = this.titleOverride(binding, dashboardOwned, base as DashboardChartOverrides);
+    if (titleOverride !== undefined) (base as DashboardChartOverrides).titleOverride = titleOverride;
+    return Object.keys(base).length > 0 ? base as DashboardChartOverrides : undefined;
+  }
+
+  private isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  private titleOverride(
+    binding: Record<string, any>,
+    dashboardOwned: Record<string, unknown>,
+    dashboardOverrides?: DashboardChartOverrides,
+  ): string | undefined {
+    const value = dashboardOverrides?.titleOverride ?? dashboardOwned.titleOverride ?? binding.titleOverride;
+    return typeof value === 'string' ? value : undefined;
+  }
+
+  private sourceRefFreshnessDiagnostics(
+    incoming: DashboardChartSourceRef,
+    current: DashboardChartSourceRef,
+  ): ResolutionDiagnostic[] {
+    const diagnostics: ResolutionDiagnostic[] = [];
+    if (incoming.sourceRevision && incoming.sourceRevision !== current.sourceRevision) {
+      diagnostics.push({
+        code: 'SOURCE_REVISION_STALE',
+        message: '看板引用的分析图表版本不是最新版本',
+        retryable: false,
+        field: 'sourceRef.sourceRevision',
+      });
+    }
+    if (incoming.sourceFingerprint && incoming.sourceFingerprint !== current.sourceFingerprint) {
+      diagnostics.push({
+        code: 'SOURCE_FINGERPRINT_STALE',
+        message: '看板引用的分析图表指纹不是最新指纹',
+        retryable: false,
+        field: 'sourceRef.sourceFingerprint',
+      });
+    }
+    return diagnostics;
+  }
+
+}

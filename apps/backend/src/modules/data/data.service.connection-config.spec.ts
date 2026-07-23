@@ -9,6 +9,9 @@ jest.mock('pg', () => ({
 import { Client } from 'pg';
 import { DataService } from './data.service';
 import { SyncTaskStatus } from '../../database';
+import { KeyringSecretKeyProvider } from '../security/secret-protection/secret-key.provider';
+import { SecretProtectionService } from '../security/secret-protection/secret-protection.service';
+import { isSecretEnvelope } from '../security/secret-protection/secret-protection.types';
 
 type EntityRecord = Record<string, any>;
 
@@ -58,7 +61,7 @@ class MemoryRepository<T extends EntityRecord> {
   }
 }
 
-function createService() {
+function createService(options: { withSecretProtection?: boolean } = {}) {
   const dataSources = new MemoryRepository<any>();
   const datasets = new MemoryRepository<any>();
   const fields = new MemoryRepository<any>();
@@ -74,6 +77,9 @@ function createService() {
     getRowCount: jest.fn(),
     tableExists: jest.fn(),
   };
+  const secretProtection = new SecretProtectionService(
+    new KeyringSecretKeyProvider({ v1: Buffer.alloc(32, 7) }, 'v1'),
+  );
   const service = new DataService(
     dataSources as any,
     datasets as any,
@@ -87,8 +93,11 @@ function createService() {
     undefined,
     undefined,
     operationLogs as any,
+    undefined,
+    undefined,
+    options.withSecretProtection === false ? undefined : secretProtection,
   );
-  return { service, dataSources, datasets, syncTasks, operationLogs };
+  return { service, dataSources, datasets, syncTasks, operationLogs, secretProtection };
 }
 
 describe('DataService database connection config validation', () => {
@@ -134,22 +143,22 @@ describe('DataService database connection config validation', () => {
     expect(Client).not.toHaveBeenCalled();
   });
 
-  it('redacts sensitive connection values when listing data sources', async () => {
+  it('encrypts sensitive connection values at rest and redacts list responses', async () => {
     const { service, dataSources } = createService();
-    const configJson = {
-      host: 'db.example.com',
-      username: 'reader',
-      password: 'secret-password',
-      nested: { token: 'secret-token' },
-    };
-    await dataSources.save({
-      id: 'src1',
+    await service.createDataSource({
       sourceCode: 'pg1',
       sourceName: 'Postgres',
       sourceType: 'postgresql',
       connectionMode: 'direct',
-      configJson,
-    });
+      config: {
+        host: 'db.example.com',
+        port: 5432,
+        database: 'sales',
+        username: 'reader',
+        password: 'secret-password',
+        nested: { token: 'secret-token' },
+      },
+    } as any);
 
     const result = await service.getDataSources({ pageNo: 1, pageSize: 20 } as any);
 
@@ -159,8 +168,91 @@ describe('DataService database connection config validation', () => {
       password: '******',
       nested: { token: '******' },
     }));
-    expect(dataSources.rows[0].configJson).toBe(configJson);
-    expect(dataSources.rows[0].configJson.password).toBe('secret-password');
+    expect(JSON.stringify(dataSources.rows[0].configJson)).not.toContain('secret-password');
+    expect(JSON.stringify(dataSources.rows[0].configJson)).not.toContain('secret-token');
+    expect(isSecretEnvelope(dataSources.rows[0].configJson.password)).toBe(true);
+    expect(isSecretEnvelope(dataSources.rows[0].configJson.nested.token)).toBe(true);
+  });
+
+  it('decrypts an encrypted password only at the connection boundary', async () => {
+    const query = jest.fn().mockResolvedValue({ rows: [{ table_name: 'orders' }] });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const { service, dataSources } = createService();
+    const created = await service.createDataSource({
+      sourceCode: 'pg1',
+      sourceName: 'Postgres',
+      sourceType: 'postgresql',
+      connectionMode: 'direct',
+      config: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: 'secret-password',
+      },
+    } as any);
+
+    const result = await service.testConnection(created.id);
+
+    expect(result).toMatchObject({ success: true, tables: ['orders'] });
+    expect(Client).toHaveBeenCalledWith(expect.objectContaining({ password: 'secret-password' }));
+    expect(JSON.stringify(dataSources.rows[0].configJson)).not.toContain('secret-password');
+  });
+
+  it('fails closed instead of persisting plaintext when encryption is unavailable', async () => {
+    const { service, dataSources } = createService({ withSecretProtection: false });
+
+    await expect(service.createDataSource({
+      sourceCode: 'pg1',
+      sourceName: 'Postgres',
+      sourceType: 'postgresql',
+      connectionMode: 'direct',
+      config: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: 'secret-password',
+      },
+    } as any)).rejects.toThrow('密钥加密服务不可用');
+
+    expect(dataSources.rows).toEqual([]);
+  });
+
+  it('refuses legacy plaintext credentials on runtime connections until migration', async () => {
+    const { service, dataSources } = createService();
+    await dataSources.save({
+      id: 'src1', sourceCode: 'pg1', sourceName: 'Postgres', sourceType: 'postgresql', connectionMode: 'direct',
+      configJson: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: 'legacy-password',
+      },
+    });
+
+    const result = await service.testConnection('src1');
+
+    expect(result).toMatchObject({ success: false, message: expect.stringContaining('未迁移') });
+    expect(Client).not.toHaveBeenCalled();
+  });
+
+  it('redacts credentials from connection errors and returned messages', async () => {
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockRejectedValue(new Error(
+        'password=secret-password Authorization: Bearer provider-token postgresql://reader:secret-password@db.local/sales',
+      )),
+      query: jest.fn(),
+      end: jest.fn(),
+    }));
+    const { service } = createService();
+    const created = await service.createDataSource({
+      sourceCode: 'pg1', sourceName: 'Postgres', sourceType: 'postgresql', connectionMode: 'direct',
+      config: {
+        host: 'db.local', port: 5432, database: 'sales', username: 'reader', password: 'secret-password',
+      },
+    } as any);
+
+    const result = await service.testConnection(created.id);
+    const serialized = JSON.stringify(result);
+
+    expect(result.success).toBe(false);
+    expect(serialized).not.toContain('secret-password');
+    expect(serialized).not.toContain('provider-token');
+    expect(serialized).toContain('******');
   });
 
   it('writes data source operation logs with the current operator', async () => {

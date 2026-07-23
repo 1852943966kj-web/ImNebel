@@ -14,6 +14,7 @@ import type {
   ComputedFieldForm,
   PagedResult,
 } from '../types/data-center';
+import type { AnalysisChartAsset } from '@sanqingqi/schemas';
 import { get, post, put, patch, del } from '../utils/request';
 
 // ---------------------------------------------------------------------------
@@ -28,22 +29,7 @@ export async function createDataSource(form: DataSourceForm): Promise<DataSource
   return await post<DataSource>('/api/admin/data-sources', form);
 }
 export async function uploadDataSourceFile(formData: FormData): Promise<DataSource> {
-  const token = localStorage.getItem('accessToken');
-  const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3000';
-  const headers: Record<string, string> = {};
-  if (token) headers['Authorization'] = 'Bearer ' + token;
-  const resp = await fetch(baseURL + '/api/admin/data-sources/upload', {
-    method: 'POST',
-    headers,
-    body: formData,
-  });
-  if (!resp.ok) {
-    const errBody = await resp.json().catch(function() { return {}; });
-    throw new Error(errBody.message || '上传失败');
-  }
-  const result = await resp.json();
-  if (result.code !== 0) throw new Error(result.message || '上传失败');
-  return result.data;
+  return post<DataSource>('/api/admin/data-sources/upload', formData);
 }
 
 
@@ -231,4 +217,12 @@ export async function validateComputedField(
 
 export async function deleteComputedField(datasetId: string, fieldId: string): Promise<void> {
   return await del<void>(`/api/admin/datasets/${datasetId}/computed-fields/${fieldId}`);
+}
+
+// ---------------------------------------------------------------------------
+// Analysis chart assets
+// ---------------------------------------------------------------------------
+
+export async function getAnalysisChartAssets(analysisTableId: string): Promise<AnalysisChartAsset[]> {
+  return await get<AnalysisChartAsset[]>(`/api/admin/analysis-tables/${analysisTableId}/chart-assets`);
 }

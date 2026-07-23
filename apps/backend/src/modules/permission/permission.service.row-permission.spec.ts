@@ -47,13 +47,24 @@ describe('PermissionService row permission rules', () => {
   }
 
   function createReadRepository(items: any[] = []) {
+    const matchesValue = (actual: unknown, expected: any) => {
+      if (expected && typeof expected === 'object' && Array.isArray(expected._value)) {
+        return expected._value.includes(actual);
+      }
+      return actual === expected;
+    };
     return {
-      find: jest.fn(async () => [...items]),
+      find: jest.fn(async (options?: any) => {
+        if (!options?.where) return [...items];
+        return items.filter((item) =>
+          Object.entries(options.where).every(([key, value]) => matchesValue(item[key], value)),
+        );
+      }),
       findOne: jest.fn(async (options?: any) => {
         if (!options?.where) return items[0] ?? null;
         return (
           items.find((item: any) =>
-            Object.entries(options.where).every(([key, value]) => item[key] === value),
+            Object.entries(options.where).every(([key, value]) => matchesValue(item[key], value)),
           ) ?? null
         );
       }),
@@ -67,22 +78,49 @@ describe('PermissionService row permission rules', () => {
     dataRules?: any[];
     fieldRules?: any[];
     resolverResult?: any;
+    resolverError?: Error;
     users?: any[];
     userRoleRels?: any[];
+    roles?: any[];
+    departments?: any[];
     userOwnerRels?: any[];
   }) {
     const dataRuleRepository = createMutableRepository(options?.dataRules ?? []);
     const changeLogRepository = createReadRepository();
     const resolver = {
-      resolveRowPermission: jest.fn(async () =>
-        options?.resolverResult ?? {
+      resolveRowPermission: jest.fn(async () => {
+        if (options?.resolverError) throw options.resolverError;
+        return options?.resolverResult ?? {
           whereSql: '"t0"."region" = $1',
           params: ['华东'],
           matchedRules: [{ ruleId: '1', ruleName: '区域规则', reason: 'dept:d1' }],
           denied: false,
-        },
-      ),
+        };
+      }),
     };
+    const revisionService = { commitPermissionRevision: jest.fn(async () => '1') };
+    const roleRows = options?.roles
+      ?? [
+        { id: 'role1', roleCode: 'role1', roleName: '默认角色', status: CommonStatus.ACTIVE },
+        ...(options?.userRoleRels ?? []).map((relation) => ({
+          id: relation.roleId,
+          roleCode: relation.roleId,
+          roleName: relation.roleId,
+          status: CommonStatus.ACTIVE,
+        })),
+      ];
+    const departmentRows = options?.departments
+      ?? [
+        { id: 'd1', deptCode: 'd1', deptName: '默认部门', status: CommonStatus.ACTIVE },
+        ...(options?.users ?? [])
+          .filter((user) => user.deptId && user.deptId !== 'd1')
+          .map((user) => ({
+            id: user.deptId,
+            deptCode: user.deptId,
+            deptName: user.deptId,
+            status: CommonStatus.ACTIVE,
+          })),
+      ];
     const service = new (PermissionService as any)(
       createReadRepository(),
       createReadRepository(),
@@ -94,13 +132,17 @@ describe('PermissionService row permission rules', () => {
       createReadRepository(options?.userOwnerRels ?? []),
       changeLogRepository,
       resolver,
+      undefined,
+      revisionService,
+      createReadRepository(roleRows),
+      createReadRepository(departmentRows),
     );
 
-    return { service: service as PermissionService, dataRuleRepository, changeLogRepository, resolver };
+    return { service: service as PermissionService, dataRuleRepository, changeLogRepository, resolver, revisionService };
   }
 
   it('creates a row permission rule using the unified ruleValue shape', async () => {
-    const { service, dataRuleRepository } = createService();
+    const { service, dataRuleRepository, revisionService } = createService();
 
     const saved = await (service as any).createRowPermissionRule({
       ruleName: 'east-sales-rule',
@@ -144,6 +186,24 @@ describe('PermissionService row permission rules', () => {
         value: 'east',
       },
     });
+    expect(revisionService.commitPermissionRevision).toHaveBeenCalledWith({
+      datasetIds: ['ds1'],
+      dashboardIds: ['dash1'],
+    });
+  });
+
+  it('increments permission revision after field rule mutation', async () => {
+    const { service, revisionService } = createService();
+
+    await service.createFieldRule('ds1', {
+      fieldCode: 'profit',
+      subjectType: 'role',
+      subjectId: 'role1',
+      accessType: 'mask',
+      maskPattern: '***',
+    } as any, 'admin1');
+
+    expect(revisionService.commitPermissionRevision).toHaveBeenCalledWith({ datasetIds: ['ds1'] });
   });
 
   it('updates, disables and deletes row permission rules without changing route shape', async () => {
@@ -229,7 +289,7 @@ describe('PermissionService row permission rules', () => {
         ruleName: '区域规则',
         enabled: true,
         scope: { type: 'dataset', datasetId: 'ds1' },
-        subject: { type: 'dept', id: 'd1' },
+        subject: expect.objectContaining({ type: 'dept', id: 'd1' }),
         filter: {
           fieldCode: 'region',
           operator: 'eq',
@@ -268,7 +328,7 @@ describe('PermissionService row permission rules', () => {
         id: '2',
         ruleName: '门店规则',
         enabled: true,
-        subject: { type: 'role', id: 'role1' },
+        subject: expect.objectContaining({ type: 'role', id: 'role1' }),
         filter: {
           fieldCode: 'store_code',
           operator: 'in',
@@ -300,9 +360,32 @@ describe('PermissionService row permission rules', () => {
       availableFields: ['region', 'store_code'],
     });
     expect(result).toMatchObject({
+      kind: 'restricted',
+      message: '当前用户命中 1 条行权限规则',
       whereSql: '"t0"."region" = $1',
       params: ['华东'],
       denied: false,
+    });
+  });
+
+  it('returns an explicit error state when row permission preview fails', async () => {
+    const { service } = createService({
+      resolverError: new Error('database unavailable'),
+    });
+
+    await expect(
+      (service as any).previewRowPermission({
+        userId: 'u1',
+        datasetId: 'ds1',
+        availableFields: ['region'],
+      }),
+    ).resolves.toEqual({
+      kind: 'error',
+      message: '权限预览失败，请稍后重试',
+      whereSql: '1 = 0',
+      params: [],
+      matchedRules: [],
+      denied: true,
     });
   });
 
@@ -320,7 +403,7 @@ describe('PermissionService row permission rules', () => {
 
   it('keeps legacy permission-preview aligned with PermissionResolverService when dataset scope is provided', async () => {
     const { service, resolver } = createService({
-      users: [{ id: 'u1', deptId: 'd1' }],
+      users: [{ id: 'u1', deptId: 'd1', status: CommonStatus.ACTIVE }],
       dataRules: [
         {
           id: '1',
@@ -357,7 +440,7 @@ describe('PermissionService row permission rules', () => {
 
   it('resolves matched field rules for user department and roles', async () => {
     const { service } = createService({
-      users: [{ id: 'u1', deptId: 'dept_tmall' }],
+      users: [{ id: 'u1', deptId: 'dept_tmall', status: CommonStatus.ACTIVE }],
       userRoleRels: [{ userId: 'u1', roleId: 'role_user' }],
       fieldRules: [
         {
@@ -399,5 +482,120 @@ describe('PermissionService row permission rules', () => {
 
     expect(result.hiddenFields).toEqual(['cost']);
     expect(result.maskRules).toEqual([{ fieldCode: 'mobile', maskPattern: 'keep3_4' }]);
+  });
+
+  it('ignores field rules granted only through an inactive role', async () => {
+    const { service } = createService({
+      users: [{ id: 'u1', deptId: null, status: CommonStatus.ACTIVE }],
+      userRoleRels: [{ userId: 'u1', roleId: 'role_disabled' }],
+      roles: [{ id: 'role_disabled', status: CommonStatus.INACTIVE }],
+      fieldRules: [{
+        id: 'f1',
+        datasetId: 'ds1',
+        fieldCode: 'cost',
+        subjectType: 'role',
+        subjectId: 'role_disabled',
+        accessType: 'hidden',
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+
+    const result = await service.resolveFieldPermissions({ datasetId: 'ds1', userId: 'u1' });
+
+    expect(result.hiddenFields).toEqual([]);
+    expect(result.matchedRules).toEqual([]);
+  });
+
+  it('matches field rules by subject type instead of subject id alone', async () => {
+    const { service } = createService({
+      users: [{ id: 'shared-id', deptId: null, status: CommonStatus.ACTIVE }],
+      fieldRules: [
+        {
+          id: 'role-rule',
+          datasetId: 'ds1',
+          fieldCode: 'cost',
+          subjectType: 'role',
+          subjectId: 'shared-id',
+          accessType: 'hidden',
+          status: CommonStatus.ACTIVE,
+        },
+        {
+          id: 'user-rule',
+          datasetId: 'ds1',
+          fieldCode: 'mobile',
+          subjectType: 'user',
+          subjectId: 'shared-id',
+          accessType: 'mask',
+          maskPattern: 'keep3_4',
+          status: CommonStatus.ACTIVE,
+        },
+      ],
+    });
+
+    const result = await service.resolveFieldPermissions({ datasetId: 'ds1', userId: 'shared-id' });
+
+    expect(result.hiddenFields).toEqual([]);
+    expect(result.maskRules).toEqual([{ fieldCode: 'mobile', maskPattern: 'keep3_4' }]);
+  });
+
+  it('ignores department field rules when the department is inactive', async () => {
+    const { service } = createService({
+      users: [{ id: 'u1', deptId: 'dept1', status: CommonStatus.ACTIVE }],
+      departments: [{ id: 'dept1', status: CommonStatus.INACTIVE }],
+      fieldRules: [{
+        id: 'dept-rule',
+        datasetId: 'ds1',
+        fieldCode: 'cost',
+        subjectType: 'dept',
+        subjectId: 'dept1',
+        accessType: 'hidden',
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+
+    const result = await service.resolveFieldPermissions({ datasetId: 'ds1', userId: 'u1' });
+
+    expect(result.hiddenFields).toEqual([]);
+    expect(result.matchedRules).toEqual([]);
+  });
+
+  it('excludes inactive departments from permission preview subjects and field rules', async () => {
+    const { service } = createService({
+      users: [{ id: 'u1', deptId: 'dept1', status: CommonStatus.ACTIVE }],
+      departments: [{ id: 'dept1', status: CommonStatus.INACTIVE }],
+      fieldRules: [{
+        id: 'dept-rule',
+        datasetId: 'ds1',
+        fieldCode: 'cost',
+        subjectType: 'dept',
+        subjectId: 'dept1',
+        accessType: 'hidden',
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+
+    const result = await service.previewPermissions({ userId: 'u1', datasetId: 'ds1' });
+
+    expect(result.subjects?.dept).toEqual([]);
+    expect(result.fieldRules).toEqual([]);
+  });
+
+  it('uses the runtime field-subject matcher for all-subject permission previews', async () => {
+    const { service } = createService({
+      users: [{ id: 'u1', deptId: null, status: CommonStatus.ACTIVE }],
+      fieldRules: [{
+        id: 'all-rule',
+        datasetId: 'ds1',
+        fieldCode: 'cost',
+        subjectType: 'all',
+        subjectId: '*',
+        accessType: 'hidden',
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+
+    const result = await service.previewPermissions({ userId: 'u1', datasetId: 'ds1' });
+
+    expect(result.fieldRules).toEqual([expect.objectContaining({ id: 'all-rule' })]);
   });
 });

@@ -1,10 +1,12 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { CreateDashboardDto } from './dto/create-dashboard.dto';
 import { PreviewDashboardDto } from './dto/preview-dashboard.dto';
+import { QueryDashboardRevisionsDto } from './dto/query-dashboard-revisions.dto';
 import { QueryDashboardsDto } from './dto/query-dashboards.dto';
 import { SaveDashboardConfigDto } from './dto/save-dashboard-config.dto';
 import { SaveDashboardVersionDto } from './dto/save-dashboard-version.dto';
@@ -46,10 +48,38 @@ export class DashboardController {
     return this.dashboardService.getDashboardConfig(id);
   }
 
+  @Get(':id/revisions')
+  @RequirePermission('dashboard:view')
+  async getDashboardRevisions(
+    @Param('id') id: string,
+    @Query() query: QueryDashboardRevisionsDto,
+    @Headers('if-none-match') ifNoneMatch: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.dashboardService.getDashboardRevisions(id, query, ifNoneMatch);
+    response.setHeader('Cache-Control', 'no-store');
+    if (result.etag) response.setHeader('ETag', result.etag);
+    if (result.status === 304) {
+      response.status(304);
+      return;
+    }
+    return result.data;
+  }
+
+  @Get(':id/components')
+  @RequirePermission('dashboard:view')
+  getDashboardComponentDefinitions(@Param('id') id: string, @Query('ids') ids: string) {
+    return this.dashboardService.getDashboardComponentDefinitions(id, ids);
+  }
+
   @Put(':id/config')
   @RequirePermission('dashboard:edit')
-  saveDashboardConfig(@Param('id') id: string, @Body() payload: SaveDashboardConfigDto) {
-    return this.dashboardService.saveDashboardConfig(id, payload);
+  saveDashboardConfig(
+    @Param('id') id: string,
+    @Body() payload: SaveDashboardConfigDto,
+    @Headers('if-match') ifMatch?: string,
+  ) {
+    return this.dashboardService.saveDashboardConfig(id, payload, ifMatch);
   }
 
   @Post(':id/preview')

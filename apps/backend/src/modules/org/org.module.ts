@@ -10,9 +10,11 @@ import {
 } from '../../database';
 import { OrgController } from './org.controller';
 import { OrgService } from './org.service';
+import { DashboardRevisionModule } from '../dashboard-revision/dashboard-revision.module';
 
 @Module({
   imports: [
+    DashboardRevisionModule,
     TypeOrmModule.forFeature([
       UserEntity,
       DepartmentEntity,

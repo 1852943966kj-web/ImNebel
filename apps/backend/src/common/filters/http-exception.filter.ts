@@ -8,11 +8,15 @@ import {
 } from '@nestjs/common';
 import { Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import {
+  redactSensitiveText,
+  redactSensitiveValues,
+} from '../../modules/security/secret-protection/secret-protection.types';
 
 interface ErrorResponse {
   code: number;
   message: string;
-  data: null;
+  data: unknown;
   requestId: string;
 }
 
@@ -30,11 +34,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const requestId = randomUUID();
+    const request = ctx.getRequest<{ requestId?: string }>();
+    const requestId = request.requestId ?? randomUUID();
 
     let status: number = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string = '服务器内部错误';
     let code: number = status;
+    let data: unknown = null;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -48,6 +54,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
           exceptionResponse !== null
         ) {
           const responseObj = exceptionResponse as Record<string, unknown>;
+          if ('data' in responseObj) data = responseObj.data;
           const responseMessage = responseObj.message;
           if (Array.isArray(responseMessage)) {
             message = responseMessage.join('; ');
@@ -64,6 +71,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
           exceptionResponse !== null
         ) {
           const responseObj = exceptionResponse as Record<string, unknown>;
+          const structuredData = Object.fromEntries(
+            Object.entries(responseObj).filter(
+              ([key]) => !['statusCode', 'message', 'error'].includes(key),
+            ),
+          );
+          if ('data' in responseObj) data = responseObj.data;
+          else if (Object.keys(structuredData).length > 0)
+            data = structuredData;
           if (typeof responseObj.message === 'string') {
             message = responseObj.message;
           } else {
@@ -77,8 +92,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     const errorResponse: ErrorResponse = {
       code,
-      message,
-      data: null,
+      message: redactSensitiveText(message),
+      data: redactSensitiveValues(data),
       requestId,
     };
 

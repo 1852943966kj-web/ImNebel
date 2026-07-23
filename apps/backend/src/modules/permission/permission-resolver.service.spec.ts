@@ -3,18 +3,24 @@ import { PermissionResolverService } from './permission-resolver.service';
 
 describe('PermissionResolverService', () => {
   function createRepository<T extends { id?: string }>(items: T[] = []) {
+    const matchesValue = (actual: unknown, expected: any) => {
+      if (expected && typeof expected === 'object' && Array.isArray(expected._value)) {
+        return expected._value.includes(actual);
+      }
+      return actual === expected;
+    };
     return {
       find: jest.fn(async (options?: any) => {
         if (!options?.where) return items;
         return items.filter((item: any) =>
-          Object.entries(options.where).every(([key, value]) => item[key] === value),
+          Object.entries(options.where).every(([key, value]) => matchesValue(item[key], value)),
         );
       }),
       findOne: jest.fn(async (options?: any) => {
         if (!options?.where) return items[0] ?? null;
         return (
           items.find((item: any) =>
-            Object.entries(options.where).every(([key, value]) => item[key] === value),
+            Object.entries(options.where).every(([key, value]) => matchesValue(item[key], value)),
           ) ?? null
         );
       }),
@@ -25,14 +31,26 @@ describe('PermissionResolverService', () => {
     user?: any;
     departments?: any[];
     roles?: any[];
+    roleEntities?: any[];
     owners?: any[];
     rules?: any[];
   }) {
+    const roleRelations = options?.roles ?? [];
+    const roleEntities = options?.roleEntities
+      ?? roleRelations.map((relation) => ({
+        id: relation.roleId,
+        status: CommonStatus.ACTIVE,
+      }));
+    const departments = options?.departments
+      ?? (options?.user?.deptId
+        ? [{ id: options.user.deptId, status: CommonStatus.ACTIVE }]
+        : []);
     return new PermissionResolverService(
       createRepository(options?.rules ?? []) as any,
       createRepository(options?.user ? [options.user] : []) as any,
-      createRepository(options?.departments ?? []) as any,
-      createRepository(options?.roles ?? []) as any,
+      createRepository(departments) as any,
+      createRepository(roleRelations) as any,
+      createRepository(roleEntities) as any,
       createRepository(options?.owners ?? []) as any,
     );
   }
@@ -50,11 +68,127 @@ describe('PermissionResolverService', () => {
     });
 
     expect(result).toEqual({
+      kind: 'unrestricted',
+      message: '当前用户无行级限制',
       whereSql: '',
       params: [],
       matchedRules: [],
       denied: false,
     });
+  });
+
+  it('fails closed for AI HTML when no row permission rule exists in scope', async () => {
+    const service = createService({
+      user: { id: 'u1', deptId: 'd1', adminLevel: 'user', status: CommonStatus.ACTIVE },
+    });
+
+    const result = await service.resolveRowPermission({
+      userId: 'u1',
+      datasetId: 'ds1',
+      tableAlias: 't0',
+      availableFields: ['region'],
+      accessContext: 'aiHtml',
+    });
+
+    expect(result).toEqual({
+      kind: 'denied',
+      message: '当前用户未命中可用规则，访问已拒绝',
+      whereSql: '1 = 0',
+      params: [],
+      matchedRules: [],
+      denied: true,
+    });
+  });
+
+  it('allows AI HTML only through an explicit matching allowAll rule', async () => {
+    const service = createService({
+      user: { id: 'u1', deptId: null, adminLevel: 'user', status: CommonStatus.ACTIVE },
+      rules: [{
+        id: 'allow1',
+        datasetId: 'ds1',
+        subjectType: 'all',
+        subjectId: '*',
+        fieldCode: '__allow_all__',
+        operator: 'eq',
+        ruleValue: { allowAll: true },
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+
+    const result = await service.resolveRowPermission({
+      userId: 'u1',
+      datasetId: 'ds1',
+      tableAlias: 't0',
+      availableFields: [],
+      accessContext: 'aiHtml',
+    });
+
+    expect(result.denied).toBe(false);
+    expect(result.whereSql).toBe('');
+    expect(result.matchedRules).toEqual([
+      expect.objectContaining({ id: 'allow1', name: 'allow1', ruleId: 'allow1' }),
+    ]);
+  });
+
+  it('denies inactive users and ignores inactive roles during row permission matching', async () => {
+    const inactiveUserService = createService({
+      user: { id: 'u1', deptId: null, adminLevel: 'user', status: CommonStatus.INACTIVE },
+    });
+    await expect(inactiveUserService.resolveRowPermission({
+      userId: 'u1',
+      datasetId: 'ds1',
+      tableAlias: 't0',
+      availableFields: [],
+      accessContext: 'aiHtml',
+    })).resolves.toMatchObject({ denied: true, whereSql: '1 = 0' });
+
+    const inactiveRoleService = createService({
+      user: { id: 'u1', deptId: null, adminLevel: 'user', status: CommonStatus.ACTIVE },
+      roles: [{ userId: 'u1', roleId: 'role1' }],
+      roleEntities: [{ id: 'role1', status: CommonStatus.INACTIVE }],
+      rules: [{
+        id: 'role-rule',
+        datasetId: 'ds1',
+        subjectType: 'role',
+        subjectId: 'role1',
+        fieldCode: '__allow_all__',
+        operator: 'eq',
+        ruleValue: { allowAll: true },
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+    await expect(inactiveRoleService.resolveRowPermission({
+      userId: 'u1',
+      datasetId: 'ds1',
+      tableAlias: 't0',
+      availableFields: [],
+      accessContext: 'aiHtml',
+    })).resolves.toMatchObject({ denied: true, whereSql: '1 = 0' });
+  });
+
+  it('ignores inactive departments during row permission matching', async () => {
+    const service = createService({
+      user: { id: 'u1', deptId: 'dept1', adminLevel: 'user', status: CommonStatus.ACTIVE },
+      departments: [{ id: 'dept1', status: CommonStatus.INACTIVE }],
+      rules: [{
+        id: 'dept-rule',
+        datasetId: 'ds1',
+        subjectType: 'dept',
+        subjectId: 'dept1',
+        fieldCode: '__allow_all__',
+        operator: 'eq',
+        ruleValue: { allowAll: true },
+        status: CommonStatus.ACTIVE,
+      }],
+    });
+
+    await expect(service.resolveRowPermission({
+      userId: 'u1',
+      datasetId: 'ds1',
+      tableAlias: 't0',
+      availableFields: [],
+      accessContext: 'aiHtml',
+    })).resolves.toMatchObject({ denied: true, whereSql: '1 = 0' });
   });
 
   it('denies controlled data when scoped rules exist but the user matches none', async () => {
@@ -82,6 +216,8 @@ describe('PermissionResolverService', () => {
     });
 
     expect(result.denied).toBe(true);
+    expect(result.kind).toBe('denied');
+    expect(result.message).toBe('当前用户未命中可用规则，访问已拒绝');
     expect(result.whereSql).toBe('1 = 0');
     expect(result.params).toEqual([]);
     expect(result.matchedRules).toEqual([]);
@@ -115,10 +251,14 @@ describe('PermissionResolverService', () => {
     });
 
     expect(result).toEqual({
+      kind: 'restricted',
+      message: '当前用户命中 1 条行权限规则',
       whereSql: '',
       params: [],
       matchedRules: [
         {
+          id: '__admin_design__',
+          name: '管理端制作预览',
           ruleId: '__admin_design__',
           ruleName: '管理端制作预览',
           reason: 'adminLevel:super_admin',
@@ -153,10 +293,18 @@ describe('PermissionResolverService', () => {
     });
 
     expect(result.denied).toBe(false);
+    expect(result.kind).toBe('restricted');
+    expect(result.message).toBe('当前用户命中 1 条行权限规则');
     expect(result.whereSql).toBe('"t0"."region" = $1');
     expect(result.params).toEqual(['华东']);
     expect(result.matchedRules).toEqual([
-      { ruleId: 'r1', ruleName: '华东区域规则', reason: 'dept:d1' },
+      {
+        id: 'r1',
+        name: '华东区域规则',
+        ruleId: 'r1',
+        ruleName: '华东区域规则',
+        reason: 'dept:d1',
+      },
     ]);
   });
 

@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -10,6 +10,7 @@ import {
   UserRoleRelEntity,
   CommonStatus,
 } from '../../database';
+import { AuditWriterService } from '../audit/audit-writer.service';
 
 @Injectable()
 export class AuthService {
@@ -23,6 +24,8 @@ export class AuthService {
     @InjectRepository(UserRoleRelEntity)
     private readonly userRoleRelRepository: Repository<UserRoleRelEntity>,
     private readonly jwtService: JwtService,
+    @Optional()
+    private readonly auditWriterService?: AuditWriterService,
   ) {}
 
   /**
@@ -78,34 +81,10 @@ export class AuthService {
       const dept = await this.departmentRepository.findOne({
         where: { id: user.deptId },
       });
-      deptName = dept?.deptName ?? null;
+      deptName = dept?.status === CommonStatus.ACTIVE ? dept.deptName : null;
     }
 
-    // Get user roles
-    const roleRels = await this.userRoleRelRepository.find({
-      where: { userId: user.id },
-    });
-
-    const roles: Array<{
-      roleId: string;
-      roleCode: string;
-      roleName: string;
-    }> = [];
-
-    if (roleRels.length > 0) {
-      const roleIds = roleRels.map((rel) => rel.roleId);
-      const roleEntities = await this.roleRepository.findBy({ id: In(roleIds) });
-      for (const roleRel of roleRels) {
-        const roleEntity = roleEntities.find((r) => r.id === roleRel.roleId);
-        if (roleEntity) {
-          roles.push({
-            roleId: roleEntity.id,
-            roleCode: roleEntity.roleCode,
-            roleName: roleEntity.roleName,
-          });
-        }
-      }
-    }
+    const roles = await this.resolveActiveRoles(user.id);
 
     return {
       userId: user.id,
@@ -143,6 +122,14 @@ export class AuthService {
   }> {
     const user = await this.validateUser(username, password);
     await this.recordSuccessfulLogin(user.userId);
+    await this.auditWriterService?.writeOperation({
+      operator: { id: user.userId, name: user.username },
+      module: { code: 'auth', name: '登录认证' },
+      action: { code: 'login_success', name: '登录成功' },
+      target: { type: 'user', id: user.userId, name: user.username },
+      result: 'success',
+      details: { username },
+    });
 
     const payload = {
       sub: user.userId,
@@ -180,8 +167,8 @@ export class AuthService {
       where: { id: userId },
     });
 
-    if (!user) {
-      throw new UnauthorizedException('用户不存在');
+    if (!user || user.status !== CommonStatus.ACTIVE) {
+      throw new UnauthorizedException('用户不存在或已失效');
     }
 
     // Get department name
@@ -190,34 +177,10 @@ export class AuthService {
       const dept = await this.departmentRepository.findOne({
         where: { id: user.deptId },
       });
-      deptName = dept?.deptName ?? null;
+      deptName = dept?.status === CommonStatus.ACTIVE ? dept.deptName : null;
     }
 
-    // Get user roles
-    const roleRels = await this.userRoleRelRepository.find({
-      where: { userId: user.id },
-    });
-
-    const roles: Array<{
-      roleId: string;
-      roleCode: string;
-      roleName: string;
-    }> = [];
-
-    if (roleRels.length > 0) {
-      const roleIds = roleRels.map((rel) => rel.roleId);
-      const roleEntities = await this.roleRepository.findBy({ id: In(roleIds) });
-      for (const roleRel of roleRels) {
-        const roleEntity = roleEntities.find((r) => r.id === roleRel.roleId);
-        if (roleEntity) {
-          roles.push({
-            roleId: roleEntity.id,
-            roleCode: roleEntity.roleCode,
-            roleName: roleEntity.roleName,
-          });
-        }
-      }
-    }
+    const roles = await this.resolveActiveRoles(user.id);
 
     return {
       userId: user.id,
@@ -228,5 +191,25 @@ export class AuthService {
       adminLevel: user.adminLevel,
       roles,
     };
+  }
+
+  private async resolveActiveRoles(userId: string) {
+    const roleRels = await this.userRoleRelRepository.find({ where: { userId } });
+    if (!roleRels.length) return [];
+    const roleIds = [...new Set(roleRels.map((rel) => rel.roleId).filter(Boolean))];
+    const roleEntities = await this.roleRepository.findBy({ id: In(roleIds) });
+    const activeRoleMap = new Map(
+      roleEntities
+        .filter((role) => role.status === CommonStatus.ACTIVE)
+        .map((role) => [role.id, role]),
+    );
+    return roleRels
+      .map((relation) => activeRoleMap.get(relation.roleId))
+      .filter((role): role is RoleEntity => Boolean(role))
+      .map((role) => ({
+        roleId: role.id,
+        roleCode: role.roleCode,
+        roleName: role.roleName,
+      }));
   }
 }

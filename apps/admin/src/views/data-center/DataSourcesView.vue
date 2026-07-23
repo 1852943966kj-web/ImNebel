@@ -3,10 +3,10 @@
     <PageHeader title="数据源管理" description="管理所有数据连接，支持数据库和文件导入" />
 
     <a-card :bordered="false">
-      <div class="toolbar">
+      <div class="toolbar product-filter-bar">
         <a-input-search
           v-model:value="searchKeyword"
-          placeholder="请输入"
+          placeholder="搜索数据源名称/编码/类型"
           style="width: 300px"
           @search="handleSearch"
         />
@@ -16,14 +16,20 @@
         </a-button>
       </div>
 
-      <a-table
-        :data-source="dataSourceList"
-        :columns="columns"
-        :loading="loading"
-        :pagination="pagination"
-        row-key="id"
-        @change="handleTableChange"
+      <PageStatePanel
+        :state="pageState"
+        @action="handleEmptyAction"
+        @retry="retryPage"
+        @login="handleLogin"
       >
+        <a-table
+          class="product-table"
+          :data-source="dataSourceList"
+          :columns="columns"
+          :pagination="pagination"
+          row-key="id"
+          @change="handleTableChange"
+        >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'sourceType'">
             <a-tag>{{ record.sourceType }}</a-tag>
@@ -59,14 +65,12 @@
             </a-space>
           </template>
         </template>
-        <template #emptyText>
-          <a-empty description="管理所有数据连接，支持数据库和文件导入" />
-        </template>
-      </a-table>
+        </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑数据源' : '新增数据源'"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -74,10 +78,10 @@
     >
       <a-form :model="formState" :rules="formRules" layout="vertical" ref="formRef">
         <a-form-item label="数据源编码" name="sourceCode">
-          <a-input v-model:value="formState.sourceCode" placeholder="搜索" :disabled="isEditing" />
+          <a-input v-model:value="formState.sourceCode" placeholder="请输入数据源编码" :disabled="isEditing" />
         </a-form-item>
         <a-form-item label="数据源名称" name="sourceName">
-          <a-input v-model:value="formState.sourceName" placeholder="搜索" />
+          <a-input v-model:value="formState.sourceName" placeholder="请输入数据源名称" />
         </a-form-item>
         <a-form-item label="数据源类型" name="sourceType">
           <a-select v-model:value="formState.sourceType" placeholder="搜索">
@@ -116,8 +120,8 @@
           <a-form-item label="用户名" name="username">
             <a-input v-model:value="formState.username" placeholder="如 postgres" />
           </a-form-item>
-          <a-form-item label="密码" name="password">
-            <a-input-password v-model:value="formState.password" placeholder="搜索" />
+        <a-form-item label="密码" name="password">
+            <a-input-password v-model:value="formState.password" placeholder="请输入数据库密码" />
           </a-form-item>
         </template>
       
@@ -145,7 +149,7 @@
   
     <!-- Table Selection Sync Modal -->
     <a-modal
-      v-model:visible="syncModalVisible"
+      v-model:open="syncModalVisible"
       title="手动同步"
       @ok="confirmSync"
       :confirm-loading="syncSubmitting"
@@ -178,7 +182,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import type { UploadProps } from 'ant-design-vue';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
@@ -187,11 +192,29 @@ import type { DataSource, DataSourceForm } from '@/types/data-center';
 import { listDataSources, createDataSource, updateDataSource, toggleDataSourceStatus, testDataSourceConnection, syncDataSource, getSyncTask, deleteDataSource, uploadDataSourceFile } from '@/services/dataCenter';
 import PageHeader from '../components/PageHeader.vue';
 import { formatLocalDateTime } from '@/utils/fieldFormat';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
-const loading = ref(false);
+const router = useRouter();
+const loading = ref(true);
 const searchKeyword = ref('');
+const appliedSearchKeyword = ref('');
 
 const dataSourceList = ref<DataSource[]>([]);
+const listError = ref<unknown>();
+const pageState = computed(() => {
+  const hasActiveQuery = appliedSearchKeyword.value.length > 0;
+  return resolvePageState({
+    pending: loading.value,
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: listError.value,
+    itemCount: pagination.total,
+    hasActiveQuery,
+    emptyTitle: hasActiveQuery ? '未找到匹配的数据源' : '暂无数据源',
+    emptyDescription: hasActiveQuery ? '请调整搜索关键词后重试' : '新增数据源后即可连接数据库或导入文件',
+    emptyActionLabel: hasActiveQuery ? '清除搜索' : '新增数据源',
+  });
+});
 const pagination = reactive({
   current: 1,
   pageSize: 20,
@@ -199,6 +222,7 @@ const pagination = reactive({
   showSizeChanger: true,
   showTotal: (total: number) => `共 ${total} 条`,
 });
+let latestRequestId = 0;
 
 const columns = [
   { title: '编码', dataIndex: 'sourceCode', key: 'sourceCode' },
@@ -267,21 +291,28 @@ function displaySyncMode(record: DataSource): string {
 }
 
 async function fetchData() {
+  const requestId = ++latestRequestId;
   loading.value = true;
+  listError.value = undefined;
   try {
-    const result = await listDataSources(searchKeyword.value || undefined, pagination.current, pagination.pageSize);
+    const result = await listDataSources(appliedSearchKeyword.value || undefined, pagination.current, pagination.pageSize);
+    if (requestId !== latestRequestId) return;
     dataSourceList.value = result.list;
     pagination.total = result.total;
   } catch (error: any) {
+    if (requestId !== latestRequestId) return;
+    listError.value = error;
     message.error(error?.message || '加载数据源列表失败');
   } finally {
-    loading.value = false;
+    if (requestId === latestRequestId) loading.value = false;
   }
 }
 
 function handleSearch() {
+  searchKeyword.value = searchKeyword.value.trim();
+  appliedSearchKeyword.value = searchKeyword.value.trim();
   pagination.current = 1;
-  fetchData();
+  void fetchData();
 }
 
 function handleTableChange(pag: { current: number; pageSize: number }) {
@@ -391,6 +422,25 @@ async function handleTest(record: DataSource) {
     const err = error as { response?: { data?: { message?: string } }; message?: string };
     message.error({ content: err?.response?.data?.message || err?.message || '连接失败', key: 'test' });
   }
+}
+
+function retryPage() {
+  void fetchData();
+}
+
+function handleLogin() {
+  void router.push('/login');
+}
+
+function handleEmptyAction() {
+  if (appliedSearchKeyword.value) {
+    searchKeyword.value = '';
+    appliedSearchKeyword.value = '';
+    pagination.current = 1;
+    void fetchData();
+    return;
+  }
+  showAddModal();
 }
 
 async function handleDelete(record: DataSource) {
@@ -521,7 +571,7 @@ onMounted(() => {
 
 .sync-status {
   margin-top: 8px;
-  color: #64748b;
+  color: var(--product-text-secondary);
   font-size: 12px;
   line-height: 1.6;
   word-break: break-all;

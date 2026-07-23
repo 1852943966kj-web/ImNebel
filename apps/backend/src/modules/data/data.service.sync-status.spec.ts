@@ -21,6 +21,8 @@ jest.mock('pg', () => ({
 import { Client } from 'pg';
 import { DataService } from './data.service';
 import { CommonStatus, DatasetStatus, SyncTaskStatus } from '../../database';
+import { KeyringSecretKeyProvider } from '../security/secret-protection/secret-key.provider';
+import { SecretProtectionService } from '../security/secret-protection/secret-protection.service';
 
 class MemoryRepository<T extends Record<string, any>> {
   public rows: T[] = [];
@@ -77,6 +79,9 @@ function createService(options: { seedDataset?: boolean } = {}) {
     dropIngestedTables: jest.fn(),
     getIngestedTableName: jest.fn((datasetId: string, tableName: string) => `ds_${datasetId}__${tableName}`),
   };
+  const secretProtection = new SecretProtectionService(
+    new KeyringSecretKeyProvider({ v1: Buffer.alloc(32, 4) }, 'v1'),
+  );
   const service = new DataService(
     dataSources as any,
     datasets as any,
@@ -89,8 +94,12 @@ function createService(options: { seedDataset?: boolean } = {}) {
     undefined,
     undefined,
     syncLogs as any,
+    undefined,
+    undefined,
+    undefined,
+    secretProtection,
   );
-  return { service, dataSources, datasets, fields, syncTasks, syncLogs, ingestion };
+  return { service, dataSources, datasets, fields, syncTasks, syncLogs, ingestion, secretProtection };
 }
 
 describe('DataService sync task status', () => {
@@ -222,5 +231,57 @@ describe('DataService sync task status', () => {
       'orders',
     );
     expect(task.status).toBe(SyncTaskStatus.SUCCESS);
+  });
+
+  it('redacts credentials from task errors, audit logs and logger output', async () => {
+    const { service, dataSources, syncTasks, syncLogs, ingestion, secretProtection } = createService();
+    ingestion.ingestFromExternalPg.mockReset().mockRejectedValue(new Error(
+      'password=sync-secret Authorization: Bearer provider-token',
+    ));
+    const configJson = await secretProtection.protectSensitiveValues({
+      host: 'db.example.com',
+      port: 5432,
+      database: 'sales',
+      username: 'reader',
+      password: 'sync-secret',
+      token: 'provider-token',
+    }, { scope: 'data-source:pg_sales' });
+    const source = await dataSources.save({
+      id: 'src1',
+      sourceCode: 'pg_sales',
+      sourceName: 'Postgres Sales',
+      sourceType: 'postgresql',
+      configJson,
+    });
+    const task = await syncTasks.save({
+      id: 'task1',
+      sourceId: 'src1',
+      status: SyncTaskStatus.RUNNING,
+      progressMessage: 'Starting...',
+    });
+    const loggerError = jest.spyOn((service as any).logger, 'error');
+
+    await (service as any).runSyncWork('src1', ['orders'], source, task, 'admin1');
+
+    const serialized = JSON.stringify({ task, logs: syncLogs.rows, logger: loggerError.mock.calls });
+    expect(task.status).toBe(SyncTaskStatus.FAILED);
+    expect(serialized).not.toContain('sync-secret');
+    expect(serialized).not.toContain('provider-token');
+    expect(serialized).toContain('******');
+  });
+});
+
+describe('DataService staged commit', () => {
+  it('swaps and commits the table revision in the same transaction', async () => {
+    const staged = { datasetId: 'ds1', sourceTableId: 'orders', liveTable: 'ds_ds1__orders', stagingTable: 'ds_ds1__orders__staging_ab', rowCount: 2 };
+    const queryRunner = { connect: jest.fn(), startTransaction: jest.fn(), commitTransaction: jest.fn(), rollbackTransaction: jest.fn(), release: jest.fn(), isTransactionActive: true, manager: {} };
+    const service = Object.create(DataService.prototype) as any;
+    service.dataSource = { createQueryRunner: () => queryRunner };
+    service.ingestion = { swapStaging: jest.fn(), discardStaging: jest.fn() };
+    service.dashboardRevisionService = { commitDataRevision: jest.fn().mockResolvedValue('8') };
+    await expect(service.commitStagedTable(staged)).resolves.toBe('8');
+    expect(service.ingestion.swapStaging).toHaveBeenCalledWith(staged, queryRunner);
+    expect(service.dashboardRevisionService.commitDataRevision).toHaveBeenCalledWith('ds1', ['orders'], queryRunner.manager);
+    expect(queryRunner.commitTransaction).toHaveBeenCalledTimes(1);
   });
 });

@@ -32,3 +32,16 @@ export interface DashboardSummary {
   categoryName?: string;
   isFavorite?: boolean;
 }
+
+export * from "./dashboard-sync.js";
+export * from "./dashboard-theme.js";
+export * from "./chart-runtime.js";
+export * from "./dashboard-template.js";
+export * from "./ai-html-runtime.js";
+export * from "./ai-semantic-context.js";
+export * from "./ai-html-generation.js";
+export * from "./ai-html-secure-asset.js";
+export * from "./ai-html-mock-preview.js";
+export * from "./ai-html-edit-session.js";
+export * from "./ai-html-local-patch.js";
+export * from "./ai-html-local-patch-task.js";

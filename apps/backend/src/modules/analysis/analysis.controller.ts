@@ -19,6 +19,24 @@ export class AnalysisController {
     return this.analysisService.getAnalysisTables(query);
   }
 
+  @Get("cache/metrics")
+  @RequirePermission("dataset:view")
+  getCacheMetrics() {
+    return this.analysisService.getCacheMetricsSnapshot();
+  }
+
+  @Post("cache/metrics/reset")
+  @RequirePermission("dataset:edit")
+  resetCacheMetrics() {
+    return this.analysisService.resetCacheMetrics();
+  }
+
+  @Get(":id/chart-assets")
+  @RequirePermission("dataset:view")
+  getAnalysisChartAssets(@Param("id") id: string) {
+    return this.analysisService.getAnalysisChartAssets(id);
+  }
+
   @Get(":id")
   @RequirePermission("dataset:view")
   getAnalysisTable(@Param("id") id: string) {

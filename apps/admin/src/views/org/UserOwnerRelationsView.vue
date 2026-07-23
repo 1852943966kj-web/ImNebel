@@ -10,7 +10,14 @@
         </a-button>
       </div>
 
+      <PageStatePanel
+        :state="pageState"
+        @action="showAddModal"
+        @retry="fetchData"
+        @login="handleLogin"
+      >
       <a-table
+        class="product-table"
         :data-source="relationList"
         :columns="columns"
         :loading="loading"
@@ -38,10 +45,11 @@
           <a-empty description="暂无归属关系" />
         </template>
       </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       title="新增归属关系"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -89,13 +97,16 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { del, get, post } from '@/utils/request';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
 interface RelationItem {
   id: string;
@@ -123,12 +134,23 @@ interface FormState {
   validDateRange: [Dayjs, Dayjs] | null;
 }
 
-const loading = ref(false);
+const router = useRouter();
+const loading = ref(true);
+const pageError = ref<unknown>();
 const relationList = ref<RelationItem[]>([]);
 const userOptions = ref<UserOption[]>([]);
 const modalVisible = ref(false);
 const modalLoading = ref(false);
 const formRef = ref();
+const pageState = computed(() => resolvePageState({
+  pending: loading.value,
+  authorized: Boolean(localStorage.getItem('accessToken')),
+  error: pageError.value,
+  itemCount: pagination.total,
+  emptyTitle: '暂无归属关系',
+  emptyDescription: '新增归属关系后，可按区域、门店、经销商、客户或渠道限制数据范围',
+  emptyActionLabel: '新增归属关系',
+}));
 
 const columns = [
   { title: '用户', dataIndex: 'username', key: 'username' },
@@ -175,6 +197,7 @@ async function fetchUsers() {
 
 async function fetchData() {
   loading.value = true;
+  pageError.value = undefined;
   try {
     const result = await get<RelationItem[] | { list: RelationItem[]; total: number }>('/api/admin/user-owner-relations');
     const list = Array.isArray(result) ? result : result.list;
@@ -184,10 +207,15 @@ async function fetchData() {
     }));
     pagination.total = Array.isArray(result) ? result.length : result.total;
   } catch (error) {
+    pageError.value = error;
     message.error(errorMessage(error, '加载归属关系失败'));
   } finally {
     loading.value = false;
   }
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 function handleTableChange(pag: { current: number; pageSize: number }) {
@@ -273,5 +301,9 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin-bottom: 16px;
+}
+
+.user-owner-relations-view {
+  color: var(--product-text-primary);
 }
 </style>

@@ -12,15 +12,19 @@ describe('ExportService row permission integration', () => {
   }
 
   function createAccessRepository<T>(items: T[]) {
+    const matchesValue = (actual: unknown, expected: any) => {
+      if (expected && typeof expected === 'object' && Array.isArray(expected._value)) {
+        return expected._value.includes(actual);
+      }
+      return actual === expected;
+    };
+    const matchesWhere = (item: any, where?: Record<string, unknown>) =>
+      !where || Object.entries(where).every(([key, value]) => matchesValue(item[key], value));
     return {
-      find: jest.fn(async () => items),
+      find: jest.fn(async (options?: any) => items.filter((item: any) => matchesWhere(item, options?.where))),
       findOne: jest.fn(async (options?: any) => {
         if (!options?.where) return items[0] ?? null;
-        return (
-          items.find((item: any) =>
-            Object.entries(options.where).every(([key, value]) => item[key] === value),
-          ) ?? null
-        );
+        return items.find((item: any) => matchesWhere(item, options.where)) ?? null;
       }),
     };
   }
@@ -90,7 +94,7 @@ describe('ExportService row permission integration', () => {
       createAccessRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, allowExport: true, inheritDataRule: false }]) as any,
       createAccessRepository([{ dashboardId: 'dash1', status: CommonStatus.ACTIVE, subjectType: 'user', subjectId: 'u1' }]) as any,
       createAccessRepository([]) as any,
-      createAccessRepository([{ id: 'u1', deptId: 'd1' }]) as any,
+      createAccessRepository([{ id: 'u1', deptId: 'd1', status: CommonStatus.ACTIVE }]) as any,
       createAccessRepository([]) as any,
     );
 
@@ -112,7 +116,7 @@ describe('ExportService row permission integration', () => {
       createAccessRepository([{ dashboardId: 'dash1', publishStatus: DashboardStatus.PUBLISHED, allowExport: true, allowCrossDept: false }]) as any,
       createAccessRepository([{ dashboardId: 'dash1', status: CommonStatus.ACTIVE, subjectType: 'dept', subjectId: 'dept-a' }]) as any,
       createAccessRepository([{ dashboardId: 'dash1', status: CommonStatus.ACTIVE, subjectType: 'user', subjectId: 'u2' }]) as any,
-      createAccessRepository([{ id: 'u2', deptId: 'dept-b' }]) as any,
+      createAccessRepository([{ id: 'u2', deptId: 'dept-b', status: CommonStatus.ACTIVE }]) as any,
       createAccessRepository([]) as any,
     );
 
@@ -147,6 +151,116 @@ describe('ExportService row permission integration', () => {
       where: { id: 'export1', userId: 'u1' },
     });
     expect(result).toEqual(expect.objectContaining({ id: 'export1', userId: 'u1' }));
+  });
+
+  it('revokes export access immediately when the related role is inactive', async () => {
+    const exportRecordRepository = createRepository();
+    const dashboardService = { previewDashboard: jest.fn() };
+    const service = new ExportService(
+      exportRecordRepository as any,
+      dashboardService as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        publishStatus: DashboardStatus.PUBLISHED,
+        allowExport: true,
+      }]) as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        status: CommonStatus.ACTIVE,
+        subjectType: 'role',
+        subjectId: 'role1',
+      }]) as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        status: CommonStatus.ACTIVE,
+        subjectType: 'role',
+        subjectId: 'role1',
+      }]) as any,
+      createAccessRepository([{
+        id: 'u1',
+        deptId: null,
+        status: CommonStatus.ACTIVE,
+      }]) as any,
+      createAccessRepository([{ userId: 'u1', roleId: 'role1' }]) as any,
+      undefined,
+      createAccessRepository([{ id: 'role1', status: CommonStatus.INACTIVE }]) as any,
+    );
+
+    await expect(service.createExportTask('u1', 'dash1', 'xlsx', {})).rejects.toThrow('无权');
+    expect(dashboardService.previewDashboard).not.toHaveBeenCalled();
+    expect(exportRecordRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('allows export access through an active related role', async () => {
+    const exportRecordRepository = createRepository();
+    const dashboardService = {
+      previewDashboard: jest.fn().mockResolvedValue({ dashboardId: 'dash1', components: [] }),
+    };
+    const service = new ExportService(
+      exportRecordRepository as any,
+      dashboardService as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        publishStatus: DashboardStatus.PUBLISHED,
+        allowExport: true,
+      }]) as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        status: CommonStatus.ACTIVE,
+        subjectType: 'role',
+        subjectId: 'role1',
+      }]) as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        status: CommonStatus.ACTIVE,
+        subjectType: 'role',
+        subjectId: 'role1',
+      }]) as any,
+      createAccessRepository([{
+        id: 'u1',
+        deptId: null,
+        status: CommonStatus.ACTIVE,
+      }]) as any,
+      createAccessRepository([{ userId: 'u1', roleId: 'role1' }]) as any,
+      undefined,
+      createAccessRepository([{ id: 'role1', status: CommonStatus.ACTIVE }]) as any,
+    );
+
+    await expect(service.createExportTask('u1', 'dash1', 'xlsx', {})).resolves.toMatchObject({
+      status: SyncTaskStatus.SUCCESS,
+    });
+    expect(dashboardService.previewDashboard).toHaveBeenCalled();
+  });
+
+  it('rejects export access for an inactive user', async () => {
+    const exportRecordRepository = createRepository();
+    const dashboardService = { previewDashboard: jest.fn() };
+    const service = new ExportService(
+      exportRecordRepository as any,
+      dashboardService as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        publishStatus: DashboardStatus.PUBLISHED,
+        allowExport: true,
+      }]) as any,
+      createAccessRepository([{
+        dashboardId: 'dash1',
+        status: CommonStatus.ACTIVE,
+        subjectType: 'user',
+        subjectId: 'u1',
+      }]) as any,
+      createAccessRepository([]) as any,
+      createAccessRepository([{
+        id: 'u1',
+        deptId: null,
+        status: CommonStatus.INACTIVE,
+      }]) as any,
+      createAccessRepository([]) as any,
+    );
+
+    await expect(service.createExportTask('u1', 'dash1', 'xlsx', {})).rejects.toThrow('已停用');
+    expect(dashboardService.previewDashboard).not.toHaveBeenCalled();
+    expect(exportRecordRepository.create).not.toHaveBeenCalled();
   });
 
   it('builds a downloadable file from a successful export record', async () => {
@@ -207,7 +321,7 @@ describe('ExportService row permission integration', () => {
       createAccessRepository([{ dashboardId: 'dash1', publishStatus: 'published', allowExport: true }]) as any,
       createAccessRepository([]) as any,
       createAccessRepository([]) as any,
-      createAccessRepository([{ id: 'u1', deptId: 'd1' }]) as any,
+      createAccessRepository([{ id: 'u1', deptId: 'd1', status: CommonStatus.ACTIVE }]) as any,
       createAccessRepository([]) as any,
     );
 
@@ -238,7 +352,7 @@ describe('ExportService row permission integration', () => {
         },
       ]) as any,
       createAccessRepository([]) as any,
-      createAccessRepository([{ id: 'u1', deptId: 'd1' }]) as any,
+      createAccessRepository([{ id: 'u1', deptId: 'd1', status: CommonStatus.ACTIVE }]) as any,
       createAccessRepository([]) as any,
     );
 

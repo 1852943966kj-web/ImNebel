@@ -3,9 +3,9 @@
     <PageHeader title="行级数据权限" description="按用户、部门、角色或业务归属限制可见数据范围" />
 
     <a-row :gutter="16">
-      <a-col :span="16">
+      <a-col :span="24">
         <a-card :bordered="false">
-          <div class="toolbar">
+          <div class="toolbar product-filter-bar">
             <a-space>
               <a-select
                 v-model:value="selectedDatasetId"
@@ -24,6 +24,14 @@
                   {{ dataset.datasetName }}
                 </a-select-option>
               </a-select>
+              <a-select
+                v-model:value="previewUserId"
+                placeholder="选择预览用户"
+                style="width: 220px"
+                show-search
+                option-filter-prop="label"
+                :options="userSelectOptions"
+              />
               <a-tag v-if="selectedDatasetId" color="blue">
                 {{ fieldOptions.length }} 个可用字段
               </a-tag>
@@ -34,15 +42,14 @@
             </a-button>
           </div>
 
-          <a-alert
-            v-if="!selectedDatasetId"
-            type="info"
-            show-icon
-            message="先选择数据集，再创建行权限规则。没有规则时不限制；有规则但用户不命中时拒绝受控数据。"
-          />
-
+          <PageStatePanel
+            :state="pageState"
+            @action="showAddModal"
+            @retry="retryPage"
+            @login="handleLogin"
+          >
           <a-table
-            v-else
+            class="product-table"
             :data-source="ruleList"
             :columns="columns"
             :loading="loading"
@@ -83,81 +90,14 @@
               <a-empty description="暂无行权限规则" />
             </template>
           </a-table>
+          </PageStatePanel>
         </a-card>
       </a-col>
 
-      <a-col :span="8">
-        <a-card title="权限预览" :bordered="false">
-          <a-form layout="vertical">
-            <a-form-item label="模拟用户">
-              <a-select
-                v-model:value="previewUserId"
-                placeholder="选择用户"
-                show-search
-                option-filter-prop="label"
-              >
-                <a-select-option
-                  v-for="user in userOptions"
-                  :key="user.id"
-                  :value="user.id"
-                  :label="user.username"
-                >
-                  {{ user.username }}（{{ user.userCode }}）
-                </a-select-option>
-              </a-select>
-            </a-form-item>
-            <a-button
-              block
-              type="primary"
-              :loading="previewLoading"
-              :disabled="!selectedDatasetId || !previewUserId"
-              @click="runPreview"
-            >
-              运行权限预览
-            </a-button>
-          </a-form>
-
-          <a-divider />
-          <a-empty v-if="!previewResult" description="选择用户后运行预览" />
-          <div v-else class="preview-result">
-            <a-alert
-              :type="previewResult.denied ? 'error' : 'success'"
-              :message="previewResult.denied ? '当前用户会被拒绝访问受控数据' : '当前用户命中以下限制条件'"
-              show-icon
-            />
-            <div class="preview-block">
-              <div class="preview-title">SQL 条件</div>
-              <a-typography-paragraph copyable>
-                {{ previewResult.whereSql || '无行级限制' }}
-              </a-typography-paragraph>
-            </div>
-            <div class="preview-block">
-              <div class="preview-title">参数</div>
-              <a-tag v-for="(param, index) in previewResult.params" :key="index">
-                {{ param }}
-              </a-tag>
-              <span v-if="!previewResult.params.length" class="muted">无参数</span>
-            </div>
-            <div class="preview-block">
-              <div class="preview-title">命中规则</div>
-              <a-list size="small" :data-source="previewResult.matchedRules">
-                <template #renderItem="{ item }">
-                  <a-list-item>
-                    {{ item.ruleName }}：{{ item.reason }}
-                  </a-list-item>
-                </template>
-                <template #emptyText>
-                  <a-empty description="未命中规则" />
-                </template>
-              </a-list>
-            </div>
-          </div>
-        </a-card>
-      </a-col>
     </a-row>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑行权限规则' : '新增行权限规则'"
       width="720px"
       :confirm-loading="modalLoading"
@@ -173,7 +113,7 @@
           </a-col>
           <a-col :span="6">
             <a-form-item label="作用范围" name="scopeType">
-              <a-select v-model:value="formState.scopeType">
+              <a-select v-model:value="formState.scopeType" @change="handleScopeTypeChange">
                 <a-select-option value="dataset">数据集</a-select-option>
                 <a-select-option value="analysisTable">分析表</a-select-option>
                 <a-select-option value="dashboard">看板</a-select-option>
@@ -190,18 +130,38 @@
 
         <a-row v-if="formState.scopeType !== 'dataset'" :gutter="16">
           <a-col v-if="formState.scopeType === 'analysisTable'" :span="24">
-            <a-form-item label="分析表 ID" name="analysisTableId">
-              <a-input v-model:value="formState.analysisTableId" placeholder="请输入需要生效的分析表 ID" />
+            <a-form-item label="分析表" name="analysisTableId">
+              <a-select
+                v-model:value="formState.analysisTableId"
+                placeholder="搜索并选择分析表"
+                show-search
+                option-filter-prop="label"
+                :options="analysisTableOptions"
+              />
             </a-form-item>
           </a-col>
           <a-col v-if="formState.scopeType === 'dashboard' || formState.scopeType === 'chart'" :span="12">
-            <a-form-item label="看板 ID" name="dashboardId">
-              <a-input v-model:value="formState.dashboardId" placeholder="请输入需要生效的看板 ID" />
+            <a-form-item label="看板" name="dashboardId">
+              <a-select
+                v-model:value="formState.dashboardId"
+                placeholder="搜索并选择看板"
+                show-search
+                option-filter-prop="label"
+                :options="dashboardSelectOptions"
+                @change="handleDashboardSelectionChange"
+              />
             </a-form-item>
           </a-col>
           <a-col v-if="formState.scopeType === 'chart'" :span="12">
-            <a-form-item label="图表组件 ID" name="chartId">
-              <a-input v-model:value="formState.chartId" placeholder="请输入需要生效的图表组件 ID" />
+            <a-form-item label="图表" name="chartId">
+              <a-select
+                v-model:value="formState.chartId"
+                placeholder="搜索并选择图表"
+                show-search
+                option-filter-prop="label"
+                :options="chartOptions"
+                :disabled="!formState.dashboardId"
+              />
             </a-form-item>
           </a-col>
         </a-row>
@@ -353,20 +313,27 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
+import { useRouter } from 'vue-router';
 import type { Dataset, DatasetField, Department } from '@/types/data-center';
 import { getDatasetFields, listDatasets } from '@/services/dataCenter';
+import {
+  getDashboardConfig,
+  listDashboards,
+  listTemplateAnalysisTables,
+} from '@/services/dashboardCenter';
+import type { DashboardSummary } from '@/types/dashboard-center';
 import {
   createRowPermissionRule,
   deleteRowPermissionRule,
   listRowPermissionRules,
-  previewRowPermission,
   updateRowPermissionRule,
-  type RowPermissionPreviewResult,
   type RowPermissionRule,
   type RowPermissionRulePayload,
 } from '@/services/permission';
 import { get } from '@/utils/request';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
 interface UserOption {
   id: string;
@@ -385,6 +352,13 @@ interface RoleOption {
 interface SubjectOption {
   value: string;
   label: string;
+}
+
+interface AnalysisTableOption {
+  id: string;
+  tableName: string;
+  tableCode: string;
+  datasetId?: string;
 }
 
 interface RuleFormState {
@@ -406,21 +380,50 @@ interface RuleFormState {
 }
 
 const selectedDatasetId = ref<string>();
+const router = useRouter();
 const datasetOptions = ref<Dataset[]>([]);
 const fieldOptions = ref<DatasetField[]>([]);
 const userOptions = ref<UserOption[]>([]);
+const userSelectOptions = computed(() => userOptions.value.map((user) => ({
+  value: user.id,
+  label: `${user.username}（${user.userCode}）`,
+})));
 const departmentOptions = ref<Department[]>([]);
 const roleOptions = ref<RoleOption[]>([]);
+const analysisTables = ref<AnalysisTableOption[]>([]);
+const dashboards = ref<DashboardSummary[]>([]);
+const chartOptions = ref<Array<{ value: string; label: string }>>([]);
 const ruleList = ref<RowPermissionRule[]>([]);
 const loading = ref(false);
+const baseOptionsLoading = ref(true);
+const pageError = ref<unknown>();
 const modalVisible = ref(false);
 const modalLoading = ref(false);
 const isEditing = ref(false);
 const editingRuleId = ref<string>();
 const formRef = ref();
 const previewUserId = ref<string>();
-const previewLoading = ref(false);
-const previewResult = ref<RowPermissionPreviewResult | null>(null);
+const pageState = computed(() => {
+  const selected = Boolean(selectedDatasetId.value);
+  return resolvePageState({
+    pending: baseOptionsLoading.value || (selected && loading.value),
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: pageError.value,
+    itemCount: selected ? ruleList.value.length : 0,
+    emptyTitle: selected ? '暂无行权限规则' : '请先选择数据集',
+    emptyDescription: selected
+      ? '没有规则时不限制数据；新增规则后可按用户、组织或业务归属限制范围'
+      : '选择数据集后可创建并预览行级数据权限',
+    emptyActionLabel: selected ? '新增规则' : undefined,
+  });
+});
+
+const analysisTableOptions = computed(() => analysisTables.value
+  .filter((table) => !selectedDatasetId.value || !table.datasetId || table.datasetId === selectedDatasetId.value)
+  .map((table) => ({ value: table.id, label: `${table.tableName}（${table.tableCode}）` })));
+const dashboardSelectOptions = computed(() => dashboards.value
+  .filter((dashboard) => !selectedDatasetId.value || !dashboard.datasetId || dashboard.datasetId === selectedDatasetId.value)
+  .map((dashboard) => ({ value: dashboard.dashboardId, label: dashboard.dashboardName })));
 
 const formState = reactive<RuleFormState>({
   ruleName: '',
@@ -457,7 +460,7 @@ const formRules = {
     {
       validator: async () => {
         if (formState.scopeType === 'analysisTable' && !formState.analysisTableId.trim()) {
-          throw new Error('请输入分析表 ID');
+          throw new Error('请选择分析表');
         }
       },
       trigger: 'blur',
@@ -467,7 +470,7 @@ const formRules = {
     {
       validator: async () => {
         if ((formState.scopeType === 'dashboard' || formState.scopeType === 'chart') && !formState.dashboardId.trim()) {
-          throw new Error('请输入看板 ID');
+          throw new Error('请选择看板');
         }
       },
       trigger: 'blur',
@@ -477,7 +480,7 @@ const formRules = {
     {
       validator: async () => {
         if (formState.scopeType === 'chart' && !formState.chartId.trim()) {
-          throw new Error('请输入图表组件 ID');
+          throw new Error('请选择图表');
         }
       },
       trigger: 'blur',
@@ -525,22 +528,35 @@ const subjectValueOptions = computed<SubjectOption[]>(() => {
 });
 
 async function fetchBaseOptions() {
-  const [datasetResult, usersResult, departmentsResult, rolesResult] = await Promise.all([
-    listDatasets('', undefined, 1, 100),
-    get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=100'),
-    get<{ list: Department[]; total: number }>('/api/admin/departments?pageNo=1&pageSize=100'),
-    get<RoleOption[] | { list: RoleOption[]; total: number }>('/api/admin/roles?pageNo=1&pageSize=100'),
-  ]);
-  datasetOptions.value = datasetResult.list;
-  userOptions.value = usersResult.list;
-  departmentOptions.value = departmentsResult.list;
-  roleOptions.value = Array.isArray(rolesResult) ? rolesResult : rolesResult.list;
+  baseOptionsLoading.value = true;
+  pageError.value = undefined;
+  try {
+    const [datasetResult, usersResult, departmentsResult, rolesResult, analysisTableResult, dashboardResult] = await Promise.all([
+      listDatasets('', undefined, 1, 100),
+      get<{ list: UserOption[]; total: number }>('/api/admin/users?pageNo=1&pageSize=100'),
+      get<{ list: Department[]; total: number }>('/api/admin/departments?pageNo=1&pageSize=100'),
+      get<RoleOption[] | { list: RoleOption[]; total: number }>('/api/admin/roles?pageNo=1&pageSize=100'),
+      listTemplateAnalysisTables(),
+      listDashboards(undefined, undefined, undefined, 1, 500),
+    ]);
+    datasetOptions.value = datasetResult.list;
+    userOptions.value = usersResult.list;
+    departmentOptions.value = departmentsResult.list;
+    roleOptions.value = Array.isArray(rolesResult) ? rolesResult : rolesResult.list;
+    analysisTables.value = analysisTableResult.list;
+    dashboards.value = dashboardResult.list;
+  } catch (error) {
+    pageError.value = error;
+    message.error(errorMessage(error, '加载权限配置选项失败'));
+  } finally {
+    baseOptionsLoading.value = false;
+  }
 }
 
 async function handleDatasetChange() {
   if (!selectedDatasetId.value) return;
   loading.value = true;
-  previewResult.value = null;
+  pageError.value = undefined;
   try {
     const [fields, rules] = await Promise.all([
       getDatasetFields(selectedDatasetId.value),
@@ -549,10 +565,23 @@ async function handleDatasetChange() {
     fieldOptions.value = fields.filter((field) => !field.isHidden);
     ruleList.value = rules;
   } catch (error) {
+    pageError.value = error;
     message.error(errorMessage(error, '加载行权限规则失败'));
   } finally {
     loading.value = false;
   }
+}
+
+function retryPage() {
+  if (selectedDatasetId.value) {
+    void handleDatasetChange();
+    return;
+  }
+  void fetchBaseOptions();
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 function resetForm() {
@@ -580,7 +609,7 @@ function showAddModal() {
   modalVisible.value = true;
 }
 
-function handleEdit(record: RowPermissionRule) {
+async function handleEdit(record: RowPermissionRule) {
   isEditing.value = true;
   editingRuleId.value = record.id;
   formState.ruleName = record.ruleName;
@@ -598,7 +627,38 @@ function handleEdit(record: RowPermissionRule) {
   formState.valueText = serializeFilterValue(record.filter);
   formState.ownerType = record.filter.ownerType;
   formState.attribute = record.filter.attribute;
+  if (record.scope.type === 'chart' && record.scope.dashboardId) {
+    await loadChartOptions(record.scope.dashboardId);
+  }
   modalVisible.value = true;
+}
+
+function handleScopeTypeChange() {
+  formState.analysisTableId = '';
+  formState.dashboardId = '';
+  formState.chartId = '';
+  chartOptions.value = [];
+}
+
+async function handleDashboardSelectionChange(value: string) {
+  formState.chartId = '';
+  chartOptions.value = [];
+  if (formState.scopeType === 'chart' && value) await loadChartOptions(value);
+}
+
+async function loadChartOptions(dashboardId: string) {
+  try {
+    const config = await getDashboardConfig(dashboardId);
+    chartOptions.value = (config.components || [])
+      .filter((component) => Boolean(component.viewConfig))
+      .map((component) => ({
+        value: component.id,
+        label: component.viewConfig?.title || component.name || component.label || '未命名图表',
+      }));
+  } catch (error) {
+    chartOptions.value = [];
+    message.error(errorMessage(error, '加载看板图表失败'));
+  }
 }
 
 function handleSubjectTypeChange() {
@@ -690,55 +750,22 @@ async function handlePreview(record: RowPermissionRule) {
     message.warning('请先选择模拟用户');
     return;
   }
-  await runPreview(record);
-}
-
-async function runPreview(record?: RowPermissionRule) {
-  if (!selectedDatasetId.value || !previewUserId.value) return;
-  previewLoading.value = true;
-  try {
-    const scope = record?.scope;
-    previewResult.value = await previewRowPermission({
+  await router.push({
+    name: 'PermissionPreview',
+    query: {
       userId: previewUserId.value,
       datasetId: selectedDatasetId.value,
-      analysisTableId: scope?.analysisTableId,
-      dashboardId: scope?.dashboardId,
-      chartId: scope?.chartId,
-      tableAlias: 't0',
-      availableFields: buildAvailableFieldCodes(),
-      fieldMap: buildFieldMap(),
-    });
-  } catch (error) {
-    message.error(errorMessage(error, '权限预览失败'));
-  } finally {
-    previewLoading.value = false;
-  }
+      scope: record.scope.type,
+      ...(record.scope.analysisTableId ? { analysisTableId: record.scope.analysisTableId } : {}),
+      ...(record.scope.dashboardId ? { dashboardId: record.scope.dashboardId } : {}),
+      ...(record.scope.chartId ? { chartId: record.scope.chartId } : {}),
+    },
+  });
 }
 
 function fieldLabel(fieldCode: string) {
   if (fieldCode === '__allow_all__') return '全量';
   return fieldOptions.value.find((field) => field.businessFieldCode === fieldCode)?.businessFieldName || fieldCode;
-}
-
-function buildAvailableFieldCodes() {
-  const codes = new Set<string>();
-  for (const field of fieldOptions.value) {
-    if (field.physicalFieldName) codes.add(field.physicalFieldName);
-    if (field.businessFieldCode) codes.add(field.businessFieldCode);
-    if (field.businessFieldName) codes.add(field.businessFieldName);
-  }
-  return [...codes];
-}
-
-function buildFieldMap() {
-  const map: Record<string, string> = {};
-  for (const field of fieldOptions.value) {
-    if (!field.physicalFieldName) continue;
-    map[field.physicalFieldName] = field.physicalFieldName;
-    if (field.businessFieldCode) map[field.businessFieldCode] = field.physicalFieldName;
-    if (field.businessFieldName) map[field.businessFieldName] = field.physicalFieldName;
-  }
-  return map;
 }
 
 function scopeLabel(type: string) {
@@ -753,8 +780,6 @@ function scopeLabel(type: string) {
 
 function subjectLabel(subject: RowPermissionRule['subject']) {
   if (subject.type === 'all' || subject.type === '*') return '所有用户';
-  const options = getSubjectOptions(subject.type);
-  const matched = options.find((item) => item.value === subject.id);
   const typeMap: Record<string, string> = {
     user: '用户',
     dept: '部门',
@@ -764,15 +789,7 @@ function subjectLabel(subject: RowPermissionRule['subject']) {
     'owner:store': '归属门店',
     'owner:dealer': '归属经销商',
   };
-  return `${typeMap[subject.type] || subject.type}：${matched?.label || subject.id}`;
-}
-
-function getSubjectOptions(type: string) {
-  const previous = formState.subjectType;
-  formState.subjectType = type;
-  const options = [...subjectValueOptions.value];
-  formState.subjectType = previous;
-  return options;
+  return `${typeMap[subject.type] || subject.type}：${subject.displayName}`;
 }
 
 function operatorLabel(operator: string) {
@@ -830,26 +847,8 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 
-.preview-result {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.data-rules-view {
+  color: var(--product-text-primary);
 }
 
-.preview-block {
-  padding: 12px;
-  background: #fafafa;
-  border: 1px solid #f0f0f0;
-  border-radius: 6px;
-}
-
-.preview-title {
-  margin-bottom: 8px;
-  color: #5f6b7a;
-  font-size: 12px;
-}
-
-.muted {
-  color: #8c8c8c;
-}
 </style>

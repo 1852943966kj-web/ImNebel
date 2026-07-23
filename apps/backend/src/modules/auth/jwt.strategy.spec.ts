@@ -39,6 +39,9 @@ describe('JwtStrategy permissions', () => {
       { get: jest.fn((key: string) => (key === 'JWT_SECRET' ? 'test-secret' : 'test')) } as any,
     );
     (strategy as any).userRoleRelRepository = createRepository([{ userId: 'u1', roleId: 'r1' }]);
+    (strategy as any).roleRepository = createRepository([
+      { id: 'r1', status: CommonStatus.ACTIVE },
+    ]);
     (strategy as any).rolePermissionRelRepository = createRepository([
       { roleId: 'r1', permissionId: 'p1' },
       { roleId: 'r1', permissionId: 'p2' },
@@ -56,5 +59,30 @@ describe('JwtStrategy permissions', () => {
     });
 
     expect(result.permissionCodes).toEqual(['dashboard:view', 'dashboard:publish']);
+  });
+
+  it('removes function permissions immediately when the related role is inactive', async () => {
+    const strategy = new JwtStrategy(
+      createRepository([{
+        id: 'u1',
+        userCode: 'viewer',
+        username: 'Viewer',
+        deptId: null,
+        adminLevel: 'user',
+        status: CommonStatus.ACTIVE,
+      }]) as any,
+      { get: jest.fn((key: string) => (key === 'JWT_SECRET' ? 'test-secret' : 'test')) } as any,
+    );
+    (strategy as any).userRoleRelRepository = createRepository([{ userId: 'u1', roleId: 'r1' }]);
+    (strategy as any).roleRepository = createRepository([{ id: 'r1', status: CommonStatus.INACTIVE }]);
+    (strategy as any).rolePermissionRelRepository = createRepository([{ roleId: 'r1', permissionId: 'p1' }]);
+    (strategy as any).permissionRepository = createRepository([
+      { id: 'p1', permissionCode: 'dashboard:view', status: CommonStatus.ACTIVE },
+    ]);
+
+    const result = await strategy.validate({ sub: 'u1', username: 'Viewer', adminLevel: 'user' });
+
+    expect(result.permissionCodes).toEqual([]);
+    expect((strategy as any).rolePermissionRelRepository.find).not.toHaveBeenCalled();
   });
 });

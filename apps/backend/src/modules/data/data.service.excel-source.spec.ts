@@ -108,14 +108,32 @@ function createService() {
   const syncTasks = new MemoryRepository<any>();
   const dashboards = new MemoryRepository<any>();
   const ingestion = {
-    ingestRows: jest.fn(async (_datasetId: string, tableName: string, _columns: any[], rows: any[]) => ({
-      table: tableName,
-      rowCount: rows.length,
-    })),
+    ingestRows: jest.fn(async (datasetId: string, tableName: string, _columns: any[], rows: any[]) => {
+      const liveTable = `ds_${datasetId}__${tableName}`;
+      return {
+        datasetId,
+        sourceTableId: tableName,
+        liveTable,
+        stagingTable: `${liveTable}__staging_test`,
+        table: `${liveTable}__staging_test`,
+        rowCount: rows.length,
+      };
+    }),
+    swapStaging: jest.fn(),
+    discardStaging: jest.fn(),
     dropIngestedTables: jest.fn(),
     getIngestedTableName: jest.fn((datasetId: string, tableName: string) => `ds_${datasetId}__${tableName}`),
     getRowCount: jest.fn(async () => 0),
     tableExists: jest.fn(async () => false),
+  };
+  const queryRunner = {
+    connect: jest.fn(),
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    rollbackTransaction: jest.fn(),
+    release: jest.fn(),
+    isTransactionActive: false,
+    manager: {},
   };
   const service = new DataService(
     dataSources as any,
@@ -126,6 +144,12 @@ function createService() {
     syncTasks as any,
     dashboards as any,
     ingestion as any,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { createQueryRunner: jest.fn(() => queryRunner) } as any,
+    { commitDataRevision: jest.fn().mockResolvedValue("1") } as any,
   );
   return { service, dataSources, datasets, fields, syncTasks, ingestion };
 }
@@ -217,7 +241,7 @@ describe("DataService Excel data sources", () => {
   });
 
   it("keeps Excel date-formatted cells as dates instead of serial numbers", async () => {
-    const { service, dataSources, ingestion } = createService();
+    const { service, ingestion } = createService();
     const filePath = writeDateWorkbook();
 
     try {

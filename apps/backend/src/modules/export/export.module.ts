@@ -6,6 +6,7 @@ import {
   DashboardPublishEntity,
   DashboardScopeRuleEntity,
   OperationLogEntity,
+  RoleEntity,
   UserEntity,
   UserRoleRelEntity,
 } from '../../database';
@@ -24,6 +25,7 @@ import { ExportService } from './export.service';
       UserEntity,
       UserRoleRelEntity,
       OperationLogEntity,
+      RoleEntity,
     ]),
   ],
   controllers: [ExportController],

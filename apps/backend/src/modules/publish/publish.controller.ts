@@ -1,9 +1,10 @@
-import { Body, Controller, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { SavePublishConfigDto } from './dto/save-publish-config.dto';
+import { PublishDashboardDto } from './dto/publish-dashboard.dto';
 import { PublishService } from './publish.service';
 
 @UseGuards(JwtAuthGuard, AdminGuard)
@@ -21,6 +22,12 @@ export class PublishController {
   @RequirePermission('dashboard:view')
   getCategories() {
     return this.publishService.getCategories();
+  }
+
+  @Get('api/admin/publish/dashboards')
+  @RequirePermission('dashboard:view')
+  listDashboardPublishSummaries(@Query() query: Record<string, unknown>) {
+    return this.publishService.listDashboardPublishSummaries(query);
   }
 
   @Get('api/admin/dashboards/:id/publish-config')
@@ -41,8 +48,16 @@ export class PublishController {
 
   @Post('api/admin/dashboards/:id/publish')
   @RequirePermission('dashboard:publish')
-  publishDashboard(@Param('id') id: string, @CurrentUser('userId') operatorUserId: string) {
-    return this.publishService.publishDashboard(id, operatorUserId);
+  publishDashboard(
+    @Param('id') id: string,
+    @Body() payload: PublishDashboardDto,
+    @CurrentUser('userId') operatorUserId: string,
+  ) {
+    return this.publishService.publishDashboard(
+      id,
+      operatorUserId,
+      payload.expectedConfigRevision,
+    );
   }
 
   @Post('api/admin/dashboards/:id/offline')

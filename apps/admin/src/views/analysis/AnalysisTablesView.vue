@@ -3,7 +3,7 @@
     <PageHeader title="分析表管理" description="管理所有分析表，支持编辑和删除" />
 
     <a-card :bordered="false">
-      <div class="toolbar">
+      <div class="toolbar product-filter-bar">
         <a-input-search
           v-model:value="searchKeyword"
           placeholder="搜索分析表编码或名称"
@@ -15,43 +15,47 @@
           新增分析表        </a-button>
       </div>
 
-      <a-table
-        :data-source="tableList"
-        :columns="columns"
-        :loading="loading"
-        :pagination="pagination"
-        row-key="id"
-        @change="handleTableChange"
+      <PageStatePanel
+        :state="pageState"
+        @action="handleEmptyAction"
+        @retry="fetchData"
+        @login="handleLogin"
       >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'chartCount'">
-            {{ getChartCount(record) }}
+        <a-table
+          class="product-table"
+          :data-source="tableList"
+          :columns="columns"
+          :pagination="pagination"
+          row-key="id"
+          @change="handleTableChange"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'chartCount'">
+              {{ getChartCount(record) }}
+            </template>
+            <template v-if="column.key === 'createdAt'">
+              {{ formatLocalDateTime(record.createdAt) }}
+            </template>
+            <template v-if="column.key === 'status'">
+              <a-tag :color="analysisStatusMeta(record.status).color">
+                {{ analysisStatusMeta(record.status).label }}
+              </a-tag>
+            </template>
+            <template v-if="column.key === 'action'">
+              <a-space>
+                <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
+                <a-popconfirm title="确定删除该分析表?" @confirm="handleDelete(record)">
+                  <a-button type="link" size="small" danger>删除</a-button>
+                </a-popconfirm>
+              </a-space>
+            </template>
           </template>
-          <template v-if="column.key === 'createdAt'">
-            {{ formatLocalDateTime(record.createdAt) }}
-          </template>
-          <template v-if="column.key === 'status'">
-            <a-tag :color="analysisStatusMeta(record.status).color">
-              {{ analysisStatusMeta(record.status).label }}
-            </a-tag>
-          </template>
-          <template v-if="column.key === 'action'">
-            <a-space>
-              <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
-              <a-popconfirm title="确定删除该分析表?" @confirm="handleDelete(record)">
-                <a-button type="link" size="small" danger>删除</a-button>
-              </a-popconfirm>
-            </a-space>
-          </template>
-        </template>
-        <template #emptyText>
-          <a-empty description="暂无分析表" />
-        </template>
-      </a-table>
+        </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       title="新增分析表"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -80,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
@@ -88,10 +92,14 @@ import { get, post, del } from '@/utils/request';
 import { countCharts } from '@/utils/analysisFlow';
 import { formatLocalDateTime } from '@/utils/fieldFormat';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
 const router = useRouter();
-const loading = ref(false);
+const loading = ref(true);
 const searchKeyword = ref('');
+const appliedSearchKeyword = ref('');
+const listError = ref<unknown>();
 
 interface AnalysisTable {
   id: string;
@@ -121,6 +129,19 @@ interface DatasetOption {
 
 const tableList = ref<AnalysisTable[]>([]);
 const datasetOptions = ref<DatasetOption[]>([]);
+const pageState = computed(() => {
+  const hasActiveQuery = appliedSearchKeyword.value.length > 0;
+  return resolvePageState({
+    pending: loading.value,
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: listError.value,
+    itemCount: pagination.total,
+    hasActiveQuery,
+    emptyTitle: hasActiveQuery ? '未找到匹配的分析表' : '暂无分析表',
+    emptyDescription: hasActiveQuery ? '请调整搜索关键词后重试' : '创建分析表后即可配置分析步骤和图表',
+    emptyActionLabel: hasActiveQuery ? '清除搜索' : '新增分析表',
+  });
+});
 
 const columns = [
   { title: '编码', dataIndex: 'tableCode', key: 'tableCode' },
@@ -166,6 +187,8 @@ const formRules = {
 
 async function fetchData() {
   loading.value = true;
+  listError.value = undefined;
+  appliedSearchKeyword.value = searchKeyword.value.trim();
   try {
     const params = new URLSearchParams();
     params.set('pageNo', String(pagination.current));
@@ -177,10 +200,24 @@ async function fetchData() {
     tableList.value = result.list;
     pagination.total = result.total;
   } catch (error) {
+    listError.value = error;
     message.error('加载分析表列表失败');
   } finally {
     loading.value = false;
   }
+}
+
+function handleEmptyAction() {
+  if (appliedSearchKeyword.value) {
+    searchKeyword.value = '';
+    void fetchData();
+    return;
+  }
+  showAddModal();
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 async function fetchDatasets() {
@@ -277,5 +314,9 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   margin-bottom: 16px;
+}
+
+.analysis-tables-view {
+  color: var(--product-text-primary);
 }
 </style>

@@ -8,6 +8,9 @@ export class DashboardPublishEntity extends AppBaseEntity {
   @Column({ name: 'dashboard_id', type: 'bigint' })
   dashboardId!: string;
 
+  @Column({ name: 'active_publish_revision', type: 'bigint', nullable: true })
+  activePublishRevision!: string | null;
+
   @Column({ name: 'catalog_id', type: 'bigint', nullable: true })
   catalogId!: string | null;
 

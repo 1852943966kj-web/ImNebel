@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const sources = Object.fromEntries(await Promise.all(Object.entries({
+  analysis: 'apps/admin/src/views/analysis/AnalysisTableEditorView.vue',
+  editor: 'apps/admin/src/editor-components/chart/Component.vue',
+  editorCanvas: 'apps/admin/src/editor-components/canvas/EditorComponent.vue',
+  editorPage: 'apps/admin/src/views/dashboard-center/DashboardEditorView.vue',
+  preview: 'apps/admin/src/views/dashboard-center/DashboardPreviewView.vue',
+  previewCanvas: 'apps/admin/src/views/dashboard-center/DashboardCanvasRenderer.vue',
+  templatePreview: 'apps/admin/src/views/dashboard-center/template-market/DashboardTemplatePreview.vue',
+  portal: 'apps/portal/src/views/portal/PortalDashboardView.vue',
+  renderer: 'apps/shared/components/RuntimeChartRenderer.vue',
+}).map(async ([name, path]) => [name, await readFile(path, 'utf8')])));
+
+for (const name of ['analysis', 'editor', 'portal']) {
+  assert.match(sources[name], /RuntimeChartRenderer/, `${name} must use RuntimeChartRenderer`);
+  assert.doesNotMatch(sources[name], /buildAxisChartOption|buildRuntimeChartOption/, `${name} must not build chart options outside the shared renderer`);
+}
+assert.match(sources.renderer, /theme:\s*DashboardThemeRuntime/);
+assert.match(sources.renderer, /container:\s*RuntimeChartContainer/);
+assert.match(sources.renderer, /ref="plotRef"/, '共享 renderer 必须观测真实 plot 布局尺寸');
+assert.match(sources.renderer, /new ResizeObserver/, '共享 renderer 必须在 autoresize 后重建尺寸相关 option');
+assert.match(sources.renderer, /contentRect\.width/, '共享 renderer 必须读取未变换的 ResizeObserver contentRect 宽度');
+assert.match(sources.renderer, /contentRect\.height/, '共享 renderer 必须读取未变换的 ResizeObserver contentRect 高度');
+assert.match(sources.renderer, /observedPlotSize/, '共享 renderer 必须把观测尺寸纳入 chart option 计算依赖');
+assert.doesNotMatch(sources.renderer, /getBoundingClientRect\(\)/, '共享 renderer 不得把变换后的 DOMRect 作为逻辑图表尺寸');
+assert.match(sources.renderer, /const tokens = computed\(\(\) => props\.theme\.tokens\)/);
+assert.match(sources.renderer, /class="runtime-chart-title"/, 'shared renderer must own the single visible title');
+assert.match(sources.renderer, /axisFontSize\s*=\s*Math\.max\(12,\s*Math\.min\(16,/, 'presentation axis labels must be capped to avoid crowding small business charts');
+assert.match(sources.renderer, /labelFontSize\s*=\s*Math\.max\(12,\s*Math\.min\(14,/, 'presentation data labels must be capped to avoid crowding small business charts');
+
+assert.match(sources.editorPage, /:theme-runtime="editorThemeRuntime"/, 'editor page must pass one page runtime into canvas components');
+assert.match(sources.editorCanvas, /themeRuntime:\s*DashboardThemeRuntime/, 'editor canvas wrapper must receive the page runtime');
+assert.match(sources.editorCanvas, /deriveDashboardComponentThemeRuntime/, 'editor component chrome must derive overrides from the page runtime');
+assert.match(sources.editor, /themeRuntime:\s*DashboardThemeRuntime/, 'editor chart must receive a derived runtime');
+assert.doesNotMatch(sources.editor, /resolveDashboardThemeRuntime/, 'editor chart must not resolve theme state independently');
+
+assert.match(sources.preview, /const previewThemeRuntime = computed/, 'management preview must resolve one page runtime');
+assert.match(sources.preview, /:theme-runtime="previewThemeRuntime"/, 'management preview must pass the page runtime into the canvas renderer');
+assert.match(sources.previewCanvas, /themeRuntime:\s*DashboardThemeRuntime/, 'management canvas must receive the page runtime');
+assert.match(sources.previewCanvas, /deriveDashboardComponentThemeRuntime/, 'management canvas must derive component overrides from the page runtime');
+assert.doesNotMatch(sources.previewCanvas, /resolveDashboardRenderTokens/, 'management canvas must not independently resolve wrapper tokens');
+assert.match(sources.templatePreview, /const pageThemeRuntime = computed/, 'template preview must resolve one page runtime');
+assert.match(sources.templatePreview, /:theme-runtime="pageThemeRuntime"/, 'template preview must pass the page runtime to the canvas renderer');
+for (const [name, source] of [
+  ['editor page', sources.editorPage],
+  ['management preview', sources.preview],
+  ['template preview', sources.templatePreview],
+  ['portal', sources.portal],
+]) {
+  assert.match(
+    source,
+    /(?:editor|preview|page|portal)ThemeRuntime = computed\(\(\) => resolveDashboardThemeRuntime\(\{[\s\S]*dashboardOverrides:/,
+    `${name} must include page-level dashboard visual overrides in its base runtime`,
+  );
+}
+
+assert.match(sources.portal, /const portalThemeRuntime = computed/, 'portal must resolve one published page runtime');
+assert.match(sources.portal, /deriveDashboardComponentThemeRuntime\(\s*portalThemeRuntime\.value/, 'portal components must derive from the published page runtime');
+assert.doesNotMatch(
+  sources.portal.match(/function componentTheme[\s\S]*?\n\}/)?.[0] || '',
+  /resolveDashboardThemeRuntime/,
+  'portal componentTheme must not re-resolve theme id or snapshot per component',
+);
+
+const outdir = resolve('.tmp-runtime-chart-text-visibility-test');
+const outfile = resolve(outdir, 'runtime.mjs');
+await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+await build({
+  stdin: {
+    resolveDir: resolve('.'),
+    sourcefile: 'runtime-chart-text-visibility-entry.ts',
+    contents: `
+      export { buildRuntimeChartOption } from './apps/shared/chartRuntimeOption.ts';
+      export { deriveDashboardComponentThemeRuntime, resolveDashboardThemeRuntime } from './apps/shared/dashboardThemeRuntime.ts';
+    `,
+  },
+  outfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+
+const {
+  buildRuntimeChartOption,
+  deriveDashboardComponentThemeRuntime,
+  resolveDashboardThemeRuntime,
+} = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+
+const pageRuntime = resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-mist-light' });
+const sameRuntime = deriveDashboardComponentThemeRuntime(pageRuntime);
+assert.equal(sameRuntime.fingerprint, pageRuntime.fingerprint, 'no component overrides must preserve page fingerprint');
+assert.deepEqual(sameRuntime, pageRuntime);
+
+const overriddenRuntime = deriveDashboardComponentThemeRuntime(pageRuntime, {
+  component: { background: '#F8FAFC', border: '#315A72', borderWidth: 2, radius: 4 },
+  barRadius: 2,
+});
+assert.equal(overriddenRuntime.id, pageRuntime.id);
+assert.equal(overriddenRuntime.layoutMode, pageRuntime.layoutMode);
+assert.equal(overriddenRuntime.canvas.backgroundImage, pageRuntime.canvas.backgroundImage);
+assert.equal(overriddenRuntime.tokens.surface.component, '#F8FAFC');
+assert.equal(overriddenRuntime.component.border, '#315A72');
+assert.equal(overriddenRuntime.component.borderWidth, 2);
+assert.equal(overriddenRuntime.tokens.chart.bar.radius, 2);
+assert.notEqual(overriddenRuntime.fingerprint, pageRuntime.fingerprint);
+
+const borderedPageRuntime = resolveDashboardThemeRuntime({
+  layoutMode: 'business',
+  themeId: 'business-mist-light',
+  dashboardOverrides: {
+    component: { border: '#315A72', borderWidth: 3, radius: 4 },
+  },
+});
+assert.equal(borderedPageRuntime.component.borderWidth, 3);
+assert.equal(borderedPageRuntime.component.border, '#315A72');
+const inheritedChartRuntime = deriveDashboardComponentThemeRuntime(borderedPageRuntime);
+const inheritedFilterRuntime = deriveDashboardComponentThemeRuntime(borderedPageRuntime);
+assert.equal(inheritedChartRuntime.fingerprint, borderedPageRuntime.fingerprint);
+assert.equal(inheritedFilterRuntime.fingerprint, borderedPageRuntime.fingerprint);
+assert.equal(inheritedChartRuntime.component.borderWidth, inheritedFilterRuntime.component.borderWidth);
+
+const rows = Array.from({ length: 6 }, (_, index) => ({
+  owner: `负责人${index + 1}`,
+  sales: 80 + index * 10,
+  rate: 60 + index * 5,
+}));
+const spec = {
+  id: 'four-surface-combo',
+  version: 2,
+  chartType: 'combo',
+  title: '销售目标完成情况',
+  dataSource: { kind: 'analysis', analysisTableId: '1' },
+  dimensions: [{ id: 'owner', field: 'owner', displayName: '负责人' }],
+  measures: [
+    { id: 'sales', kind: 'value', field: 'sales', displayName: '目标', aggregation: 'SUM', format: { decimalPlaces: 0 } },
+    { id: 'rate', kind: 'value', field: 'rate', displayName: '完成率', aggregation: 'AVG', format: { unitSuffix: '%', decimalPlaces: 0 } },
+  ],
+  encodings: { x: ['owner'], y: ['sales', 'rate'], bar: ['sales'], line: ['rate'] },
+  visual: { themeRole: 'panel' },
+  interaction: { tooltip: true, legend: true, clickBehavior: 'none' },
+};
+const result = {
+  state: 'ready',
+  rows,
+  categories: rows.map((row) => row.owner),
+  series: [],
+  diagnostics: [],
+  sourceFingerprint: 'four-surface-fixture',
+};
+const option = buildRuntimeChartOption({
+  spec,
+  result,
+  theme: pageRuntime,
+  container: { width: 560, height: 340, role: 'panel', density: 'normal', renderScale: 1 },
+});
+
+assert.equal(option.title.show, false, 'ECharts title must stay disabled because the shared DOM title owns it');
+assert.equal(option.xAxis.axisLabel.show, true, 'horizontal axis labels must remain enabled');
+assert.equal(option.xAxis.data.length, 6, 'all small-category axis values must remain in the option');
+assert.equal(option.yAxis[0].axisLabel.show, true, 'left value-axis labels must remain enabled');
+assert.equal(option.yAxis[1].axisLabel.show, true, 'right value-axis labels must remain enabled');
+assert.equal(option.series.every((series) => series.label.show), true, 'small-category data labels must remain visible');
+assert.equal(option.legend.data.length, 2, 'multi-series legend must remain visible');
+assert.equal(option.backgroundColor, 'transparent', 'plot background must blend into the themed component');
+assert.equal(option.series[0].itemStyle.shadowBlur || 0, 0, 'business mist light charts must not keep command-screen bar glow');
+assert.equal(option.series[1].lineStyle.shadowBlur || 0, 0, 'business mist light charts must not keep command-screen line glow');
+assert.equal(option.series[1].areaStyle.opacity <= 0.06, true, 'business mist light line area must stay airy on white backgrounds');
+
+const whiteRuntime = resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-management-light' });
+const whiteOption = buildRuntimeChartOption({
+  spec,
+  result,
+  theme: whiteRuntime,
+  container: { width: 560, height: 340, role: 'panel', density: 'normal', renderScale: 1 },
+});
+assert.equal(whiteOption.series[0].itemStyle.shadowBlur || 0, 0, 'pure white business charts must not use dark-scene bar glow');
+assert.equal(whiteOption.series[1].lineStyle.shadowBlur || 0, 0, 'pure white business charts must not use dark-scene line glow');
+assert.equal(whiteOption.series[1].areaStyle.opacity <= 0.06, true, 'pure white business charts must keep line area light');
+assert.notDeepEqual(
+  whiteOption.series[0].itemStyle.color,
+  whiteOption.series[1].itemStyle.color,
+  'pure white business charts must keep sales and target visually distinguishable',
+);
+
+const hiddenLabelOption = buildRuntimeChartOption({
+  spec: {
+    ...spec,
+    visual: {
+      ...spec.visual,
+      showLabel: false,
+      label: { visible: false },
+    },
+  },
+  result,
+  theme: pageRuntime,
+  container: { width: 560, height: 340, role: 'panel', density: 'normal', renderScale: 1 },
+});
+assert.equal(
+  hiddenLabelOption.series.every((series) => series.label.show === false),
+  true,
+  'runtime must honor an explicit nested label.visible=false setting',
+);
+
+await rm(outdir, { recursive: true, force: true });
+console.log('runtime chart text visibility and four-surface parity tests passed');

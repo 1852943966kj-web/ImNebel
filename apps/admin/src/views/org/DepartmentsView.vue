@@ -2,6 +2,12 @@
   <div class="departments-view">
     <PageHeader title="部门管理" description="管理组织架构中的部门信息" />
 
+    <PageStatePanel
+      :state="pageState"
+      @action="showAddModal"
+      @retry="fetchData"
+      @login="handleLogin"
+    >
     <a-row :gutter="16">
       <a-col :span="6">
         <a-card title="部门结构" :bordered="false">
@@ -28,6 +34,7 @@
           </div>
 
           <a-table
+            class="product-table"
             :data-source="deptList"
             :columns="columns"
             :loading="loading"
@@ -62,9 +69,10 @@
         </a-card>
       </a-col>
     </a-row>
+    </PageStatePanel>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑部门' : '新增部门'"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -92,19 +100,33 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import type { Department } from '@/types/data-center';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 import { del, get, post, put, patch } from '@/utils/request';
 
-const loading = ref(false);
+const router = useRouter();
+const loading = ref(true);
+const pageError = ref<unknown>();
 const allDeptList = ref<Department[]>([]);
 const deptList = ref<Department[]>([]);
 const deptTreeData = ref<any[]>([]);
 const selectedDeptKeys = ref<string[]>([]);
 const selectedDeptName = ref('');
+const pageState = computed(() => resolvePageState({
+  pending: loading.value,
+  authorized: Boolean(localStorage.getItem('accessToken')),
+  error: pageError.value,
+  itemCount: allDeptList.value.length,
+  emptyTitle: '暂无部门',
+  emptyDescription: '新增首个部门后即可建立组织层级和用户归属',
+  emptyActionLabel: '新增部门',
+}));
 
 const columns = [
   { title: '部门编码', dataIndex: 'deptCode', key: 'deptCode' },
@@ -157,16 +179,22 @@ function buildTreeData(list: Department[]): any[] {
 
 async function fetchData() {
   loading.value = true;
+  pageError.value = undefined;
   try {
     const result = await get<{ list: Department[]; total: number }>('/api/admin/departments?pageNo=1&pageSize=100');
     allDeptList.value = result.list;
     deptTreeData.value = buildTreeData(result.list);
     applyDeptFilter();
   } catch (error) {
+    pageError.value = error;
     message.error('操作失败');
   } finally {
     loading.value = false;
   }
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 function handleTreeSelect(selectedKeys: any[]) {
@@ -288,6 +316,10 @@ onMounted(() => {
 }
 
 .selected-hint {
-  color: #595959;
+  color: var(--product-text-secondary);
+}
+
+.departments-view {
+  color: var(--product-text-primary);
 }
 </style>

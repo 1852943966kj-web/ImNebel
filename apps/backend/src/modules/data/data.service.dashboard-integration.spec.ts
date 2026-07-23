@@ -4,6 +4,9 @@ import * as path from 'path';
 import * as XLSX from 'xlsx';
 import { Client } from 'pg';
 import { DataService } from './data.service';
+import { KeyringSecretKeyProvider } from '../security/secret-protection/secret-key.provider';
+import { SecretProtectionService } from '../security/secret-protection/secret-protection.service';
+import { isSecretEnvelope } from '../security/secret-protection/secret-protection.types';
 import { CommonStatus, DatasetStatus } from '../../database';
 
 jest.mock('pg', () => ({
@@ -92,12 +95,36 @@ function createService() {
   const syncTasks = new MemoryRepository<any>();
   const dashboards = new MemoryRepository<any>();
   const ingestion = {
-    ingestRows: jest.fn(async () => ({ rowCount: 0 })),
+    ingestRows: jest.fn(async (datasetId: string, tableName: string, _columns: any[], rows: any[]) => {
+      const liveTable = `ds_${datasetId}__${tableName}`;
+      return {
+        datasetId,
+        sourceTableId: tableName,
+        liveTable,
+        stagingTable: `${liveTable}__staging_test`,
+        table: `${liveTable}__staging_test`,
+        rowCount: rows.length,
+      };
+    }),
+    swapStaging: jest.fn(),
+    discardStaging: jest.fn(),
     dropIngestedTables: jest.fn(),
     getIngestedTableName: jest.fn((datasetId: string, tableName: string) => `ds_${datasetId}__${tableName}`),
     getRowCount: jest.fn(async () => 0),
     tableExists: jest.fn(async () => false),
   };
+  const queryRunner = {
+    connect: jest.fn(),
+    startTransaction: jest.fn(),
+    commitTransaction: jest.fn(),
+    rollbackTransaction: jest.fn(),
+    release: jest.fn(),
+    isTransactionActive: false,
+    manager: {},
+  };
+  const secretProtection = new SecretProtectionService(
+    new KeyringSecretKeyProvider({ v1: Buffer.alloc(32, 9) }, 'v1'),
+  );
   const service = new DataService(
     dataSources as any,
     datasets as any,
@@ -107,8 +134,15 @@ function createService() {
     syncTasks as any,
     dashboards as any,
     ingestion as any,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { createQueryRunner: jest.fn(() => queryRunner) } as any,
+    { commitDataRevision: jest.fn().mockResolvedValue('1') } as any,
+    secretProtection,
   );
-  return { service, dataSources, datasets, fields, dashboards, ingestion };
+  return { service, dataSources, datasets, fields, dashboards, ingestion, secretProtection };
 }
 
 function writeWorkbook(rows: Array<Record<string, unknown>>): string {
@@ -157,21 +191,21 @@ describe('DataService data source secret handling', () => {
   });
 
   it('keeps the stored password when an update submits the redacted placeholder', async () => {
-    const { service, dataSources } = createService();
-    await dataSources.save({
+    const { service, dataSources, secretProtection } = createService();
+    const created = await service.createDataSource({
       sourceCode: 'pg_sales',
       sourceName: 'PG Sales',
       sourceType: 'postgres',
       connectionMode: 'direct',
       syncMode: 'manual',
-      configJson: {
+      config: {
         host: '127.0.0.1',
         user: 'bi_user',
         password: 'plain-secret',
       },
-    });
+    } as any);
 
-    await service.updateDataSource('1', {
+    await service.updateDataSource(created.id, {
       config: {
         host: '10.0.0.2',
         user: 'bi_user',
@@ -179,7 +213,11 @@ describe('DataService data source secret handling', () => {
       },
     } as any);
 
-    expect(dataSources.rows[0].configJson).toEqual({
+    expect(isSecretEnvelope(dataSources.rows[0].configJson.password)).toBe(true);
+    expect(JSON.stringify(dataSources.rows[0].configJson)).not.toContain('plain-secret');
+    await expect(secretProtection.revealSensitiveValues(dataSources.rows[0].configJson, {
+      scope: 'data-source:pg_sales',
+    })).resolves.toEqual({
       host: '10.0.0.2',
       user: 'bi_user',
       password: 'plain-secret',
@@ -220,10 +258,56 @@ describe('DataService dashboard integration', () => {
 
     expect(result[0]).toEqual(expect.objectContaining({
       displayFormat: 'YYYY-MM-DD',
-      numberFormat: '0,0.00',
+      numberFormat: null,
     }));
     expect(fields.rows[0].displayFormat).toBe('YYYY-MM-DD');
-    expect(fields.rows[0].numberFormat).toBe('0,0.00');
+    expect(fields.rows[0].numberFormat).toBeNull();
+  });
+
+  it('clears numeric formatting and aggregation when a governed field becomes text', async () => {
+    const { service, datasets, fields } = createService();
+    const dataset = await datasets.save({
+      datasetCode: 'target_dataset',
+      datasetName: 'Target Dataset',
+      sourceId: '1',
+      status: DatasetStatus.ACTIVE,
+    });
+    const field = await fields.save({
+      datasetId: dataset.id,
+      physicalFieldName: '商品ID',
+      businessFieldCode: '商品ID',
+      businessFieldName: '商品ID',
+      sourceTableName: '商品标签库',
+      fieldType: 'DECIMAL',
+      isAggregatable: true,
+      defaultAggType: 'SUM',
+      displayFormat: null,
+      numberFormat: '0,0.00',
+    });
+
+    const result = await service.updateDatasetFields(dataset.id, {
+      fields: [
+        {
+          fieldId: field.id,
+          fieldType: 'STRING',
+          isGroupable: false,
+          isAggregatable: false,
+          defaultAggType: null,
+          displayFormat: null,
+          numberFormat: null,
+        },
+      ],
+    } as any);
+
+    expect(result[0]).toEqual(expect.objectContaining({
+      fieldType: 'STRING',
+      isAggregatable: false,
+      defaultAggType: null,
+      displayFormat: null,
+      numberFormat: null,
+    }));
+    expect(fields.rows[0].defaultAggType).toBeNull();
+    expect(fields.rows[0].numberFormat).toBeNull();
   });
 
   it('turns an Excel upload into an active dataset with fields and ingested rows', async () => {

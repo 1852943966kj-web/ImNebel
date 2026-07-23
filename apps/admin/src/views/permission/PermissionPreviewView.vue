@@ -3,7 +3,8 @@
     <PageHeader title="行权限预览" description="按模拟用户、数据集和作用范围验证行级数据权限是否生效" />
 
     <a-card :bordered="false">
-      <a-form class="preview-form" layout="vertical">
+      <PageStatePanel :state="pageState" @retry="retryPage" @login="handleLogin">
+      <a-form class="preview-form product-filter-bar" layout="vertical">
         <a-row :gutter="16">
           <a-col :xs="24" :md="8">
             <a-form-item label="模拟用户">
@@ -12,16 +13,8 @@
                 placeholder="请选择用户"
                 show-search
                 option-filter-prop="label"
-              >
-                <a-select-option
-                  v-for="user in userOptions"
-                  :key="user.id"
-                  :value="user.id"
-                  :label="user.username"
-                >
-                  {{ user.username }}{{ user.userCode ? ` (${user.userCode})` : '' }}
-                </a-select-option>
-              </a-select>
+                :options="userSelectOptions"
+              />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :md="8">
@@ -31,22 +24,14 @@
                 placeholder="请选择数据集"
                 show-search
                 option-filter-prop="label"
+                :options="datasetSelectOptions"
                 @change="handleDatasetChange"
-              >
-                <a-select-option
-                  v-for="dataset in datasetOptions"
-                  :key="dataset.id"
-                  :value="dataset.id"
-                  :label="dataset.datasetName"
-                >
-                  {{ dataset.datasetName }}
-                </a-select-option>
-              </a-select>
+              />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :md="8">
             <a-form-item label="作用范围">
-              <a-select v-model:value="scopeType">
+              <a-select v-model:value="scopeType" @change="handleScopeTypeChange">
                 <a-select-option value="dataset">数据集</a-select-option>
                 <a-select-option value="analysisTable">分析表</a-select-option>
                 <a-select-option value="dashboard">看板</a-select-option>
@@ -58,8 +43,14 @@
 
         <a-row :gutter="16">
           <a-col v-if="scopeType === 'analysisTable'" :xs="24" :md="8">
-            <a-form-item label="分析表 ID">
-              <a-input v-model:value="analysisTableId" placeholder="可选，用于验证分析表范围规则" />
+            <a-form-item label="分析表">
+              <a-select
+                v-model:value="analysisTableId"
+                placeholder="搜索并选择分析表"
+                show-search
+                option-filter-prop="label"
+                :options="analysisTableOptions"
+              />
             </a-form-item>
           </a-col>
           <a-col v-if="scopeType === 'dashboard' || scopeType === 'chart'" :xs="24" :md="8">
@@ -70,21 +61,21 @@
                 allow-clear
                 show-search
                 option-filter-prop="label"
-              >
-                <a-select-option
-                  v-for="dashboard in dashboardOptions"
-                  :key="dashboard.id"
-                  :value="dashboard.id"
-                  :label="dashboard.dashboardName"
-                >
-                  {{ dashboard.dashboardName }}
-                </a-select-option>
-              </a-select>
+                :options="dashboardSelectOptions"
+                @change="handleDashboardChange"
+              />
             </a-form-item>
           </a-col>
           <a-col v-if="scopeType === 'chart'" :xs="24" :md="8">
-            <a-form-item label="图表 ID">
-              <a-input v-model:value="chartId" placeholder="请输入图表组件 ID" />
+            <a-form-item label="图表">
+              <a-select
+                v-model:value="chartId"
+                placeholder="搜索并选择图表"
+                show-search
+                option-filter-prop="label"
+                :options="chartOptions"
+                :disabled="!dashboardId"
+              />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :md="8">
@@ -110,22 +101,23 @@
 
       <a-empty v-if="!previewResult" class="empty-state" description="请选择用户和数据集后运行预览" />
 
-      <div v-else class="result-grid">
-        <a-card :bordered="false" class="result-card">
+      <div v-else class="result-grid" aria-live="polite">
+        <section class="result-panel">
           <a-statistic
-            title="访问判断"
-            :value="previewResult.denied ? '拒绝' : '允许'"
-            :value-style="{ color: previewResult.denied ? '#cf1322' : '#3f8600' }"
+            title="权限状态"
+            :value="previewStatusLabel"
+            :value-style="previewStatusStyle"
           />
           <a-alert
             class="result-alert"
-            :type="previewResult.denied ? 'error' : 'success'"
-            :message="previewResult.denied ? '当前用户未命中可用规则，受控数据会被拒绝' : '当前用户命中以下行权限规则'"
+            :type="previewAlertType"
+            :message="previewResult.message"
             show-icon
           />
-        </a-card>
+        </section>
 
-        <a-card title="SQL 条件" :bordered="false" class="result-card">
+        <section class="result-panel">
+          <h2>SQL 条件</h2>
           <a-typography-paragraph copyable>
             {{ previewResult.whereSql || '无行级限制' }}
           </a-typography-paragraph>
@@ -134,34 +126,44 @@
             <a-tag v-for="(param, index) in previewResult.params" :key="index">{{ param }}</a-tag>
             <span v-if="previewResult.params.length === 0" class="muted">无参数</span>
           </div>
-        </a-card>
+        </section>
 
-        <a-card title="命中规则" :bordered="false" class="result-card wide">
+        <section class="result-panel wide">
+          <h2>命中规则</h2>
           <a-list size="small" :data-source="previewResult.matchedRules">
             <template #renderItem="{ item }">
               <a-list-item>
-                <a-list-item-meta :title="item.ruleName" :description="item.reason" />
+                <a-list-item-meta :title="item.name" :description="item.reason" />
               </a-list-item>
             </template>
             <template #emptyText>
               <a-empty description="未命中规则" />
             </template>
           </a-list>
-        </a-card>
+        </section>
       </div>
+      </PageStatePanel>
     </a-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { message } from 'ant-design-vue';
+import { useRoute, useRouter } from 'vue-router';
 import type { Dataset, DatasetField } from '@/types/data-center';
 import { getDatasetFields, listDatasets } from '@/services/dataCenter';
-import { listDashboards } from '@/services/dashboardCenter';
+import {
+  getDashboardConfig,
+  listDashboards,
+  listTemplateAnalysisTables,
+} from '@/services/dashboardCenter';
 import { previewRowPermission, type RowPermissionPreviewResult } from '@/services/permission';
+import type { DashboardSummary } from '@/types/dashboard-center';
 import { get } from '@/utils/request';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
 interface UserOption {
   id: string;
@@ -169,11 +171,15 @@ interface UserOption {
   username: string;
 }
 
-interface DashboardOption {
+interface AnalysisTableOption {
   id: string;
-  dashboardName: string;
+  tableName: string;
+  tableCode: string;
+  datasetId?: string;
 }
 
+const route = useRoute();
+const router = useRouter();
 const selectedUserId = ref<string>();
 const selectedDatasetId = ref<string>();
 const scopeType = ref<'dataset' | 'analysisTable' | 'dashboard' | 'chart'>('dataset');
@@ -182,28 +188,92 @@ const dashboardId = ref<string>();
 const chartId = ref('');
 const previewLoading = ref(false);
 const previewResult = ref<RowPermissionPreviewResult | null>(null);
+const optionsLoading = ref(true);
+const pageError = ref<unknown>();
 
 const userOptions = ref<UserOption[]>([]);
 const datasetOptions = ref<Dataset[]>([]);
-const dashboardOptions = ref<DashboardOption[]>([]);
+const dashboardOptions = ref<DashboardSummary[]>([]);
+const analysisTables = ref<AnalysisTableOption[]>([]);
+const chartOptions = ref<Array<{ value: string; label: string }>>([]);
 const fieldOptions = ref<DatasetField[]>([]);
+const pageState = computed(() => resolvePageState({
+  pending: optionsLoading.value,
+  authorized: Boolean(localStorage.getItem('accessToken')),
+  error: pageError.value,
+  itemCount: userOptions.value.length > 0 && datasetOptions.value.length > 0 ? 1 : 0,
+  emptyTitle: '暂无可预览对象',
+  emptyDescription: '至少需要一个用户和一个数据集才能运行权限预览',
+}));
+
+const userSelectOptions = computed(() => userOptions.value.map((user) => ({
+  value: user.id,
+  label: user.userCode ? `${user.username}（${user.userCode}）` : user.username,
+})));
+const datasetSelectOptions = computed(() => datasetOptions.value.map((dataset) => ({
+  value: dataset.id,
+  label: dataset.datasetName,
+})));
+const analysisTableOptions = computed(() => analysisTables.value
+  .filter((table) => !selectedDatasetId.value || !table.datasetId || table.datasetId === selectedDatasetId.value)
+  .map((table) => ({ value: table.id, label: `${table.tableName}（${table.tableCode}）` })));
+const dashboardSelectOptions = computed(() => dashboardOptions.value
+  .filter((dashboard) => !selectedDatasetId.value || !dashboard.datasetId || dashboard.datasetId === selectedDatasetId.value)
+  .map((dashboard) => ({ value: dashboard.dashboardId, label: dashboard.dashboardName })));
+const previewAlertType = computed(() => {
+  if (!previewResult.value) return 'info';
+  return previewResult.value.kind === 'restricted'
+    ? 'success'
+    : previewResult.value.kind === 'unrestricted'
+      ? 'info'
+      : 'error';
+});
+const previewStatusLabel = computed(() => {
+  const labels = {
+    unrestricted: '无限制',
+    restricted: '命中规则',
+    denied: '拒绝',
+    error: '预览失败',
+  } as const;
+  return previewResult.value ? labels[previewResult.value.kind] : '';
+});
+const previewStatusStyle = computed(() => ({
+  color: previewResult.value?.kind === 'restricted'
+    ? 'var(--product-color-positive)'
+    : previewResult.value?.kind === 'unrestricted'
+      ? 'var(--product-text-secondary)'
+      : 'var(--product-color-danger)',
+}));
 
 async function fetchOptions() {
+  optionsLoading.value = true;
+  pageError.value = undefined;
   try {
-    const [usersResult, datasetResult, dashResult] = await Promise.all([
+    const [usersResult, datasetResult, dashResult, analysisTableResult] = await Promise.all([
       get<{ list: UserOption[]; total: number } | UserOption[]>('/api/admin/users?pageNo=1&pageSize=100'),
       listDatasets('', undefined, 1, 100),
       listDashboards(undefined, undefined, undefined, 1, 100),
+      listTemplateAnalysisTables(),
     ]);
     userOptions.value = Array.isArray(usersResult) ? usersResult : usersResult.list;
     datasetOptions.value = datasetResult.list;
-    dashboardOptions.value = dashResult.list.map((dashboard) => ({
-      id: dashboard.dashboardId,
-      dashboardName: dashboard.dashboardName,
-    }));
+    dashboardOptions.value = dashResult.list;
+    analysisTables.value = analysisTableResult.list;
   } catch (error) {
+    pageError.value = error;
     message.error(errorMessage(error, '加载预览选项失败'));
+  } finally {
+    optionsLoading.value = false;
   }
+}
+
+async function retryPage() {
+  await fetchOptions();
+  if (selectedDatasetId.value && !pageError.value) await handleDatasetChange();
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 async function handleDatasetChange() {
@@ -218,13 +288,51 @@ async function handleDatasetChange() {
   }
 }
 
+function handleScopeTypeChange() {
+  analysisTableId.value = '';
+  dashboardId.value = undefined;
+  chartId.value = '';
+  chartOptions.value = [];
+  resetResult();
+}
+
+async function handleDashboardChange(value: string) {
+  chartId.value = '';
+  chartOptions.value = [];
+  resetResult();
+  if (scopeType.value === 'chart' && value) await loadChartOptions(value);
+}
+
+async function loadChartOptions(value: string) {
+  try {
+    const config = await getDashboardConfig(value);
+    chartOptions.value = (config.components || [])
+      .filter((component) => Boolean(component.viewConfig))
+      .map((component) => ({
+        value: component.id,
+        label: component.viewConfig?.title || component.name || component.label || '未命名图表',
+      }));
+  } catch (error) {
+    chartOptions.value = [];
+    message.error(errorMessage(error, '加载看板图表失败'));
+  }
+}
+
 async function handlePreview() {
   if (!selectedUserId.value || !selectedDatasetId.value) {
     message.warning('请先选择用户和数据集');
     return;
   }
   if (scopeType.value === 'chart' && (!dashboardId.value || !chartId.value.trim())) {
-    message.warning('指定图表范围需要填写看板和图表 ID');
+    message.warning('指定图表范围需要选择看板和图表');
+    return;
+  }
+  if (scopeType.value === 'analysisTable' && !analysisTableId.value) {
+    message.warning('请选择分析表');
+    return;
+  }
+  if (scopeType.value === 'dashboard' && !dashboardId.value) {
+    message.warning('请选择看板');
     return;
   }
 
@@ -241,7 +349,14 @@ async function handlePreview() {
       fieldMap: buildFieldMap(),
     });
   } catch (error) {
-    message.error(errorMessage(error, '权限预览失败'));
+    previewResult.value = {
+      kind: 'error',
+      message: errorMessage(error, '权限预览失败，请稍后重试'),
+      whereSql: '1 = 0',
+      params: [],
+      matchedRules: [],
+      denied: true,
+    };
   } finally {
     previewLoading.value = false;
   }
@@ -277,11 +392,31 @@ function errorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-onMounted(fetchOptions);
+onMounted(async () => {
+  await fetchOptions();
+  selectedUserId.value = queryValue('userId') || undefined;
+  selectedDatasetId.value = queryValue('datasetId') || undefined;
+  const requestedScope = queryValue('scope');
+  if (['dataset', 'analysisTable', 'dashboard', 'chart'].includes(requestedScope)) {
+    scopeType.value = requestedScope as typeof scopeType.value;
+  }
+  analysisTableId.value = queryValue('analysisTableId');
+  dashboardId.value = queryValue('dashboardId') || undefined;
+  chartId.value = queryValue('chartId');
+  if (selectedDatasetId.value) await handleDatasetChange();
+  if (scopeType.value === 'chart' && dashboardId.value) await loadChartOptions(dashboardId.value);
+  if (selectedUserId.value && selectedDatasetId.value) await handlePreview();
+});
+
+function queryValue(key: string) {
+  const value = route.query[key];
+  return Array.isArray(value) ? String(value[0] || '') : String(value || '');
+}
 </script>
 
 <style scoped>
 .preview-form {
+  display: block;
   margin-bottom: 16px;
 }
 
@@ -296,12 +431,21 @@ onMounted(fetchOptions);
   margin-top: 16px;
 }
 
-.result-card {
-  background: #fafafa;
-  border-radius: 6px;
+.result-panel {
+  padding: 16px;
+  background: var(--product-surface-subtle);
+  border: 1px solid var(--product-border-subtle);
+  border-radius: var(--product-radius-panel);
 }
 
-.result-card.wide {
+.result-panel h2 {
+  margin: 0 0 12px;
+  color: var(--product-text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.result-panel.wide {
   grid-column: 1 / -1;
 }
 
@@ -317,7 +461,11 @@ onMounted(fetchOptions);
 }
 
 .muted {
-  color: #8c8c8c;
+  color: var(--product-text-muted);
+}
+
+.permission-preview-view {
+  color: var(--product-text-primary);
 }
 
 @media (max-width: 900px) {

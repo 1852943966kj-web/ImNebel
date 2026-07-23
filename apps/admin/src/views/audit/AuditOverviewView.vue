@@ -1,94 +1,94 @@
 <template>
   <div class="audit-overview-view">
-    <PageHeader title="审计总览" description="统一查看各类审计日志" />
+    <PageHeader title="审计日志" description="统一查看操作、权限、发布和数据同步审计" />
 
     <a-card :bordered="false">
-      <a-tabs v-model:activeKey="activeTab">
+      <div class="tab-toolbar product-filter-bar">
+        <a-space>
+          <a-range-picker v-model:value="opFilters.dateRange" />
+          <a-input v-model:value="opFilters.requestId" placeholder="请求 ID" allow-clear style="width: 220px" />
+          <a-button type="primary" @click="retryPage">查询</a-button>
+        </a-space>
+      </div>
+      <a-tabs v-model:activeKey="activeTab" @change="retryPage">
         <a-tab-pane key="operations" tab="操作日志">
-          <div class="tab-toolbar">
-            <a-space>
-              <a-range-picker v-model:value="opFilters.dateRange" />
-              <a-button type="primary" @click="fetchOperationLogs">查询</a-button>
-            </a-space>
-          </div>
-          <a-table
-            :data-source="operationLogs"
-            :columns="opColumns"
-            :loading="opLoading"
-            :pagination="opPagination"
-            row-key="id"
-            size="small"
+          <PageStatePanel
+            :state="operationPageState"
+            @action="handleOperationEmptyAction"
+            @retry="retryPage"
+            @login="handleLogin"
           >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'status'">
-                <a-tag :color="record.status === 'SUCCESS' ? 'green' : 'red'">
-                  {{ record.status === 'SUCCESS' ? '成功' : '失败' }}
-                </a-tag>
+            <a-table
+              class="product-table"
+              :data-source="operationLogs"
+              :columns="auditColumns"
+              :pagination="opPagination"
+              row-key="id"
+              size="small"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.key === 'resultStatus'">
+                  <a-tag :color="resultStatusColor(record.resultStatus)">
+                    {{ resultStatusLabel(record.resultStatus) }}
+                  </a-tag>
+                </template>
               </template>
-            </template>
-            <template #emptyText>
-              <a-empty description="暂无数据" />
-            </template>
-          </a-table>
+            </a-table>
+          </PageStatePanel>
         </a-tab-pane>
 
         <a-tab-pane key="permission" tab="权限变更日志">
-          <a-table
-            :data-source="permissionLogs"
-            :columns="permColumns"
-            :loading="permLoading"
-            :pagination="false"
-            row-key="id"
-            size="small"
+          <PageStatePanel
+            :state="permissionPageState"
+            @action="retryPage"
+            @retry="retryPage"
+            @login="handleLogin"
           >
-            <template #emptyText>
-              <a-empty description="暂无数据" />
-            </template>
-          </a-table>
+            <a-table
+              class="product-table"
+              :data-source="permissionLogs"
+              :columns="auditColumns"
+              :pagination="false"
+              row-key="id"
+              size="small"
+            />
+          </PageStatePanel>
         </a-tab-pane>
 
         <a-tab-pane key="publish" tab="发布日志">
-          <a-table
-            :data-source="publishLogs"
-            :columns="pubColumns"
-            :loading="pubLoading"
-            :pagination="false"
-            row-key="id"
-            size="small"
+          <PageStatePanel
+            :state="publishPageState"
+            @action="retryPage"
+            @retry="retryPage"
+            @login="handleLogin"
           >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'action'">
-                <a-tag :color="record.action === 'PUBLISH' ? 'green' : 'red'">
-                  {{ record.action === 'PUBLISH' ? '发布' : '下线' }}
-                </a-tag>
-              </template>
-            </template>
-            <template #emptyText>
-              <a-empty description="暂无数据" />
-            </template>
-          </a-table>
+            <a-table
+              class="product-table"
+              :data-source="publishLogs"
+              :columns="auditColumns"
+              :pagination="false"
+              row-key="id"
+              size="small"
+            />
+          </PageStatePanel>
         </a-tab-pane>
 
         <a-tab-pane key="sync" tab="数据同步日志">
-          <a-table
-            :data-source="syncLogs"
-            :columns="syncColumns"
-            :loading="syncLoading"
-            :pagination="false"
-            row-key="id"
-            size="small"
+          <PageStatePanel
+            :state="syncPageState"
+            @action="retryPage"
+            @retry="retryPage"
+            @login="handleLogin"
           >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'status'">
-                <a-tag :color="record.status === 'SUCCESS' ? 'green' : record.status === 'PENDING' ? 'blue' : 'red'">
-                  {{ record.status === 'SUCCESS' ? '成功' : record.status === 'PENDING' ? '处理中' : '失败' }}
-                </a-tag>
-              </template>
-            </template>
-            <template #emptyText>
-              <a-empty description="暂无数据" />
-            </template>
-          </a-table>
+            <a-table
+              class="product-table"
+              :data-source="syncLogs"
+              :columns="auditColumns"
+              :pagination="false"
+              row-key="id"
+              size="small"
+            />
+          </PageStatePanel>
         </a-tab-pane>
       </a-tabs>
     </a-card>
@@ -96,21 +96,49 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { listOperationLogs } from '@/services/audit';
-import { get } from '@/utils/request';
+import {
+  listOperationLogs,
+  listPermissionChangeLogs,
+  listPublishLogs,
+  listDataSyncLogs,
+  type AuditLogItem,
+} from '@/services/audit';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
-const activeTab = ref('operations');
+type AuditTab = 'operations' | 'permission' | 'publish' | 'sync';
 
-// Operation logs
-const operationLogs = ref<any[]>([]);
+const router = useRouter();
+const route = useRoute();
+const activeTab = ref<AuditTab>('operations');
+
+const operationLogs = ref<AuditLogItem[]>([]);
+const permissionLogs = ref<AuditLogItem[]>([]);
+const publishLogs = ref<AuditLogItem[]>([]);
+const syncLogs = ref<AuditLogItem[]>([]);
+
 const opLoading = ref(false);
+const permLoading = ref(false);
+const pubLoading = ref(false);
+const syncLoading = ref(false);
+const opError = ref<unknown>();
+const permError = ref<unknown>();
+const pubError = ref<unknown>();
+const syncError = ref<unknown>();
+let latestOperationRequestId = 0;
+let latestPermissionRequestId = 0;
+let latestPublishRequestId = 0;
+let latestSyncRequestId = 0;
+
 const opFilters = reactive({
   dateRange: null as [Dayjs, Dayjs] | null,
+  requestId: '',
 });
 const opPagination = reactive({
   current: 1,
@@ -118,117 +146,219 @@ const opPagination = reactive({
   total: 0,
   showTotal: (total: number) => `共 ${total} 条`,
 });
-const opColumns = [
-  { title: '时间', dataIndex: 'time', key: 'time' },
-  { title: '用户', dataIndex: 'user', key: 'user' },
-  { title: '模块', dataIndex: 'module', key: 'module' },
-  { title: '操作类型', dataIndex: 'actionType', key: 'actionType' },
-  { title: '目标', dataIndex: 'target', key: 'target' },
-  { title: '状态', dataIndex: 'status', key: 'status' },
+
+const auditColumns = [
+  { title: '时间', dataIndex: 'createdAt', key: 'createdAt' },
+  { title: '操作者', dataIndex: 'operatorName', key: 'operatorName' },
+  { title: '模块', dataIndex: 'moduleName', key: 'moduleName' },
+  { title: '动作', dataIndex: 'actionName', key: 'actionName' },
+  { title: '目标', dataIndex: 'targetName', key: 'targetName' },
+  { title: '结果', dataIndex: 'resultStatus', key: 'resultStatus' },
+  { title: '来源 IP', dataIndex: 'sourceIp', key: 'sourceIp' },
+  { title: '请求 ID', dataIndex: 'requestId', key: 'requestId' },
 ];
 
-// Permission change logs
-const permissionLogs = ref<any[]>([]);
-const permLoading = ref(false);
-const permColumns = [
-  { title: '变更时间', dataIndex: 'changeTime', key: 'changeTime' },
-  { title: '操作人', dataIndex: 'operator', key: 'operator' },
-  { title: '变更类型', dataIndex: 'changeType', key: 'changeType' },
-  { title: '目标', dataIndex: 'target', key: 'target' },
-  { title: '详情', dataIndex: 'detail', key: 'detail' },
-];
+function pageStateFor(input: {
+  pending: boolean;
+  error: unknown;
+  itemCount: number;
+  emptyTitle: string;
+  emptyDescription: string;
+  emptyActionLabel: string;
+  hasActiveQuery?: boolean;
+}) {
+  return resolvePageState({
+    pending: input.pending,
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: input.error,
+    itemCount: input.itemCount,
+    hasActiveQuery: input.hasActiveQuery,
+    emptyTitle: input.emptyTitle,
+    emptyDescription: input.emptyDescription,
+    emptyActionLabel: input.emptyActionLabel,
+  });
+}
 
-// Publish logs
-const publishLogs = ref<any[]>([]);
-const pubLoading = ref(false);
-const pubColumns = [
-  { title: '发布时间', dataIndex: 'publishTime', key: 'publishTime' },
-  { title: '操作人', dataIndex: 'operator', key: 'operator' },
-  { title: '看板名称', dataIndex: 'dashboardName', key: 'dashboardName' },
-  { title: '操作', dataIndex: 'action', key: 'action' },
-];
+const operationPageState = computed(() => pageStateFor({
+  pending: opLoading.value,
+  error: opError.value,
+  itemCount: operationLogs.value.length,
+  hasActiveQuery: Boolean(opFilters.dateRange || opFilters.requestId),
+  emptyTitle: opFilters.dateRange || opFilters.requestId ? '筛选条件内暂无操作日志' : '暂无操作日志',
+  emptyDescription: opFilters.dateRange || opFilters.requestId ? '清除筛选条件后查看全部日志' : '新的管理操作发生后将显示在这里',
+  emptyActionLabel: opFilters.dateRange || opFilters.requestId ? '清除筛选' : '刷新日志',
+}));
+const permissionPageState = computed(() => pageStateFor({
+  pending: permLoading.value,
+  error: permError.value,
+  itemCount: permissionLogs.value.length,
+  emptyTitle: '暂无权限变更日志',
+  emptyDescription: '权限规则发生变更后将显示在这里',
+  emptyActionLabel: '刷新日志',
+}));
+const publishPageState = computed(() => pageStateFor({
+  pending: pubLoading.value,
+  error: pubError.value,
+  itemCount: publishLogs.value.length,
+  emptyTitle: '暂无发布日志',
+  emptyDescription: '看板发布或下线后将显示在这里',
+  emptyActionLabel: '刷新日志',
+}));
+const syncPageState = computed(() => pageStateFor({
+  pending: syncLoading.value,
+  error: syncError.value,
+  itemCount: syncLogs.value.length,
+  emptyTitle: '暂无数据同步日志',
+  emptyDescription: '数据源执行同步后将显示在这里',
+  emptyActionLabel: '刷新日志',
+}));
 
-// Sync logs
-const syncLogs = ref<any[]>([]);
-const syncLoading = ref(false);
-const syncColumns = [
-  { title: '同步时间', dataIndex: 'syncTime', key: 'syncTime' },
-  { title: '数据源', dataIndex: 'dataSource', key: 'dataSource' },
-  { title: '状态', dataIndex: 'status', key: 'status' },
-  { title: '记录数', dataIndex: 'recordCount', key: 'recordCount' },
-];
+function sharedAuditFilters() {
+  return {
+    startTime: opFilters.dateRange?.[0] ? dayjs(opFilters.dateRange[0]).toISOString() : undefined,
+    endTime: opFilters.dateRange?.[1] ? dayjs(opFilters.dateRange[1]).toISOString() : undefined,
+    requestId: opFilters.requestId.trim() || undefined,
+  };
+}
 
 async function fetchOperationLogs() {
+  const requestId = ++latestOperationRequestId;
   opLoading.value = true;
+  opError.value = undefined;
   try {
-    const startDate = opFilters.dateRange?.[0] ? dayjs(opFilters.dateRange[0]).format('YYYY-MM-DD') : undefined;
-    const endDate = opFilters.dateRange?.[1] ? dayjs(opFilters.dateRange[1]).format('YYYY-MM-DD') : undefined;
     const result = await listOperationLogs({
-      startDate,
-      endDate,
+      ...sharedAuditFilters(),
+      requestId: opFilters.requestId.trim() || undefined,
       pageNo: opPagination.current,
       pageSize: opPagination.pageSize,
     });
-    operationLogs.value = result.list.map((log: any) => ({
-      id: String(log.id),
-      time: log.createdAt || "",
-      user: log.operatorName || "",
-      module: log.targetType || "",
-      actionType: log.operationType || "",
-      target: log.targetId || "",
-      status: "",
-    }));
+    if (requestId !== latestOperationRequestId) return;
+    operationLogs.value = result.list;
     opPagination.total = result.total;
   } catch (error) {
-    message.error('操作失败');
+    if (requestId !== latestOperationRequestId) return;
+    opError.value = error;
+    message.error(error instanceof Error ? error.message : '加载操作日志失败');
   } finally {
-    opLoading.value = false;
+    if (requestId === latestOperationRequestId) opLoading.value = false;
   }
 }
 
 async function fetchPermissionLogs() {
+  const requestId = ++latestPermissionRequestId;
   permLoading.value = true;
+  permError.value = undefined;
   try {
-    permissionLogs.value = await get<any[]>('/api/admin/logs/permission-changes');
+    const result = await listPermissionChangeLogs({ ...sharedAuditFilters(), pageNo: 1, pageSize: 20 });
+    if (requestId !== latestPermissionRequestId) return;
+    permissionLogs.value = result.list;
   } catch (error) {
-    message.error('操作失败');
+    if (requestId !== latestPermissionRequestId) return;
+    permError.value = error;
+    message.error(error instanceof Error ? error.message : '加载权限变更日志失败');
   } finally {
-    permLoading.value = false;
+    if (requestId === latestPermissionRequestId) permLoading.value = false;
   }
 }
 
 async function fetchPublishLogs() {
+  const requestId = ++latestPublishRequestId;
   pubLoading.value = true;
+  pubError.value = undefined;
   try {
-    publishLogs.value = await get<any[]>('/api/admin/logs/publishes');
+    const result = await listPublishLogs({ ...sharedAuditFilters(), pageNo: 1, pageSize: 20 });
+    if (requestId !== latestPublishRequestId) return;
+    publishLogs.value = result.list;
   } catch (error) {
-    message.error('操作失败');
+    if (requestId !== latestPublishRequestId) return;
+    pubError.value = error;
+    message.error(error instanceof Error ? error.message : '加载发布日志失败');
   } finally {
-    pubLoading.value = false;
+    if (requestId === latestPublishRequestId) pubLoading.value = false;
   }
 }
 
 async function fetchSyncLogs() {
+  const requestId = ++latestSyncRequestId;
   syncLoading.value = true;
+  syncError.value = undefined;
   try {
-    syncLogs.value = await get<any[]>('/api/admin/logs/data-syncs');
+    const result = await listDataSyncLogs({ ...sharedAuditFilters(), pageNo: 1, pageSize: 20 });
+    if (requestId !== latestSyncRequestId) return;
+    syncLogs.value = result.list;
   } catch (error) {
-    message.error('操作失败');
+    if (requestId !== latestSyncRequestId) return;
+    syncError.value = error;
+    message.error(error instanceof Error ? error.message : '加载数据同步日志失败');
   } finally {
-    syncLoading.value = false;
+    if (requestId === latestSyncRequestId) syncLoading.value = false;
   }
 }
 
+function retryPage() {
+  if (activeTab.value === 'permission') {
+    void fetchPermissionLogs();
+  } else if (activeTab.value === 'publish') {
+    void fetchPublishLogs();
+  } else if (activeTab.value === 'sync') {
+    void fetchSyncLogs();
+  } else {
+    void fetchOperationLogs();
+  }
+}
+
+function handleOperationEmptyAction() {
+  if (opFilters.dateRange || opFilters.requestId) {
+    opFilters.dateRange = null;
+    opFilters.requestId = '';
+    opPagination.current = 1;
+  }
+  void fetchOperationLogs();
+}
+
+function resultStatusColor(status: string) {
+  if (status === 'success' || status === 'SUCCESS') return 'green';
+  if (status === 'pending' || status === 'PENDING') return 'blue';
+  return 'red';
+}
+
+function resultStatusLabel(status: string) {
+  if (status === 'success' || status === 'SUCCESS') return '成功';
+  if (status === 'pending' || status === 'PENDING') return '处理中';
+  return '失败';
+}
+
+function handleLogin() {
+  void router.push('/login');
+}
+
+function normalizeTab(value: unknown): AuditTab {
+  return value === 'permission' || value === 'publish' || value === 'sync' ? value : 'operations';
+}
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    activeTab.value = normalizeTab(tab);
+    retryPage();
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
-  fetchOperationLogs();
-  fetchPermissionLogs();
-  fetchPublishLogs();
-  fetchSyncLogs();
+  void fetchOperationLogs();
+  void fetchPermissionLogs();
+  void fetchPublishLogs();
+  void fetchSyncLogs();
 });
 </script>
 
 <style scoped>
 .tab-toolbar {
   margin-bottom: 16px;
+}
+
+.audit-overview-view {
+  color: var(--product-text-primary);
 }
 </style>

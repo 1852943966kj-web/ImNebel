@@ -1,6 +1,6 @@
 ﻿<template>
   <a-modal
-    :visible="visible"
+    :open="visible"
     title="计算字段"
     width="820px"
     :confirm-loading="saving"

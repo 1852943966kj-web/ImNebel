@@ -3,7 +3,7 @@
     <PageHeader title="用户管理" description="管理平台所有用户账号" />
 
     <a-card :bordered="false">
-      <div class="filter-bar">
+      <div class="filter-bar product-filter-bar">
         <a-form layout="inline">
           <a-form-item>
             <a-input v-model:value="filters.keyword" placeholder="搜索用户名/手机/邮箱" style="width: 200px" />
@@ -37,10 +37,16 @@
         </a-space>
       </div>
 
+      <PageStatePanel
+        :state="pageState"
+        @action="handleEmptyAction"
+        @retry="fetchData"
+        @login="handleLogin"
+      >
       <a-table
+        class="product-table"
         :data-source="userList"
         :columns="columns"
-        :loading="loading"
         :pagination="pagination"
         row-key="id"
         @change="handleTableChange"
@@ -51,9 +57,8 @@
               {{ isActiveStatus(record.status) ? '正常' : '停用' }}
             </a-tag>
           </template>
-          <template v-if="column.key === 'initialPassword'">
-            <span v-if="record.initialPassword" class="password-text">{{ record.initialPassword }}</span>
-            <span v-else class="muted">不可查看，可重置</span>
+          <template v-if="column.key === 'password'">
+            <code>{{ record.testPassword || record.initialPassword || '-' }}</code>
           </template>
           <template v-if="column.key === 'adminLevel'">
             <a-tag>{{ record.adminLevel }}</a-tag>
@@ -81,10 +86,11 @@
           <a-empty description="暂无用户" />
         </template>
       </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑用户' : '新增用户'"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -126,7 +132,7 @@
     </a-modal>
 
     <a-modal
-      v-model:visible="testAccountModalVisible"
+      v-model:open="testAccountModalVisible"
       title="内置部门与测试账号"
       width="720px"
       :footer="null"
@@ -134,26 +140,36 @@
       <a-alert
         type="info"
         show-icon
-        message="以下账号用于开发/演示环境验证不同部门的数据权限。生产环境不要长期明文展示真实密码。"
+        message="以下账号用于开发/演示环境验证不同部门的数据权限。账号和初始密码已在表格中明文展示，请仅在受控环境使用。"
         style="margin-bottom: 12px"
       />
       <a-table
+        class="product-table"
         :data-source="testAccounts"
         :columns="testAccountColumns"
         :pagination="false"
         row-key="userCode"
         size="small"
-      />
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'password'">
+            <code>{{ record.password || '-' }}</code>
+          </template>
+        </template>
+      </a-table>
     </a-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import type { Department } from '@/types/data-center';
 import PageHeader from '../components/PageHeader.vue';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 import { del, get, post, put, patch } from '@/utils/request';
 
 interface UserItem {
@@ -167,9 +183,9 @@ interface UserItem {
   adminLevel: string;
   status: string;
   isInternalTestAccount?: boolean;
+  createdAt: string;
   initialPassword?: string | null;
   testPassword?: string | null;
-  createdAt: string;
 }
 
 interface TestAccountItem {
@@ -177,11 +193,14 @@ interface TestAccountItem {
   deptName: string;
   userCode: string;
   username: string;
-  password: string;
   roleCode?: string | null;
+  password?: string | null;
 }
 
-const loading = ref(false);
+const router = useRouter();
+const loading = ref(true);
+const pageError = ref<unknown>();
+const appliedFilterActive = ref(false);
 const userList = ref<UserItem[]>([]);
 const deptOptions = ref<Department[]>([]);
 const deptTreeData = ref<any[]>([]);
@@ -202,7 +221,7 @@ const columns = [
   { title: '邮箱', dataIndex: 'email', key: 'email' },
   { title: '部门名称', dataIndex: 'deptName', key: 'deptName' },
   { title: '管理员级别', dataIndex: 'adminLevel', key: 'adminLevel' },
-  { title: '初始密码', key: 'initialPassword', width: 140 },
+  { title: '密码', key: 'password', width: 140 },
   { title: '测试标识', key: 'testAccount', width: 90 },
   { title: '状态', dataIndex: 'status', key: 'status' },
   { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt' },
@@ -213,7 +232,7 @@ const testAccountColumns = [
   { title: '部门', dataIndex: 'deptName', key: 'deptName' },
   { title: '账号', dataIndex: 'userCode', key: 'userCode' },
   { title: '用户名', dataIndex: 'username', key: 'username' },
-  { title: '初始密码', dataIndex: 'password', key: 'password' },
+  { title: '密码', dataIndex: 'password', key: 'password' },
   { title: '角色', dataIndex: 'roleCode', key: 'roleCode' },
 ];
 
@@ -224,6 +243,16 @@ const pagination = reactive({
   showSizeChanger: true,
   showTotal: (total: number) => '共 ' + total + ' 条',
 });
+const pageState = computed(() => resolvePageState({
+  pending: loading.value,
+  authorized: Boolean(localStorage.getItem('accessToken')),
+  error: pageError.value,
+  itemCount: pagination.total,
+  hasActiveQuery: appliedFilterActive.value,
+  emptyTitle: appliedFilterActive.value ? '未找到匹配用户' : '暂无用户',
+  emptyDescription: appliedFilterActive.value ? '请调整筛选条件后重试' : '新增用户后即可配置部门、等级和角色',
+  emptyActionLabel: appliedFilterActive.value ? '清除筛选' : '新增用户',
+}));
 
 const modalVisible = ref(false);
 const modalLoading = ref(false);
@@ -276,6 +305,8 @@ const formRules = {
 
 async function fetchData() {
   loading.value = true;
+  pageError.value = undefined;
+  appliedFilterActive.value = Boolean(filters.keyword.trim() || filters.deptId || filters.status);
   try {
     const params = new URLSearchParams();
     params.set('pageNo', String(pagination.current));
@@ -297,10 +328,23 @@ async function fetchData() {
       // silently fail
     }
   } catch (error) {
+    pageError.value = error;
     message.error('操作失败');
   } finally {
     loading.value = false;
   }
+}
+
+function handleEmptyAction() {
+  if (appliedFilterActive.value) {
+    handleReset();
+    return;
+  }
+  showAddModal();
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
 }
 
 async function handleEnsureInternalAccounts() {
@@ -433,10 +477,10 @@ onMounted(() => {
 }
 
 .muted {
-  color: #8c8c8c;
+  color: var(--product-text-muted);
 }
 
-.password-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+.users-view {
+  color: var(--product-text-primary);
 }
 </style>

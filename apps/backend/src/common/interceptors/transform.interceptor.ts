@@ -22,7 +22,8 @@ export class TransformInterceptor<T>
     context: ExecutionContext,
     next: CallHandler<T>,
   ): Observable<SuccessResponse<T>> {
-    const requestId = randomUUID();
+    const request = context.switchToHttp().getRequest<{ requestId?: string }>();
+    const requestId = request.requestId ?? randomUUID();
 
     return next.handle().pipe(
       map((data) => {

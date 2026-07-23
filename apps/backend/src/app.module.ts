@@ -13,6 +13,13 @@ import { PortalModule } from './modules/portal/portal.module';
 import { ExportModule } from './modules/export/export.module';
 import { AnalysisModule } from './modules/analysis/analysis.module';
 import { AuditModule } from './modules/audit/audit.module';
+import { SemanticModelModule } from './modules/semantic-model/semantic-model.module';
+import { SchemaDiscoveryModule } from './modules/schema-discovery/schema-discovery.module';
+import { AiProviderModule } from './modules/ai-provider/ai-provider.module';
+import { AiContextModule } from './modules/ai-context/ai-context.module';
+import { AiGenerationModule } from './modules/ai-generation/ai-generation.module';
+import { AiHtmlAssetModule } from './modules/ai-html-asset/ai-html-asset.module';
+import { WorkspaceModule } from './modules/workspace/workspace.module';
 
 @Module({
   imports: [
@@ -31,6 +38,13 @@ import { AuditModule } from './modules/audit/audit.module';
     PortalModule,
     ExportModule,
     AuditModule,
+    SemanticModelModule,
+    SchemaDiscoveryModule,
+    AiProviderModule,
+    AiContextModule,
+    AiGenerationModule,
+    AiHtmlAssetModule,
+    WorkspaceModule,
   ],
   controllers: [AppController],
   providers: [AppService],
