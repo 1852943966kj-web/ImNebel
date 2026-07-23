@@ -829,15 +829,17 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             },
           }
         : undefined,
-      labelLayout: buildLabelLayout({
-        visible: labelVisible,
-        seriesIndex: index,
-        type,
-        orientation: isHorizontal ? 'horizontal' : 'vertical',
-        solver: labelLayoutSolver,
-        values: seriesData,
-        distance: labelDistance,
-      }),
+      labelLayout: isHorizontal && labelPosition !== 'auto'
+        ? { hideOverlap: false }
+        : buildLabelLayout({
+            visible: labelVisible,
+            seriesIndex: index,
+            type,
+            orientation: isHorizontal ? 'horizontal' : 'vertical',
+            solver: labelLayoutSolver,
+            values: seriesData,
+            distance: labelDistance,
+          }),
       label: {
         show: labelVisible,
         position: labelPosition,

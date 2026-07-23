@@ -1599,6 +1599,80 @@ test('dense SVG labels are deterministic across repeated renders', () => {
   );
 });
 
+function horizontalPositionEvidence(labelPosition) {
+  const size = { width: 520, height: 240 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '销售额' }],
+      labelPosition,
+    },
+    rows: [
+      { category: '短条', value: 35 },
+      { category: '长条', value: 100 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const labels = evidence.labels.slice().sort((left, right) => left.dataIndex - right.dataIndex);
+  assert.equal(labels.length, 2, `${labelPosition} 必须渲染两个完整数据标签`);
+  assert.equal(labels.every((label) => label.paintedText === label.sourceText), true);
+  return { labels };
+}
+
+function horizontalGeometry(label) {
+  return {
+    dataIndex: label.dataIndex,
+    label: label.labelRect,
+    bar: label.markRect,
+  };
+}
+
+test('real SVG auto horizontal labels place a short bar outside and a long bar inside', () => {
+  const { labels } = horizontalPositionEvidence('auto');
+  const [shortLabel, longLabel] = labels;
+  const shortBarRight = shortLabel.markRect.x + shortLabel.markRect.width;
+  const longBarRight = longLabel.markRect.x + longLabel.markRect.width;
+  assert.equal(
+    shortLabel.labelRect.x >= shortBarRight + 0.5,
+    true,
+    `auto 短条标签必须实际位于末端外侧: ${JSON.stringify(horizontalGeometry(shortLabel))}`,
+  );
+  assert.equal(
+    longLabel.labelRect.x >= longLabel.markRect.x - 0.5
+      && longLabel.labelRect.x + longLabel.labelRect.width <= longBarRight + 0.5,
+    true,
+    `auto 长条标签必须实际位于条内: ${JSON.stringify(horizontalGeometry(longLabel))}`,
+  );
+});
+
+test('real SVG preserves explicit inside placement for every horizontal bar datum', () => {
+  const { labels } = horizontalPositionEvidence('inside');
+  labels.forEach((label) => {
+    const barRight = label.markRect.x + label.markRect.width;
+    assert.equal(
+      label.labelRect.x >= label.markRect.x - 0.5
+        && label.labelRect.x + label.labelRect.width <= barRight + 0.5,
+      true,
+      `显式 inside 标签必须实际位于条内: ${JSON.stringify(horizontalGeometry(label))}`,
+    );
+  });
+});
+
+test('real SVG preserves explicit right placement for every horizontal bar datum', () => {
+  const { labels } = horizontalPositionEvidence('right');
+  labels.forEach((label) => {
+    const barRight = label.markRect.x + label.markRect.width;
+    assert.equal(
+      label.labelRect.x >= barRight + 0.5,
+      true,
+      `显式 right 标签必须实际位于条形末端外侧: ${JSON.stringify(horizontalGeometry(label))}`,
+    );
+  });
+});
+
 test('real SVG keeps every visible 163 horizontal-bar label inside the plot including zero values', () => {
   const size = { width: 220, height: 160 };
   const denseRows = Array.from({ length: 163 }, (_, index) => ({ category: `类目-${index + 1}`, value: index === 0 ? 0 : index * 11 }));

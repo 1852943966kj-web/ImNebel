@@ -1006,6 +1006,7 @@ const horizontalOption = buildAxisChartOption({
 });
 
 assert.equal(horizontalOption.series[0].label.position, 'inside');
+assert.deepEqual(horizontalOption.series[0].labelLayout, { hideOverlap: false }, '显式 inside 不得被绝对 labelLayout 坐标覆盖');
 assert.equal(horizontalOption.xAxis.axisLabel.formatter(945300), '94.53万');
 assert.deepEqual(horizontalOption.series[0].itemStyle.borderRadius, [0, 4, 4, 0]);
 assert.equal(horizontalOption.grid.right <= 24, true, '条内标签不应占用右侧外部安全区');
@@ -1057,6 +1058,19 @@ assert.equal(adaptiveShortLayout.align, 'left');
 assert.equal(adaptiveLongLayout.placement, 'inside-end', '长条在外侧空间不足时应逐 datum 回到末端内侧');
 assert.equal(adaptiveLongLayout.align, 'right');
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.formatter({ value: 98, dataIndex: 1 }), '98.00', '逐 datum 布局不得改写完整原文');
+
+const explicitRightHorizontalOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', aggregation: 'SUM' }],
+    labelPosition: 'right',
+    showLabel: true,
+  }),
+  rows: [{ category: 'A', amount: 98 }],
+});
+assert.equal(explicitRightHorizontalOption.series[0].label.position, 'right');
+assert.deepEqual(explicitRightHorizontalOption.series[0].labelLayout, { hideOverlap: false }, '显式 right 不得被绝对 labelLayout 坐标覆盖');
 
 const visualOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
