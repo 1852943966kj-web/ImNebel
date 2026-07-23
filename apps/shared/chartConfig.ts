@@ -681,8 +681,10 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       placement: viewportLabelPlacement,
       labels: dataLabelTexts,
       fontSize: dataLabelFontSize,
-      laneCount: isHorizontal ? 1 : 4,
+      laneCount: isHorizontal ? Math.max(1, seriesRoles.length) : 4,
       distance: isHorizontal ? 4 : 0,
+      minimumFontSize: 6 / renderScale,
+      textBorderWidth: isHorizontal ? 2 : 0,
     },
     topOverlay: {
       visible: Number(input.viewportTopInset) > 0,
@@ -739,6 +741,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     && viewport.dataLabels.rightTextMaxWidth < estimatedLabelWidth - 0.5
     ? Math.max(1, viewport.dataLabels.rightTextMaxWidth)
     : undefined;
+  const explicitRightLabelFontSize = isHorizontal && resolvedLabelPosition === 'right'
+    ? viewport.dataLabels.fontSize ?? dataLabelFontSize
+    : dataLabelFontSize;
+  const explicitRightLabelLineHeight = isHorizontal && resolvedLabelPosition === 'right'
+    ? viewport.dataLabels.lineHeight
+    : undefined;
+  const explicitRightCategorySlotHeight = viewport.dataLabels.categorySlotHeight;
+  const explicitRightLaneOffsets = viewport.dataLabels.laneOffsets || [];
   const verticalLabelTopClearance = !isHorizontal
     && showCartesianAxis
     && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
@@ -767,6 +777,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     const labelPosition = resolvedLabelPosition;
     const labelVisible = dataLabelsVisible && labelPosition !== 'none';
     const labelDistance = type === 'line' ? 8 : 4;
+    const explicitRightLaneOffset = explicitRightLaneOffsets[index] || 0;
     const seriesData = rows.map((row) => readValue(row, measure));
     const labelFormatter = (params: any) => {
       return formatOptionalMeasureValue(params?.value, measure, formatValue);
@@ -836,8 +847,17 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             },
           }
         : undefined,
-      labelLayout: isHorizontal && labelPosition !== 'auto'
-        ? { hideOverlap: false }
+      labelLayout: isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
+        ? (params: any) => ({
+            y: viewport.grid.top
+              + (Math.max(0, Math.trunc(Number(params?.dataIndex) || 0)) + 0.5)
+                * explicitRightCategorySlotHeight
+              + explicitRightLaneOffset,
+            verticalAlign: 'middle',
+            hideOverlap: false,
+          })
+        : isHorizontal && labelPosition !== 'auto'
+          ? { hideOverlap: false }
         : buildLabelLayout({
             visible: labelVisible,
             seriesIndex: index,
@@ -859,7 +879,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           ? (input.renderTokens?.tooltip.background ?? '#ffffff')
           : undefined,
         textBorderWidth: isHorizontal ? 2 : undefined,
-        fontSize: dataLabelFontSize,
+        fontSize: explicitRightLabelFontSize,
+        lineHeight: explicitRightLabelLineHeight,
         width: constrainedRightLabelWidth,
         overflow: constrainedRightLabelWidth === undefined ? undefined : 'breakAll',
       },

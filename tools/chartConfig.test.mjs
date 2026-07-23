@@ -1090,7 +1090,11 @@ const autoHorizontalBudgetOption = buildAxisChartOption({
   rows: [{ category: 'A', amount: 98 }],
 });
 assert.equal(explicitRightHorizontalOption.series[0].label.position, 'right');
-assert.deepEqual(explicitRightHorizontalOption.series[0].labelLayout, { hideOverlap: false }, '显式 right 不得被绝对 labelLayout 坐标覆盖');
+assert.equal(typeof explicitRightHorizontalOption.series[0].labelLayout, 'function', '显式 right 必须应用 viewport 的确定性垂直 lane');
+const explicitRightLayout = explicitRightHorizontalOption.series[0].labelLayout({ dataIndex: 0 });
+assert.equal(Number.isFinite(explicitRightLayout.y), true, '显式 right lane 必须返回有限 y 坐标');
+assert.equal('x' in explicitRightLayout, false, '显式 right lane 不得覆盖 ECharts 的 bar-end x 语义');
+assert.equal(explicitRightLayout.hideOverlap, false, '显式 right lane 不得隐藏标签');
 assert.equal(autoHorizontalBudgetOption.grid.right, explicitInsideHorizontalOption.grid.right, 'auto 与 inside 不得预留永久右侧标签带');
 assert.equal(explicitRightHorizontalOption.grid.right > autoHorizontalBudgetOption.grid.right, true, '只有显式 right 才能增加最终 grid.right');
 

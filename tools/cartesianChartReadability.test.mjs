@@ -1325,23 +1325,56 @@ function overlappingLabelPairs(labels) {
   return pairs;
 }
 
-function collectComponentTextSpans(chart, mainType, componentIndex = 0) {
+function collectComponentTexts(chart, mainType, componentIndex = 0) {
   const model = chart.getModel().getComponent(mainType, componentIndex);
   const view = model ? chart.getViewOfComponentModel(model) : null;
   const textElements = new Set();
-  const spans = [];
+  const texts = [];
   view?.group?.traverse?.((element) => {
     const textElement = element?.type === 'text' ? element : element?.getTextContent?.();
     if (!textElement || textElements.has(textElement)) return;
     textElements.add(textElement);
-    actualTextSpans(textElement).forEach((tspan) => {
-      spans.push({
-        text: String(tspan.style?.text ?? ''),
-        rect: transformedRect(tspan),
+    const spans = actualTextSpans(textElement).map((tspan) => ({
+      text: String(tspan.style?.text ?? ''),
+      rect: transformedRect(tspan),
+    }));
+    if (spans.length > 0) {
+      texts.push({
+        sourceText: String(textElement.style?.text ?? ''),
+        paintedText: spans.map((span) => span.text).join('\n'),
+        rect: unionTransformedRects(actualTextSpans(textElement), textElement),
+        spans,
       });
-    });
+    }
   });
-  return spans;
+  return texts;
+}
+
+function rectIntersection(left, right) {
+  return {
+    width: Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x),
+    height: Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y),
+  };
+}
+
+function rectInsideCanvas(rect, size, tolerance = 0.5) {
+  return rect.x >= -tolerance
+    && rect.y >= -tolerance
+    && rect.x + rect.width <= size.width + tolerance
+    && rect.y + rect.height <= size.height + tolerance;
+}
+
+function overlappingRects(items) {
+  const overlaps = [];
+  for (let leftIndex = 0; leftIndex < items.length; leftIndex += 1) {
+    for (let rightIndex = leftIndex + 1; rightIndex < items.length; rightIndex += 1) {
+      const intersection = rectIntersection(items[leftIndex].rect, items[rightIndex].rect);
+      if (intersection.width > 0.5 && intersection.height > 0.5) {
+        overlaps.push({ leftIndex, rightIndex, ...intersection });
+      }
+    }
+  }
+  return overlaps;
 }
 
 function collectComponentRect(chart, mainType, componentIndex = 0) {
@@ -1401,10 +1434,12 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
         });
       }
     });
+    const categoryTexts = collectComponentTexts(chart, 'yAxis', 0);
     return {
       plotRect: { x: plotRect.x, y: plotRect.y, width: plotRect.width, height: plotRect.height },
       labels,
-      categoryTextSpans: collectComponentTextSpans(chart, 'yAxis', 0),
+      categoryTexts,
+      categoryTextSpans: categoryTexts.flatMap((text) => text.spans),
       navigatorRect: option.dataZoom?.length ? collectComponentRect(chart, 'dataZoom', 0) : null,
     };
   } finally {
@@ -1736,6 +1771,7 @@ test('400x240 explicit right horizontal labels reserve a complete SVG text band'
   const evidence = collectActualCartesianLabels(option, size);
   const labels = evidence.labels.slice().sort((left, right) => left.dataIndex - right.dataIndex);
   const plotRight = evidence.plotRect.x + evidence.plotRect.width;
+  assert.equal(option.dataZoom, undefined, '400x240 容量充足时不得生成类目导航器');
   assert.equal(labels.length, 3, '正值、负值与零值必须各渲染一个完整标签');
   assert.equal(labels.every((label) => label.paintedText === label.sourceText), true);
   assert.equal(labels.every((label) => label.sourceText.includes('万元')), true, '真实标签必须保留完整格式化单位');
@@ -1867,6 +1903,153 @@ test('100x100 explicit right horizontal labels keep category identity separate f
     }
   }
   assert.deepEqual(layoutFailures, [], '类目身份与 right 数据标签必须分别位于 slider 外部的独立可读区域');
+});
+
+test('100x100 explicit right horizontal labels give every series a complete non-overlapping lane', () => {
+  const size = { width: 100, height: 100 };
+  const failures = [];
+  for (const seriesCount of [2, 3]) {
+    const measures = Array.from({ length: seriesCount }, (_, seriesIndex) => ({
+      field: `value${seriesIndex + 1}`,
+      displayName: `销售额${seriesIndex + 1}`,
+      decimalPlaces: 2,
+      unitSuffix: '万元',
+    }));
+    const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+      category: `类目-${dataIndex + 1}`,
+      ...Object.fromEntries(measures.map((measure, seriesIndex) => [
+        measure.field,
+        99999999 - seriesIndex * 1111111,
+      ])),
+    }));
+    const option = buildAxisChartOption({
+      config: {
+        chartType: 'horizontalBar',
+        xField: ['category'],
+        yFields: measures,
+        labelPosition: 'right',
+      },
+      rows,
+      renderTokens: tokens,
+      size,
+    });
+    const navigator = systemNavigator(option);
+    assert.equal(option.yAxis.data.length, rows.length, `${seriesCount} 系列类目源数组必须完整`);
+    assert.equal(option.series.length, seriesCount, `${seriesCount} 个源系列必须全部保留`);
+    assert.equal(option.series.every((series) => series.data.length === rows.length), true, '每个系列源数组必须完整');
+    assert.equal(navigator.orient, 'vertical');
+
+    for (const expectedIndex of [0, Math.floor(rows.length / 2), rows.length - 1]) {
+      const range = { startValue: expectedIndex, endValue: expectedIndex };
+      const evidence = collectActualCartesianLabels(option, size, range);
+      const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
+      assert.equal(labels.length, seriesCount, `${seriesCount} 系列窗口 ${expectedIndex} 必须绘制全部标签`);
+      labels.forEach((label) => {
+        if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
+          failures.push({ type: 'incomplete-series-label', seriesCount, expectedIndex, label });
+        }
+        if (!rectInsideCanvas(label.labelRect, size)) {
+          failures.push({ type: 'series-label-outside-svg', seriesCount, expectedIndex, labelRect: label.labelRect });
+        }
+        if (label.fontSize < 6) {
+          failures.push({ type: 'series-label-below-readable-floor', seriesCount, expectedIndex, fontSize: label.fontSize });
+        }
+        const barRight = label.markRect.x + label.markRect.width;
+        if (label.labelRect.x < barRight + 0.5) {
+          failures.push({ type: 'series-label-not-right', seriesCount, expectedIndex, labelRect: label.labelRect, markRect: label.markRect });
+        }
+        const sliderIntersection = rectIntersection(label.labelRect, evidence.navigatorRect);
+        if (sliderIntersection.width > 0.5 && sliderIntersection.height > 0.5) {
+          failures.push({ type: 'series-label-overlaps-slider', seriesCount, expectedIndex, labelRect: label.labelRect, navigatorRect: evidence.navigatorRect, sliderIntersection });
+        }
+      });
+      const overlaps = overlappingLabelPairs(labels);
+      if (overlaps.length > 0) {
+        failures.push({
+          type: 'series-lanes-overlap',
+          seriesCount,
+          expectedIndex,
+          plotRect: evidence.plotRect,
+          labels: labels.map((label) => ({
+            seriesIndex: label.seriesIndex,
+            dataIndex: label.dataIndex,
+            fontSize: label.fontSize,
+            labelRect: label.labelRect,
+            markRect: label.markRect,
+          })),
+          overlaps,
+        });
+      }
+    }
+  }
+  assert.deepEqual(failures, [], '显式 right 多系列标签必须保留完整外部语义并使用互不相交的确定性 lanes');
+});
+
+test('100x100 long category identities use final wrapped height for first middle and tail windows', () => {
+  const size = { width: 100, height: 100 };
+  const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+    category: `超长业务类目身份-${dataIndex + 1}`,
+    value: dataIndex % 2 === 0 ? 0 : 1,
+  }));
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '销售额', decimalPlaces: 2, unitSuffix: '万元' }],
+      labelPosition: 'right',
+    },
+    rows,
+    renderTokens: tokens,
+    size,
+  });
+  const visibleCount = navigatorVisibleCount(option);
+  const starts = [0, Math.floor((rows.length - visibleCount) / 2), rows.length - visibleCount];
+  const failures = [];
+  assert.equal(option.yAxis.data.length, rows.length, '长类目源数组必须完整');
+  assert.equal(option.series[0].data.length, rows.length, '短/零值系列源数组必须完整');
+
+  for (const startValue of starts) {
+    const endValue = startValue + visibleCount - 1;
+    const evidence = collectActualCartesianLabels(option, size, { startValue, endValue });
+    assert.ok(evidence.navigatorRect, '首中尾窗口必须保留 vertical slider');
+    assert.equal(evidence.categoryTexts.length, visibleCount, '当前窗口每个类目必须有独立文本块');
+    assert.equal(evidence.labels.length, visibleCount, '当前窗口每个短/零值必须有完整 right 标签');
+    evidence.categoryTexts.forEach((categoryText) => {
+      if (categoryText.paintedText.replaceAll('\n', '') !== categoryText.sourceText) {
+        failures.push({ type: 'incomplete-category', startValue, endValue, categoryText });
+      }
+      if (!rectInsideCanvas(categoryText.rect, size)) {
+        failures.push({
+          type: 'category-outside-svg',
+          startValue,
+          endValue,
+          sourceText: categoryText.sourceText,
+          paintedText: categoryText.paintedText,
+          rect: categoryText.rect,
+        });
+      }
+    });
+    const categoryOverlaps = overlappingRects(evidence.categoryTexts);
+    if (categoryOverlaps.length > 0) {
+      failures.push({
+        type: 'category-blocks-overlap',
+        startValue,
+        endValue,
+        categoryTexts: evidence.categoryTexts.map((text) => ({ sourceText: text.sourceText, rect: text.rect })),
+        categoryOverlaps,
+      });
+    }
+    evidence.labels.forEach((label) => {
+      if (label.paintedText.replaceAll('\n', '') !== label.sourceText || !rectInsideCanvas(label.labelRect, size)) {
+        failures.push({ type: 'short-right-label-invalid', startValue, endValue, label });
+      }
+      const sliderIntersection = rectIntersection(label.labelRect, evidence.navigatorRect);
+      if (sliderIntersection.width > 0.5 && sliderIntersection.height > 0.5) {
+        failures.push({ type: 'short-right-label-overlaps-slider', startValue, endValue, labelRect: label.labelRect, navigatorRect: evidence.navigatorRect, sliderIntersection });
+      }
+    });
+  }
+  assert.deepEqual(failures, [], '最终类目带宽下的真实换行块高必须反推首中尾窗口容量');
 });
 
 test('real SVG keeps every visible 163 horizontal-bar label inside the plot including zero values', () => {

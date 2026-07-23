@@ -29,6 +29,8 @@ export type ChartViewportDataLabels = {
   fontSize: number;
   laneCount: number;
   distance?: number;
+  minimumFontSize?: number;
+  textBorderWidth?: number;
 };
 
 export type ChartViewportCategoryNavigation = {
@@ -82,6 +84,10 @@ export type ChartViewport = {
   };
   dataLabels: {
     rightTextMaxWidth?: number;
+    fontSize?: number;
+    lineHeight?: number;
+    categorySlotHeight?: number;
+    laneOffsets?: number[];
   };
   plotAreaRatio: number;
   mode: ChartAdaptiveMode;
@@ -127,12 +133,13 @@ function rightDataLabelMetrics(
   dataLabels: ChartViewportDataLabels,
   isHorizontalBar: boolean,
   scale: number,
+  visualFontSize?: number,
 ): RightDataLabelMetrics {
   const empty = { reserve: 0, textWidth: 0, distance: 0, measurementSafety: 0 };
   if (!isHorizontalBar || !dataLabels.visible || dataLabels.placement !== 'right') return empty;
   const labels = dataLabels.labels?.length ? dataLabels.labels : [];
   if (labels.length === 0) return empty;
-  const fontSize = finitePositive(dataLabels.fontSize, 10) * scale;
+  const fontSize = finitePositive(visualFontSize, finitePositive(dataLabels.fontSize, 10) * scale);
   const textWidth = Math.max(...labels.map((label) => estimateTextWidth(label, fontSize)));
   const rawDistance = Number(dataLabels.distance);
   const distance = (Number.isFinite(rawDistance) ? Math.max(0, rawDistance) : 4) * scale;
@@ -151,6 +158,10 @@ function logicalPixels(visualPixels: number, scale: number): number {
 
 function logicalMeasurement(visualPixels: number, scale: number): number {
   return Math.max(0, Math.round((visualPixels / scale) * 1000) / 1000);
+}
+
+function logicalSignedMeasurement(visualPixels: number, scale: number): number {
+  return Math.round((visualPixels / scale) * 1000) / 1000;
 }
 
 function visualAxisFontSize(axis: ChartViewportAxis | undefined, scale: number): number {
@@ -326,6 +337,168 @@ function fitHorizontalInsetsWithRightLabelBand(input: {
   };
 }
 
+type HorizontalBarVerticalSlotLayout = {
+  left: number;
+  right: number;
+  rightLabelBand: number;
+  rightTextMaxWidth: number;
+  fontSize: number;
+  lineHeight: number;
+  blockHeight: number;
+  minimumCategorySpan: number;
+  laneOffsets: number[];
+};
+
+function wrappedVisualLineCount(text: string, fontSize: number, maximumWidth: number): number {
+  const characters = [...String(text || '')];
+  if (characters.length === 0) return 0;
+  const width = Math.max(1, maximumWidth);
+  let lines = 1;
+  let lineWidth = 0;
+  for (const character of characters) {
+    const characterWidth = estimateTextWidth(character, fontSize);
+    if (lineWidth > 0 && lineWidth + characterWidth > width + 1e-6) {
+      lines += 1;
+      lineWidth = characterWidth;
+    } else {
+      lineWidth += characterWidth;
+    }
+  }
+  return lines;
+}
+
+function maximumWrappedVisualLineCount(labels: string[], fontSize: number, maximumWidth: number): number {
+  if (labels.length === 0) return 0;
+  return Math.max(...labels.map((label) => wrappedVisualLineCount(label, fontSize, maximumWidth)));
+}
+
+function visualFontCandidates(baseFontSize: number, minimumFontSize: number): number[] {
+  const candidates = [];
+  for (let fontSize = baseFontSize; fontSize > minimumFontSize; fontSize -= 0.5) {
+    candidates.push(Math.round(fontSize * 1000) / 1000);
+  }
+  candidates.push(minimumFontSize);
+  return [...new Set(candidates)];
+}
+
+function visualInsetCandidates(minimum: number, maximum: number): number[] {
+  const candidates = [minimum, maximum];
+  for (let inset = Math.ceil(minimum); inset < maximum; inset += 1) candidates.push(inset);
+  return [...new Set(candidates.map((value) => Math.round(value * 1000) / 1000))]
+    .sort((left, right) => left - right);
+}
+
+function resolveHorizontalBarVerticalSlotLayout(input: {
+  dataLabels: ChartViewportDataLabels;
+  scale: number;
+  visualWidth: number;
+  plotVisualHeight: number;
+  preferredLeft: number;
+  minimumLeft: number;
+  fixedRight: number;
+  verticalNavigatorBand: number;
+  edge: number;
+  axisGap: number;
+  categoryLabels: string[];
+  categoryFontSize: number;
+  minimumCategorySpan: number;
+}): HorizontalBarVerticalSlotLayout {
+  const minimumPlotWidth = Math.min(
+    input.visualWidth * 0.5,
+    Math.max(8, input.visualWidth * 0.08),
+  );
+  const maximumInsets = Math.max(0, input.visualWidth - minimumPlotWidth);
+  const fixedRightBands = Math.min(
+    maximumInsets,
+    input.fixedRight + input.verticalNavigatorBand,
+  );
+  const flexibleBudget = Math.max(0, maximumInsets - fixedRightBands);
+  const minimumLeft = Math.min(input.preferredLeft, input.minimumLeft, flexibleBudget);
+  const maximumLeft = Math.min(input.preferredLeft, flexibleBudget);
+  const baseFontSize = finitePositive(input.dataLabels.fontSize, 10) * input.scale;
+  const minimumFontSize = Math.min(
+    baseFontSize,
+    finitePositive(input.dataLabels.minimumFontSize, 6 / input.scale) * input.scale,
+  );
+  const textBorderWidth = Math.max(0, Number(input.dataLabels.textBorderWidth) || 0) * input.scale;
+  const laneCount = Math.max(1, Math.trunc(finitePositive(input.dataLabels.laneCount, 1)));
+  let fallback: HorizontalBarVerticalSlotLayout | undefined;
+
+  for (const fontSize of visualFontCandidates(baseFontSize, minimumFontSize)) {
+    const metrics = rightDataLabelMetrics(input.dataLabels, true, input.scale, fontSize);
+    let bestForFont: HorizontalBarVerticalSlotLayout | undefined;
+    for (const left of visualInsetCandidates(minimumLeft, maximumLeft)) {
+      const rightLabelBand = Math.min(metrics.reserve, Math.max(0, flexibleBudget - left));
+      const rightTextMaxWidth = Math.max(
+        1,
+        rightLabelBand - metrics.distance - metrics.measurementSafety,
+      );
+      const categoryTextWidth = Math.max(1, left - input.edge - input.axisGap);
+      const categoryLineCount = maximumWrappedVisualLineCount(
+        input.categoryLabels,
+        input.categoryFontSize,
+        categoryTextWidth,
+      );
+      const dataLabelLineCount = maximumWrappedVisualLineCount(
+        input.dataLabels.labels,
+        fontSize,
+        rightTextMaxWidth,
+      );
+      const lineHeight = fontSize;
+      const blockHeight = Math.max(lineHeight, dataLabelLineCount * lineHeight + textBorderWidth);
+      const laneGap = Math.max(1, fontSize * 0.15);
+      const laneStep = blockHeight + laneGap;
+      const lanesHeight = laneCount * blockHeight + Math.max(0, laneCount - 1) * laneGap;
+      const categoryHeight = categoryLineCount * input.categoryFontSize;
+      const minimumCategorySpan = Math.max(
+        input.minimumCategorySpan,
+        categoryHeight,
+        lanesHeight,
+      );
+      const laneOffsets = Array.from(
+        { length: laneCount },
+        (_, index) => (index - (laneCount - 1) / 2) * laneStep,
+      );
+      const candidate: HorizontalBarVerticalSlotLayout = {
+        left,
+        right: fixedRightBands + rightLabelBand,
+        rightLabelBand,
+        rightTextMaxWidth,
+        fontSize,
+        lineHeight,
+        blockHeight,
+        minimumCategorySpan,
+        laneOffsets,
+      };
+      if (
+        !bestForFont
+        || candidate.minimumCategorySpan < bestForFont.minimumCategorySpan - 0.5
+        || (
+          Math.abs(candidate.minimumCategorySpan - bestForFont.minimumCategorySpan) <= 0.5
+          && candidate.left > bestForFont.left
+        )
+      ) {
+        bestForFont = candidate;
+      }
+    }
+    if (!bestForFont) continue;
+    fallback = bestForFont;
+    if (bestForFont.minimumCategorySpan <= input.plotVisualHeight + 0.5) return bestForFont;
+  }
+
+  return fallback || {
+    left: minimumLeft,
+    right: fixedRightBands,
+    rightLabelBand: 0,
+    rightTextMaxWidth: 1,
+    fontSize: minimumFontSize,
+    lineHeight: minimumFontSize,
+    blockHeight: minimumFontSize,
+    minimumCategorySpan: Math.max(input.minimumCategorySpan, minimumFontSize),
+    laneOffsets: Array.from({ length: laneCount }, () => 0),
+  };
+}
+
 function resolveChartViewportWithAdaptiveLayout(
   input: ChartViewportInput,
   adaptiveLayout: ChartAdaptiveLayout,
@@ -377,6 +550,7 @@ function resolveChartViewportWithAdaptiveLayout(
     const categoryBandCap = Math.min(visualWidth * 0.31, 220);
     left = Math.min(categoryBandCap, leftLabelWidth + axisGap + edge);
   }
+  const preferredLeft = left;
   const minimumLeft = isHorizontalBar && leftAxis.visible && leftAxis.type === 'category'
     ? Math.min(left, edge + axisGap + leftAxisFontSize)
     : Math.min(left, edge);
@@ -433,7 +607,7 @@ function resolveChartViewportWithAdaptiveLayout(
   const navigationCategoryCount = navigation
     ? normalizedCategoryCount(navigation.categoryCount)
     : categoryCount;
-  const plotVisualWidth = Math.max(0, visualWidth - left - right);
+  let plotVisualWidth = Math.max(0, visualWidth - left - right);
   const plotVisualHeight = Math.max(0, visualHeight - top - bottom);
   const leftBoundaryClearance = !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value'
     ? leftLabelWidth + axisGap
@@ -441,24 +615,74 @@ function resolveChartViewportWithAdaptiveLayout(
   const rightBoundaryClearance = !isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
     ? rightLabelWidth + axisGap
     : 0;
-  const rightLabelNeedsWrapping = mode === 'micro'
-    && externalRightLabelReserve > fittedExternalRightLabelReserve + 0.5;
-  const minimumCategorySpan = rightLabelNeedsWrapping
-    ? Math.max(adaptiveLayout.navigator.minimumCategorySpan, plotVisualHeight)
-    : adaptiveLayout.navigator.minimumCategorySpan;
-  const navigatorCandidate = navigation
-    ? buildCategoryNavigator({
-      chartType: input.chartType,
-      categoryCount: navigationCategoryCount,
-      plotWidth: plotVisualWidth,
-      plotHeight: plotVisualHeight,
-      longestValueLabelWidth: navigation.longestValueLabelWidth * scale,
-      minimumCategorySpan,
-      leftBoundaryClearance,
-      rightBoundaryClearance,
-    })
-    : disabledNavigator(categoryCount, isHorizontalBar);
-  if (isHorizontalBar && leftAxis.visible && leftAxis.type === 'category') {
+  const buildNavigator = (resolvedPlotWidth: number, minimumCategorySpan: number) => (
+    navigation
+      ? buildCategoryNavigator({
+          chartType: input.chartType,
+          categoryCount: navigationCategoryCount,
+          plotWidth: resolvedPlotWidth,
+          plotHeight: plotVisualHeight,
+          longestValueLabelWidth: navigation.longestValueLabelWidth * scale,
+          minimumCategorySpan,
+          leftBoundaryClearance,
+          rightBoundaryClearance,
+        })
+      : disabledNavigator(categoryCount, isHorizontalBar)
+  );
+  let rightSlotLayout: HorizontalBarVerticalSlotLayout | undefined;
+  let navigatorCandidate: CategoryNavigator;
+  if (externalRightLabelReserve > 0) {
+    const resolveRightSlots = (verticalNavigatorBand: number) => resolveHorizontalBarVerticalSlotLayout({
+      dataLabels: input.dataLabels,
+      scale,
+      visualWidth,
+      plotVisualHeight,
+      preferredLeft,
+      minimumLeft,
+      fixedRight,
+      verticalNavigatorBand,
+      edge,
+      axisGap,
+      categoryLabels: leftAxis.labels || [],
+      categoryFontSize: leftAxisFontSize,
+      minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+    });
+    const withoutNavigator = resolveRightSlots(0);
+    const previewNavigator = buildNavigator(
+      Math.max(0, visualWidth - withoutNavigator.left - withoutNavigator.right),
+      withoutNavigator.minimumCategorySpan,
+    );
+    if (previewNavigator.enabled && previewNavigator.orientation === 'vertical') {
+      const verticalNavigatorClearance = 4;
+      const withNavigator = resolveRightSlots(previewNavigator.band + verticalNavigatorClearance);
+      const finalMinimumCategorySpan = Math.max(
+        withoutNavigator.minimumCategorySpan,
+        withNavigator.minimumCategorySpan,
+      );
+      navigatorCandidate = buildNavigator(
+        Math.max(0, visualWidth - withNavigator.left - withNavigator.right),
+        finalMinimumCategorySpan,
+      );
+      rightSlotLayout = { ...withNavigator, minimumCategorySpan: finalMinimumCategorySpan };
+    } else {
+      navigatorCandidate = previewNavigator;
+      rightSlotLayout = withoutNavigator;
+    }
+    left = rightSlotLayout.left;
+    right = rightSlotLayout.right;
+    plotVisualWidth = Math.max(0, visualWidth - left - right);
+  } else {
+    navigatorCandidate = buildNavigator(
+      plotVisualWidth,
+      adaptiveLayout.navigator.minimumCategorySpan,
+    );
+  }
+  if (
+    externalRightLabelReserve === 0
+    && isHorizontalBar
+    && leftAxis.visible
+    && leftAxis.type === 'category'
+  ) {
     const visibleCategoryCount = Math.max(1, navigatorCandidate.visibleCount);
     const categorySlotHeight = plotVisualHeight / visibleCategoryCount;
     const categoryLineHeight = Math.max(1, leftAxisFontSize * 1.18);
@@ -478,22 +702,7 @@ function resolveChartViewportWithAdaptiveLayout(
   const verticalNavigatorBand = navigator.enabled && navigator.orientation === 'vertical'
     ? navigator.band
     : 0;
-  let finalRight = right + verticalNavigatorBand;
-  if (externalRightLabelReserve > 0) {
-    const verticalNavigatorClearance = verticalNavigatorBand > 0 ? 4 : 0;
-    ({
-      left,
-      right: finalRight,
-      rightLabelBand: fittedExternalRightLabelReserve,
-    } = fitHorizontalInsetsWithRightLabelBand({
-      left,
-      minimumLeft,
-      fixedRight,
-      requestedRightLabelBand: externalRightLabelReserve,
-      verticalNavigatorBand: verticalNavigatorBand + verticalNavigatorClearance,
-      visualWidth,
-    }));
-  }
+  const finalRight = externalRightLabelReserve > 0 ? right : right + verticalNavigatorBand;
   let finalXLabelCount = navigator.enabled
     && navigator.orientation === 'horizontal'
     && xAxis.type === 'category'
@@ -596,20 +805,19 @@ function resolveChartViewportWithAdaptiveLayout(
       ),
     },
     dataLabels: {
-      ...(fittedExternalRightLabelReserve > 0
+      ...(rightSlotLayout
         ? {
             rightTextMaxWidth: logicalMeasurement(
-              Math.min(
-                rightLabelMetrics.textWidth,
-                Math.max(
-                  0,
-                  fittedExternalRightLabelReserve
-                    - rightLabelMetrics.distance
-                    - rightLabelMetrics.measurementSafety,
-                ),
-              ),
+              rightSlotLayout.rightTextMaxWidth,
               scale,
             ),
+            fontSize: logicalMeasurement(rightSlotLayout.fontSize, scale),
+            lineHeight: logicalMeasurement(rightSlotLayout.lineHeight, scale),
+            categorySlotHeight: logicalMeasurement(
+              plotVisualHeight / Math.max(1, navigator.visibleCount),
+              scale,
+            ),
+            laneOffsets: rightSlotLayout.laneOffsets.map((offset) => logicalSignedMeasurement(offset, scale)),
           }
         : {}),
     },
