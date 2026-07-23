@@ -73,6 +73,12 @@ export type ChartViewport = {
     yRight: { labelWidth: number; margin: number; inside: boolean };
   };
   navigator: CategoryNavigator;
+  legend: {
+    visible: boolean;
+    position: 'right' | 'bottom' | 'none';
+    mode: 'plain' | 'scroll';
+    band: number;
+  };
   plotAreaRatio: number;
   mode: ChartAdaptiveMode;
   safePlot: {
@@ -136,7 +142,7 @@ function resolveVisualXAxisMetrics(input: {
   scale: number;
   compact: boolean;
   legendBand: number;
-  legendPosition: ChartViewportInput['legend']['position'];
+  legendPosition: ChartViewport['legend']['position'];
 }): VisualXAxisMetrics {
   const labelCount = Math.max(1, normalizedCategoryCount(input.labelCount));
   const slotWidth = Math.max(1, input.plotWidth) / labelCount;
@@ -165,20 +171,14 @@ function resolveVisualXAxisMetrics(input: {
     Math.floor((bandBudget - margin) / lineHeight) - staggeredOffsetLines,
   );
   const maxLines = singleLine ? 1 : Math.min(3, availableContentLines);
-  const inside = input.axis.visible
-    && input.axis.type === 'category'
-    && !singleLine
-    && maxLines <= 1;
   const labelBand = !input.axis.visible
     ? 0
-    : inside
-      ? 0
-      : Math.min(
-          bandBudget,
-          margin + lineHeight * (maxLines + staggeredOffsetLines),
-        );
+    : Math.min(
+        bandBudget,
+        margin + lineHeight * (maxLines + staggeredOffsetLines),
+      );
 
-  return { labelBand, margin, fontSize, slotWidth, wrapMode, maxLines, inside };
+  return { labelBand, margin, fontSize, slotWidth, wrapMode, maxLines, inside: false };
 }
 
 function normalizedCategoryCount(value: unknown): number {
@@ -209,6 +209,7 @@ function logicalNavigator(
   grid: ChartViewport['grid'],
   edge: number,
   bottomLegendBand: number,
+  rightLegendBand: number,
 ): CategoryNavigator {
   if (!navigator.enabled) {
     return navigator;
@@ -234,7 +235,7 @@ function logicalNavigator(
     band,
     option: {
       ...navigator.option,
-      right: logicalMeasurement(edge, scale),
+      right: logicalMeasurement(edge + rightLegendBand, scale),
       top: grid.top,
       bottom: grid.bottom,
       width: band,
@@ -277,29 +278,50 @@ function resolveChartViewportWithAdaptiveLayout(
   const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
   const axisGap = compact ? 4 : 6;
   const isHorizontalBar = input.chartType === 'horizontalBar';
+  const legendVisible = Boolean(input.legend.visible && adaptiveLayout.legend.visible);
+  const legendPosition = legendVisible ? adaptiveLayout.legend.position : 'none';
+  const requestedLegendBand = legendVisible
+    ? Math.max(0, finitePositive(input.legend.height, 0) * scale)
+    : 0;
+  const bottomLegendBand = legendPosition === 'bottom' ? requestedLegendBand : 0;
+  const rightLegendBand = legendPosition === 'right'
+    ? Math.min(
+        visualWidth * 0.22,
+        Math.max(72, requestedLegendBand * 3.5),
+      )
+    : 0;
 
   const leftAxis = input.axes.yLeft;
   const rightAxis = input.axes.yRight;
   const leftAxisFontSize = visualAxisFontSize(leftAxis, scale);
   const rightAxisFontSize = visualAxisFontSize(rightAxis, scale);
-  const leftLabelWidth = widestVisualLabel(leftAxis, leftAxisFontSize)
-    + (leftAxis.visible && leftAxis.type === 'value' ? leftAxisFontSize : 0);
-  const rightLabelWidth = widestVisualLabel(rightAxis, rightAxisFontSize)
-    + (rightAxis?.visible && rightAxis.type === 'value' ? rightAxisFontSize : 0);
+  const leftLabelWidth = mode === 'micro' && leftAxis.type === 'value'
+    ? 0
+    : widestVisualLabel(leftAxis, leftAxisFontSize);
+  const rightLabelWidth = mode === 'micro' && rightAxis?.type === 'value'
+    ? 0
+    : widestVisualLabel(rightAxis, rightAxisFontSize);
 
-  let left = edge;
+  let left = edge + (
+    !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value' && leftLabelWidth > 0
+      ? leftLabelWidth + axisGap
+      : 0
+  );
   if (isHorizontalBar && leftAxis.visible && leftAxis.type === 'category') {
     const categoryBandCap = Math.min(visualWidth * 0.31, 220);
     left = Math.min(categoryBandCap, leftLabelWidth + axisGap + edge);
   }
-  let right = edge;
+  let right = edge
+    + (!isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
+      && rightLabelWidth > 0
+      ? rightLabelWidth + axisGap
+      : 0)
+    + rightLegendBand;
   const initialPlotVisualWidth = Math.max(1, visualWidth - left - right);
 
   const xAxis = input.axes.x;
   const xLabelCount = Math.max(1, xAxis.labels?.length || 0);
-  const legendBand = input.legend.visible && input.legend.position !== 'none'
-    ? Math.max(0, finitePositive(input.legend.height, 0) * scale)
-    : 0;
+  const legendBand = bottomLegendBand;
   let xMetrics = resolveVisualXAxisMetrics({
     axis: xAxis,
     labelCount: xLabelCount,
@@ -308,7 +330,7 @@ function resolveChartViewportWithAdaptiveLayout(
     scale,
     compact,
     legendBand,
-    legendPosition: input.legend.position,
+    legendPosition,
   });
 
   const titleBand = input.title.visible
@@ -319,12 +341,11 @@ function resolveChartViewportWithAdaptiveLayout(
     : 0;
   let top = edge
     + titleBand
-    + topOverlayBand
-    + (input.legend.visible && input.legend.position === 'top' ? legendBand + 4 : 0);
+    + topOverlayBand;
   const requestedTop = top;
   let bottom = edge
     + xMetrics.labelBand
-    + (input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0);
+    + bottomLegendBand;
   ({ top, bottom } = fitVerticalInsets(top, bottom, visualHeight, edge));
 
   const categoryCount = categoryAxisCount(input, isHorizontalBar);
@@ -384,7 +405,7 @@ function resolveChartViewportWithAdaptiveLayout(
     scale,
     compact,
     legendBand,
-    legendPosition: input.legend.position,
+    legendPosition,
   });
   if (navigator.enabled && navigator.orientation === 'horizontal' && compact && xMetrics.labelBand > 0) {
     const compactNavigatorMargin = Math.min(xMetrics.margin, 1);
@@ -405,7 +426,7 @@ function resolveChartViewportWithAdaptiveLayout(
     requestedTop,
     edge
       + xMetrics.labelBand
-      + (input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0),
+      + bottomLegendBand,
     Math.max(1, visualHeight - horizontalNavigatorReserve),
     edge,
   ));
@@ -447,12 +468,12 @@ function resolveChartViewportWithAdaptiveLayout(
       yLeft: {
         labelWidth: logicalMeasurement(horizontalCategoryLabelWidth, scale),
         margin: logicalMeasurement(axisGap, scale),
-        inside: Boolean(leftAxis.visible && leftAxis.type === 'value'),
+        inside: false,
       },
       yRight: {
         labelWidth: logicalMeasurement(rightLabelWidth, scale),
         margin: logicalMeasurement(axisGap, scale),
-        inside: Boolean(rightAxis?.visible && rightAxis.type === 'value'),
+        inside: false,
       },
     },
     navigator: logicalNavigator(
@@ -460,8 +481,18 @@ function resolveChartViewportWithAdaptiveLayout(
       scale,
       grid,
       navigatorEdge,
-      input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0,
+      bottomLegendBand,
+      rightLegendBand,
     ),
+    legend: {
+      visible: legendVisible,
+      position: legendPosition,
+      mode: adaptiveLayout.legend.mode,
+      band: logicalMeasurement(
+        legendPosition === 'right' ? rightLegendBand : bottomLegendBand,
+        scale,
+      ),
+    },
     plotAreaRatio: (plotWidth * plotHeight) / (width * height),
     mode,
     safePlot: {
@@ -493,7 +524,7 @@ function resolveFallbackAdaptiveLayout(
     plotWidth,
     plotHeight,
     categoryCount: navigation?.categoryCount ?? categoryAxisCount(input, isHorizontalBar),
-    seriesCount: 1,
+    seriesCount: input.legend.visible ? 2 : 1,
     longestCategoryWidth: (navigation?.longestCategoryWidth ?? 0) * scale,
     longestValueLabelWidth: (navigation?.longestValueLabelWidth ?? 0) * scale,
   });

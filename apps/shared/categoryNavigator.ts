@@ -63,11 +63,87 @@ export type CategoryNavigatorOption =
   | HorizontalCategoryNavigatorOption
   | VerticalCategoryNavigatorOption;
 
+export type CategoryWindowAnchor = 'start' | 'end' | 'center' | 'focus';
+
+export type CategoryWindowState = {
+  startValue: number;
+  endValue: number;
+  focusValue?: number;
+};
+
+export type ReconciledCategoryWindow = {
+  startValue: number;
+  endValue: number;
+  anchor: CategoryWindowAnchor;
+};
+
 const supportedChartTypes = new Set(['bar', 'horizontalBar', 'line', 'area', 'combo']);
-const BOUNDARY_CLEARANCE_SLOT_SHARE = 2 / 3;
 
 function nonNegativeNumber(value: number) {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+function sourceIndex(value: unknown, fallback: number): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.trunc(numeric) : fallback;
+}
+
+export function reconcileCategoryWindow(input: {
+  categoryCount: number;
+  visibleCount: number;
+  previous?: CategoryWindowState | null;
+}): ReconciledCategoryWindow {
+  const categoryCount = Math.trunc(nonNegativeNumber(input.categoryCount));
+  if (categoryCount === 0) {
+    return { startValue: 0, endValue: -1, anchor: 'start' };
+  }
+
+  const visibleCount = Math.min(
+    categoryCount,
+    Math.max(1, Math.trunc(nonNegativeNumber(input.visibleCount))),
+  );
+  const maximumStart = categoryCount - visibleCount;
+  const previous = input.previous;
+  if (!previous) {
+    return { startValue: 0, endValue: visibleCount - 1, anchor: 'start' };
+  }
+
+  const previousStart = Math.min(
+    categoryCount - 1,
+    Math.max(0, sourceIndex(previous.startValue, 0)),
+  );
+  const previousEnd = Math.min(
+    categoryCount - 1,
+    Math.max(previousStart, sourceIndex(previous.endValue, previousStart)),
+  );
+  const hasFocus = Number.isFinite(Number(previous.focusValue));
+  const anchor: CategoryWindowAnchor = hasFocus
+    ? 'focus'
+    : previousStart === 0
+      ? 'start'
+      : previousEnd === categoryCount - 1
+        ? 'end'
+        : 'center';
+
+  if (anchor === 'start') {
+    return { startValue: 0, endValue: visibleCount - 1, anchor };
+  }
+  if (anchor === 'end') {
+    return { startValue: maximumStart, endValue: categoryCount - 1, anchor };
+  }
+
+  const anchorValue = anchor === 'focus'
+    ? Math.min(categoryCount - 1, Math.max(0, sourceIndex(previous.focusValue, previousStart)))
+    : Math.round((previousStart + previousEnd) / 2);
+  const startValue = Math.min(
+    maximumStart,
+    Math.max(0, anchorValue - Math.floor((visibleCount - 1) / 2)),
+  );
+  return {
+    startValue,
+    endValue: startValue + visibleCount - 1,
+    anchor,
+  };
 }
 
 export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryNavigator {
@@ -84,23 +160,8 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
   }
 
   const axisLength = nonNegativeNumber(horizontalBar ? input.plotHeight : input.plotWidth);
-  const usableAxisLength = Math.max(
-    0,
-    axisLength - band,
-  );
   const minimumSlot = Math.max(1, nonNegativeNumber(input.minimumCategorySpan));
-  const baseCapacity = Math.floor(usableAxisLength / minimumSlot);
-  const boundaryMinimumSlot = horizontalBar
-    ? minimumSlot
-    : Math.max(
-      minimumSlot,
-      nonNegativeNumber(input.longestValueLabelWidth)
-        + nonNegativeNumber(input.leftBoundaryClearance ?? 0) * BOUNDARY_CLEARANCE_SLOT_SHARE,
-      nonNegativeNumber(input.longestValueLabelWidth)
-        + nonNegativeNumber(input.rightBoundaryClearance ?? 0) * BOUNDARY_CLEARANCE_SLOT_SHARE,
-  );
-  const boundaryCapacity = Math.floor(axisLength / boundaryMinimumSlot);
-  const capacity = Math.min(baseCapacity, boundaryCapacity);
+  const capacity = Math.max(1, Math.floor(axisLength / minimumSlot));
   const visibleCount = count > 0 ? Math.min(count, Math.max(1, capacity)) : 0;
   const enabled = supportedChartTypes.has(input.chartType)
     && count > visibleCount;

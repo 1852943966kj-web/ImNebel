@@ -213,7 +213,7 @@ test('combo roles own exactly one axis and right-axis formatting belongs to line
   assert.equal(option.yAxis[0].axisLabel.formatter(820000), '82万');
 });
 
-test('renderScale=0.4 keeps Cartesian text readable and visual side insets within 10px', () => {
+test('renderScale=0.4 keeps Cartesian text readable in external value-axis gutters', () => {
   const renderScale = 0.4;
   const option = buildAxisChartOption({
     config: {
@@ -243,8 +243,10 @@ test('renderScale=0.4 keeps Cartesian text readable and visual side insets withi
     const visualFontSize = fontSize * renderScale;
     assert.equal(visualFontSize >= 6 && visualFontSize <= 11, true, `视觉字号 ${visualFontSize}px 必须落在 6..11px`);
   });
-  assert.equal(option.grid.left * renderScale <= 10, true, 'grid.left 输出为 logical px，换算后不得超过 10 visual px');
-  assert.equal(option.grid.right * renderScale <= 10, true, 'grid.right 输出为 logical px，换算后不得超过 10 visual px');
+  assert.equal(option.grid.left * renderScale > 10, true, '左数值轴必须使用独立外部 gutter');
+  assert.equal(option.grid.right * renderScale > 10, true, '右数值轴必须使用独立外部 gutter');
+  assert.equal(option.yAxis[0].axisLabel.inside, false);
+  assert.equal(option.yAxis[1].axisLabel.inside, false);
 });
 
 test('scaled 163-category axis keeps complete source labels behind one horizontal navigator', () => {
@@ -826,7 +828,7 @@ test('vertical data labels use deterministic local lanes without expanding the g
   assert.equal(Math.max(firstTargetCenterY, thirdTargetCenterY) <= 360 - labelRect.height / 2, true, '局部布局不得越过容器底部');
 });
 
-test('vertical labels reserve in-plot clearance for inside value-axis top ticks', () => {
+test('vertical labels stay in safePlot while value-axis ticks remain outside', () => {
   const option = buildAxisChartOption({
     config: {
       chartType: 'bar',
@@ -853,10 +855,8 @@ test('vertical labels reserve in-plot clearance for inside value-axis top ticks'
   const bounds = cartesianLayoutBounds(layout, labelRect);
 
   assert.equal(option.grid.top <= 16, true, '图表空间利用率不应通过扩大顶部 grid 留白实现');
-  assert.ok(
-    bounds.y > option.grid.top,
-    '纵向数据标签必须避开 grid 内侧的顶部数值轴刻度文本',
-  );
+  assert.equal(option.yAxis.axisLabel.inside, false, '数值轴刻度文本必须留在 safePlot 外');
+  assert.equal(bounds.y >= option.grid.top, true, '纵向数据标签不得越过 safePlot 顶边界');
 });
 
 test('boundary labels reserve the inside value-axis text bands without losing local binding', () => {
@@ -1393,6 +1393,49 @@ function denseComboOption(categoryCount, size) {
 }
 
 const denseNavigatorEvidence = [];
+
+test('240x170 dual-axis combo keeps navigator, first window, and tail window outside each other', () => {
+  const size = { width: 240, height: 170 };
+  const option = denseComboOption(18, size);
+  const navigator = systemNavigator(option);
+  const visibleCount = navigatorVisibleCount(option);
+  const safePlot = {
+    left: Number(option.grid.left),
+    top: Number(option.grid.top),
+    right: size.width - Number(option.grid.right),
+    bottom: size.height - Number(option.grid.bottom),
+  };
+  const navigatorTop = size.height - Number(navigator.bottom) - Number(navigator.height);
+
+  assert.equal(option.yAxis[0].axisLabel.inside, false, '左数值轴文字不得侵入绘图区');
+  assert.equal(option.yAxis[1].axisLabel.inside, false, '右数值轴文字不得侵入绘图区');
+  assert.equal(Number(option.grid.left) > 10 && Number(option.grid.right) > 10, true);
+  assert.equal(navigatorTop >= safePlot.bottom, true, 'navigator option 不得与 safePlot 相交');
+  assert.equal(option.xAxis.data.length, 18, '类目轴必须保留源数据全集');
+  assert.equal(option.series.every((series) => series.data.length === 18), true, '每个系列必须保留源数据全集');
+
+  for (const range of [
+    { startValue: 0, endValue: visibleCount - 1, description: '首窗' },
+    { startValue: 18 - visibleCount, endValue: 17, description: '尾窗' },
+  ]) {
+    const evidence = collectActualCartesianLabels(option, size, range);
+    assert.equal(evidence.labels.length, visibleCount * 3, `${range.description}必须绘制当前窗口的全部系列标签`);
+    evidence.labels.forEach((label) => {
+      assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, `${range.description} ${label.dataIndex} 左越界`);
+      assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, `${range.description} ${label.dataIndex} 上越界`);
+      assert.equal(
+        label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5,
+        true,
+        `${range.description} ${label.dataIndex} 右越界`,
+      );
+      assert.equal(
+        label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5,
+        true,
+        `${range.description} ${label.dataIndex} 下越界`,
+      );
+    });
+  }
+});
 
 test('real SVG keeps every visible 84/163 combo label complete, locally bound, and non-overlapping', () => {
   for (const categoryCount of [84, 163]) {

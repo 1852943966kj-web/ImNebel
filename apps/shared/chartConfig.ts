@@ -616,7 +616,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     .map((role) => role.measure);
   const leftAxisName = config.leftYAxisName || '';
   const rightAxisName = config.rightYAxisName || '';
-  const showLegend = !isMiniTrend && !size.tiny && seriesRoles.length > 1;
+  const legendRequested = !isMiniTrend && seriesRoles.length > 1;
   const hasDualValueAxes = config.chartType === 'combo' && rightAxisMeasures.length > 0;
   const showXAxisLabels = !isMiniTrend;
   const showVerticalValueAxisMinLabel = !visuallyCompact;
@@ -648,9 +648,9 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     renderScale,
     title: { visible: false, height: 0 },
     legend: {
-      visible: showLegend,
-      position: showLegend ? 'bottom' : 'none',
-      height: showLegend ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
+      visible: legendRequested,
+      position: legendRequested ? 'bottom' : 'none',
+      height: legendRequested ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
     },
     axes: {
       x: {
@@ -694,6 +694,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       labelHeight: estimatedLabelHeight,
     },
   });
+  const showLegend = viewport.legend.visible;
+  const valueSplitNumber = viewport.mode === 'regular'
+    ? 5
+    : viewport.mode === 'compact'
+      ? 3
+      : 2;
+  const showValueAxisLabels = viewport.mode !== 'micro';
+  const showAxisNames = viewport.mode === 'regular';
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || rows.length);
   const barSeriesCount = Math.max(1, seriesRoles.filter((role) => role.type === 'bar').length);
   const adaptive = resolveChartAdaptiveLayout({
@@ -854,10 +862,10 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     role.yAxisIndex,
   ));
   const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
-  const legendBottom = visuallyCompact ? 4 : 6;
+  const legendEdge = visuallyCompact ? 4 : 6;
   const formatCategory = (value: unknown) => String(value ?? '');
   return {
-    __dashboardAdaptiveMode: adaptive.mode,
+    __dashboardAdaptiveMode: viewport.mode,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },
@@ -878,7 +886,21 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       },
     },
     legend: showLegend ? {
-      bottom: legendBottom,
+      ...(viewport.legend.position === 'right'
+        ? {
+            right: legendEdge,
+            top: 'middle',
+            orient: 'vertical',
+            width: Math.max(1, viewport.legend.band - legendEdge),
+            height: Math.max(1, viewport.safePlot.height),
+          }
+        : {
+            bottom: legendEdge,
+            orient: 'horizontal',
+            left: viewport.grid.left,
+            right: viewport.grid.right,
+            height: Math.max(1, viewport.legend.band - legendEdge),
+          }),
       type: 'scroll',
       data: series.map((item: any) => item.name),
       itemWidth: legendToken?.itemWidth,
@@ -909,33 +931,51 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     },
     yAxis: config.chartType === 'combo' && config.lineMeasures.length > 0
       ? [
-        { ...axisVisual, show: showCartesianAxis, type: 'value', splitNumber: visuallyCompact ? 3 : undefined, name: leftAxisName, nameLocation: 'middle', nameGap: -20, nameTextStyle: { fontSize: axisFontSize, color: input.renderTokens?.text.secondary }, axisLabel: { show: true, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(leftAxisMeasures) } },
         {
           ...axisVisual,
           show: showCartesianAxis,
           type: 'value',
-          splitNumber: visuallyCompact ? 3 : undefined,
-          name: rightAxisName,
+          splitNumber: valueSplitNumber,
+          name: showAxisNames ? leftAxisName : '',
           nameLocation: 'middle',
-          nameGap: -20,
+          nameGap: viewport.axes.yLeft.labelWidth + viewport.axes.yLeft.margin,
+          nameTextStyle: { fontSize: axisFontSize, color: input.renderTokens?.text.secondary },
+          axisLabel: {
+            show: showValueAxisLabels,
+            showMinLabel: showVerticalValueAxisMinLabel,
+            inside: viewport.axes.yLeft.inside,
+            fontSize: axisFontSize,
+            color: input.renderTokens?.text.secondary,
+            margin: viewport.axes.yLeft.margin,
+            formatter: axisLabelFormatter(leftAxisMeasures),
+          },
+        },
+        {
+          ...axisVisual,
+          show: showCartesianAxis,
+          type: 'value',
+          splitNumber: valueSplitNumber,
+          name: showAxisNames ? rightAxisName : '',
+          nameLocation: 'middle',
+          nameGap: viewport.axes.yRight.labelWidth + viewport.axes.yRight.margin,
           nameTextStyle: { fontSize: axisFontSize, color: input.renderTokens?.text.secondary },
           position: 'right',
           axisLine: { show: false },
           axisTick: { show: false },
           splitLine: { show: false },
-          axisLabel: { show: true, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
+          axisLabel: { show: showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
         },
       ]
       : {
         ...axisVisual,
         show: showCartesianAxis,
         type: isHorizontal ? 'category' : 'value',
-        splitNumber: !isHorizontal && visuallyCompact ? 3 : undefined,
-        name: config.leftYAxisName || config.xAxisName || '',
+        splitNumber: !isHorizontal ? valueSplitNumber : undefined,
+        name: showAxisNames ? config.leftYAxisName || config.xAxisName || '' : '',
         data: isHorizontal ? categories : undefined,
         axisLabel: isHorizontal
           ? { show: isMiniTrend ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
-          : { show: isMiniTrend ? false : true, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
+          : { show: isMiniTrend ? false : showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
         inverse: isHorizontal || undefined,
       },
     series,

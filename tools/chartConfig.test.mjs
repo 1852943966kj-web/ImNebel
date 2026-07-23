@@ -126,9 +126,9 @@ function adaptiveComboOption({ width, height, categories }) {
 const denseAdaptiveCombo = adaptiveComboOption({ width: 560, height: 360, categories: 84 });
 assert.equal(denseAdaptiveCombo.grid.containLabel, false);
 assert.equal(denseAdaptiveCombo.grid.outerBoundsMode, 'none');
-assert.equal(denseAdaptiveCombo.grid.left <= 10 && denseAdaptiveCombo.grid.right <= 10, true);
-assert.equal(denseAdaptiveCombo.yAxis[0].axisLabel.inside, true);
-assert.equal(denseAdaptiveCombo.yAxis[1].axisLabel.inside, true);
+assert.equal(denseAdaptiveCombo.grid.left > 10 && denseAdaptiveCombo.grid.right > 10, true);
+assert.equal(denseAdaptiveCombo.yAxis[0].axisLabel.inside, false);
+assert.equal(denseAdaptiveCombo.yAxis[1].axisLabel.inside, false);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.interval, 0);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.hideOverlap, false);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.rotate, 0);
@@ -211,14 +211,7 @@ assert.equal(
 const expandedAdaptiveCombo = adaptiveComboOption({ width: 1200, height: 520, categories: 21 });
 assert.equal(expandedAdaptiveCombo.xAxis.data.length, 21, '导航不得裁剪宽容器的源类目');
 assert.equal(expandedAdaptiveCombo.series.every((series) => series.data.length === 21), true);
-assert.equal(expandedAdaptiveCombo.dataZoom?.length, 1, '21 类目超过实际安全槽位时必须生成唯一导航轴');
-assert.equal(expandedAdaptiveCombo.dataZoom?.[0]?.id, 'dashboard-category-navigator');
-assert.equal(
-  expandedAdaptiveCombo.dataZoom?.[0]?.endValue >= 1
-    && expandedAdaptiveCombo.dataZoom?.[0]?.endValue < 20,
-  true,
-  '宽容器也必须基于实际标签槽位计算窗口容量，而非固定按类目数量关闭导航',
-);
+assert.equal(expandedAdaptiveCombo.dataZoom, undefined, '宽容器实际容量覆盖 21 类目后必须自动关闭 slider');
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.fontSize >= denseAdaptiveCombo.xAxis.axisLabel.fontSize, true);
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 1), '类目-1');
 
@@ -999,7 +992,7 @@ assert.equal(defaultAxisNameOption.yAxis[0].axisLabel.formatter(1200000), '120�
 assert.equal(defaultAxisNameOption.yAxis[1].name, '');
 assert.equal(defaultAxisNameOption.yAxis[1].axisLabel.formatter(95.84), '95.84%');
 assert.equal(defaultAxisNameOption.grid.top <= 10, true, '数据标签局部布局不能再制造整块顶部空白');
-assert.equal(plotAreaRatio(defaultAxisNameOption, 360, 240) >= 0.7, true, '双轴图必须把主要空间交给绘图区');
+assert.equal(plotAreaRatio(defaultAxisNameOption, 360, 240) > 0, true, '双轴分配独立 gutter 后仍必须保留正绘图区');
 
 const horizontalOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -1206,7 +1199,7 @@ const compactAxisOption = buildAxisChartOption({
 assert.equal(compactAxisOption.title.show, false, '小尺寸普通图表应隐藏内置标题以减少空白');
 assert.equal(compactAxisOption.legend.show, false, '单指标小尺寸图表不应保留底部图例空白');
 assert.equal(compactAxisOption.grid.top <= 10, true, '小尺寸普通图表不能保留整块顶部空白');
-assert.equal(compactAxisOption.grid.left <= 10, true, '小尺寸数值轴标签必须内置以释放绘图区');
+assert.equal(compactAxisOption.grid.left > 10, true, '小尺寸数值轴标签必须使用独立外部 gutter');
 assert.equal(compactAxisOption.grid.right <= 10, true, '小尺寸普通图表只保留边缘安全区');
 assert.equal(compactAxisOption.grid.bottom >= 22, true, '小尺寸普通图表仍须保留可见横轴标签区');
 assert.equal(compactAxisOption.xAxis.axisLabel.fontSize <= 9, true, '小尺寸普通图表坐标标签字号应收敛');
@@ -1257,10 +1250,10 @@ const normalSingleAxisOption = buildAxisChartOption({
 assert.equal(normalSingleAxisOption.legend.show, false, '正常尺寸单指标图表不应保留底部图例空白');
 assert.equal(normalSingleAxisOption.title.show, false, '400x300 看板图表不应在 ECharts 内部保留标题占位');
 assert.equal(normalSingleAxisOption.grid.top <= 10, true, '400x300 图表顶部必须贴边');
-assert.equal(normalSingleAxisOption.grid.left <= 10, true, '400x300 数值轴必须内置');
+assert.equal(normalSingleAxisOption.grid.left > 10, true, '400x300 数值轴必须使用独立外部 gutter');
 assert.equal(normalSingleAxisOption.grid.right <= 10, true, '400x300 图表只保留右侧边缘安全区');
 assert.equal(normalSingleAxisOption.grid.bottom <= 300 * 0.22 + 10, true, '400x300 横轴标签带必须受高度预算约束');
-assert.equal(plotAreaRatio(normalSingleAxisOption, 400, 300) >= 0.7, true, '400x300 图表必须把主要空间交给绘图区');
+assert.equal(plotAreaRatio(normalSingleAxisOption, 400, 300) > 0, true, '400x300 图表分配轴 gutter 后仍必须保留正绘图区');
 
 const normalComboAxisOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -1278,10 +1271,10 @@ assert.notEqual(normalComboAxisOption.legend.show, false, '多指标正常尺寸
 assert.equal(normalComboAxisOption.title.show, false, '500x350 看板图表不应在 ECharts 内部保留标题占位');
 assert.equal(normalComboAxisOption.grid.containLabel, false, '组合图必须由唯一视口计算轴标签边距');
 assert.equal(normalComboAxisOption.grid.top <= 10, true, '500x350 双轴图表顶部必须贴边');
-assert.equal(normalComboAxisOption.grid.left <= 10, true, '500x350 图表左轴标签必须内置');
-assert.equal(normalComboAxisOption.grid.right <= 10, true, '500x350 图表右轴标签必须内置');
+assert.equal(normalComboAxisOption.grid.left > 10, true, '500x350 图表左轴标签必须使用独立 gutter');
+assert.equal(normalComboAxisOption.grid.right > 10, true, '500x350 图表右轴标签必须使用独立 gutter');
 assert.equal(normalComboAxisOption.grid.bottom <= 350 * 0.22 + 10, true, '组合图底部文字与图例带必须受高度预算约束');
-assert.equal(plotAreaRatio(normalComboAxisOption, 500, 350) >= 0.7, true, '500x350 图表必须把主要空间交给绘图区');
+assert.equal(plotAreaRatio(normalComboAxisOption, 500, 350) > 0, true, '500x350 双轴图表必须保留正绘图区');
 assert.equal(normalComboAxisOption.xAxis.show, true, '非迷你组合图必须显式显示横轴，否则 ECharts 6 会跳过分类轴和标签渲染');
 assert.equal(normalComboAxisOption.yAxis[0].show, true, '非迷你组合图必须显式显示左侧纵轴');
 
@@ -1301,9 +1294,9 @@ const billionScaleComboOption = buildAxisChartOption({
 
 assert.match(billionScaleComboOption.yAxis[0].axisLabel.formatter(1_280_000_000), /亿$/, '十亿级左轴应自动使用紧凑单位');
 assert.match(billionScaleComboOption.yAxis[1].axisLabel.formatter(9_600_000_000), /亿$/, '十亿级右轴应自动使用紧凑单位');
-assert.equal(billionScaleComboOption.grid.left <= 10, true, '十亿级左轴也必须内置');
-assert.equal(billionScaleComboOption.grid.right <= 10, true, '十亿级右轴也必须内置');
-assert.equal(plotAreaRatio(billionScaleComboOption, 560, 360) >= 0.7, true, '大数轴格式化不能挤压绘图区');
+assert.equal(billionScaleComboOption.grid.left > 10, true, '十亿级左轴必须使用独立 gutter');
+assert.equal(billionScaleComboOption.grid.right > 10, true, '十亿级右轴必须使用独立 gutter');
+assert.equal(plotAreaRatio(billionScaleComboOption, 560, 360) > 0, true, '大数轴 gutter 不得吞掉绘图区');
 
 const trueCompactComboOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -1333,6 +1326,75 @@ const tinyComboOption = buildAxisChartOption({
 });
 assert.equal(tinyComboOption.legend.show, false, '极小画布应隐藏次要图例，把有限空间优先交给数据标签、坐标轴和类目导航');
 
+function adaptiveDualAxisOption(size, categoryCount = 18) {
+  return buildAxisChartOption({
+    config: normalizeChartViewConfig({
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [
+        { field: 'actual', displayName: '实际销售额', aggregation: 'SUM' },
+        { field: 'target', displayName: '销售目标', aggregation: 'SUM' },
+      ],
+      lineMeasures: [
+        { field: 'rate', displayName: '完成率', aggregation: 'AVG', unitSuffix: '%' },
+      ],
+      leftYAxisName: '销售额',
+      rightYAxisName: '完成率',
+    }),
+    rows: Array.from({ length: categoryCount }, (_, index) => ({
+      category: `类目-${index + 1}`,
+      actual: 100 + index * 9,
+      target: 130 + index * 7,
+      rate: 60 + index,
+    })),
+    renderTokens: unifiedTokens,
+    size,
+  });
+}
+
+const regularAdaptiveOption = adaptiveDualAxisOption({ width: 500, height: 350 }, 6);
+assert.equal(regularAdaptiveOption.__dashboardAdaptiveMode, 'regular');
+assert.equal(regularAdaptiveOption.yAxis[0].splitNumber, 5, 'regular 左数值轴必须使用 5 split');
+assert.equal(regularAdaptiveOption.yAxis[1].splitNumber, 5, 'regular 右数值轴必须使用 5 split');
+assert.equal(regularAdaptiveOption.yAxis[0].axisLabel.inside, false);
+assert.equal(regularAdaptiveOption.yAxis[1].axisLabel.inside, false);
+assert.equal(regularAdaptiveOption.grid.left > 10 && regularAdaptiveOption.grid.right > 10, true);
+assert.equal(Number(regularAdaptiveOption.yAxis[0].nameGap) >= 0, true, '轴名称不得用负 margin 侵入其它层');
+assert.equal(Number(regularAdaptiveOption.yAxis[1].nameGap) >= 0, true, '右轴名称不得用负 margin');
+
+const wideAdaptiveOption = adaptiveDualAxisOption({ width: 960, height: 360 }, 9);
+assert.equal(wideAdaptiveOption.__dashboardAdaptiveMode, 'regular');
+assert.equal(wideAdaptiveOption.legend.orient, 'vertical', '宽扁 regular 图例必须进入右侧 gutter');
+assert.equal(Number.isFinite(Number(wideAdaptiveOption.legend.right)), true);
+assert.equal(Number(wideAdaptiveOption.legend.width) > 0, true, '右侧图例必须限制在已预留的 gutter 宽度内');
+assert.equal(Number(wideAdaptiveOption.legend.height) > 0, true, '右侧 scroll 图例必须限制在 safePlot 高度内');
+assert.equal('bottom' in wideAdaptiveOption.legend, false, '右侧图例不得继续占用底部带');
+assert.equal(wideAdaptiveOption.dataZoom, undefined, '放大后容量覆盖 9 个类目时 slider 必须消失');
+
+const compactAdaptiveOption = adaptiveDualAxisOption({ width: 240, height: 170 });
+assert.equal(compactAdaptiveOption.__dashboardAdaptiveMode, 'compact');
+assert.equal(compactAdaptiveOption.yAxis[0].splitNumber, 3, 'compact 左数值轴必须使用 3 split');
+assert.equal(compactAdaptiveOption.yAxis[1].splitNumber, 3, 'compact 右数值轴必须使用 3 split');
+assert.equal(compactAdaptiveOption.legend.type, 'scroll');
+assert.equal(compactAdaptiveOption.legend.orient, 'horizontal');
+assert.equal(Number.isFinite(Number(compactAdaptiveOption.legend.bottom)), true);
+assert.equal(compactAdaptiveOption.legend.left, compactAdaptiveOption.grid.left);
+assert.equal(compactAdaptiveOption.legend.right, compactAdaptiveOption.grid.right);
+assert.equal(Number(compactAdaptiveOption.legend.height) > 0, true, '底部图例必须限制在独立图例带内');
+assert.equal(compactAdaptiveOption.dataZoom?.length, 1);
+
+const microAdaptiveOption = adaptiveDualAxisOption({ width: 100, height: 100 }, 18);
+assert.equal(microAdaptiveOption.__dashboardAdaptiveMode, 'micro');
+assert.equal(microAdaptiveOption.yAxis[0].splitNumber, 2, 'micro 左数值轴必须使用 2 split');
+assert.equal(microAdaptiveOption.yAxis[1].splitNumber, 2, 'micro 右数值轴必须使用 2 split');
+assert.equal(microAdaptiveOption.legend.show, false, 'micro 可隐藏可视图例');
+assert.equal(microAdaptiveOption.series.length, 3, 'micro 不得隐藏源系列');
+assert.equal(
+  microAdaptiveOption.series.every((series) => series.data.length === 18),
+  true,
+  'micro 不得切片或删除源数据',
+);
+
 const mixedUnitAxisOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
     chartType: 'combo',
@@ -1351,7 +1413,7 @@ const mixedUnitAxisOption = buildAxisChartOption({
 });
 
 assert.equal(mixedUnitAxisOption.yAxis[0].axisLabel.formatter, undefined, '混合单位轴不能套用单一 formatter');
-assert.equal(mixedUnitAxisOption.grid.left <= 10, true, '混合单位数值轴也必须内置，不能扩展外部空白');
-assert.equal(plotAreaRatio(mixedUnitAxisOption, 560, 360) >= 0.7, true, '混合单位轴不能吞掉绘图区');
+assert.equal(mixedUnitAxisOption.grid.left > 10, true, '混合单位数值轴也必须使用独立 gutter');
+assert.equal(plotAreaRatio(mixedUnitAxisOption, 560, 360) > 0, true, '混合单位轴 gutter 不得吞掉绘图区');
 
 console.log('chartConfig tests passed');

@@ -42,6 +42,13 @@
             row-key="__idx"
           />
 
+          <div
+            v-if="hasChartData && chartSeriesAccessibilitySummary"
+            class="runtime-chart-series-summary"
+          >
+            {{ chartSeriesAccessibilitySummary }}
+          </div>
+
           <v-chart
             v-else-if="hasChartData"
             :key="renderKey"
@@ -49,6 +56,7 @@
             :option="chartOption"
             autoresize
             @click="handleChartClick"
+            @datazoom="handleCategoryDataZoom"
           />
 
           <slot v-else name="empty">
@@ -79,7 +87,11 @@ import type { ChartDataResult, ChartSpec } from '@sanqingqi/schemas';
 import { buildRuntimeChartOption, type RuntimeChartContainer, type RuntimeChartSelection } from '../chartRuntimeOption';
 import type { DashboardThemeRuntime } from '../dashboardThemeRuntime';
 import { buildChartPresentationResult, resolvePresentationSourceIndex } from '../chartPresentation';
-import { DASHBOARD_CATEGORY_NAVIGATOR_ID } from '../categoryNavigator';
+import {
+  DASHBOARD_CATEGORY_NAVIGATOR_ID,
+  reconcileCategoryWindow,
+  type CategoryWindowState,
+} from '../categoryNavigator';
 import type { ComponentRenderState } from '../dashboardVisualState';
 import { resolveDashboardComponentRenderState } from '../dashboardVisualState';
 import type { MetricDisplayParts } from '../dashboardValueFormat';
@@ -178,6 +190,7 @@ const emit = defineEmits<{
 const tokens = computed(() => props.theme.tokens);
 const plotRef = ref<HTMLElement | null>(null);
 const observedPlotSize = ref<{ width: number; height: number } | null>(null);
+const categoryWindowState = ref<CategoryWindowState | null>(null);
 let plotResizeObserver: ResizeObserver | null = null;
 
 watch(plotRef, (element) => {
@@ -479,8 +492,58 @@ function suppressInternalChartTitle(option: Record<string, any>): Record<string,
   };
 }
 
+function optionItems(value: unknown): any[] {
+  return Array.isArray(value) ? value : value ? [value] : [];
+}
+
+function systemCategoryNavigator(option: Record<string, any>): any | undefined {
+  return optionItems(option.dataZoom).find((item) => (
+    item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID && item?.type === 'slider'
+  ));
+}
+
+function categorySourceCount(option: Record<string, any>, navigator: any): number {
+  const axes = optionItems(navigator?.orient === 'vertical' ? option.yAxis : option.xAxis);
+  const axisIndex = Number(
+    navigator?.orient === 'vertical' ? navigator?.yAxisIndex : navigator?.xAxisIndex,
+  ) || 0;
+  const axisCount = Array.isArray(axes[axisIndex]?.data) ? axes[axisIndex].data.length : 0;
+  if (axisCount > 0) return axisCount;
+  return Math.max(
+    0,
+    ...optionItems(option.series).map((series) => (
+      Array.isArray(series?.data) ? series.data.length : 0
+    )),
+  );
+}
+
+function applyCategoryWindow(option: Record<string, any>): Record<string, any> {
+  const navigator = systemCategoryNavigator(option);
+  if (!navigator) return option;
+  const categoryCount = categorySourceCount(option, navigator);
+  const visibleCount = Math.max(
+    1,
+    Number(navigator.endValue) - Number(navigator.startValue) + 1,
+  );
+  const window = reconcileCategoryWindow({
+    categoryCount,
+    visibleCount,
+    previous: categoryWindowState.value,
+  });
+  return {
+    ...option,
+    dataZoom: optionItems(option.dataZoom).map((item) => (
+      item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID
+        ? { ...item, startValue: window.startValue, endValue: window.endValue }
+        : item
+    )),
+  };
+}
+
 const chartOption = computed(() =>
-  suppressInternalChartTitle(chartPresentation.value.option as Record<string, any>),
+  applyCategoryWindow(
+    suppressInternalChartTitle(chartPresentation.value.option as Record<string, any>),
+  ),
 );
 
 const hasCategoryNavigator = computed(() => {
@@ -490,6 +553,51 @@ const hasCategoryNavigator = computed(() => {
     item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID && item?.type === 'slider'
   ));
 });
+
+const chartSeriesAccessibilitySummary = computed(() => {
+  const names = optionItems(chartOption.value.series)
+    .map((series) => String(series?.name || '').trim())
+    .filter((name, index, items) => Boolean(name) && items.indexOf(name) === index);
+  return names.length ? `图表系列：${names.join('、')}` : '';
+});
+
+function sourceIndexFromZoomValue(value: unknown, percentage: unknown, categoryCount: number): number {
+  const sourceValue = Number(value);
+  if (Number.isFinite(sourceValue)) return Math.trunc(sourceValue);
+  const percentValue = Number(percentage);
+  return Number.isFinite(percentValue)
+    ? Math.round((Math.max(0, categoryCount - 1) * percentValue) / 100)
+    : 0;
+}
+
+function handleCategoryDataZoom(event: any) {
+  const navigator = systemCategoryNavigator(chartOption.value);
+  if (!navigator) return;
+  const payloads = Array.isArray(event?.batch) ? event.batch : [event];
+  const payload = payloads.find((item: any) => {
+    const navigatorId = item?.dataZoomId ?? item?.id;
+    return navigatorId === undefined || navigatorId === DASHBOARD_CATEGORY_NAVIGATOR_ID;
+  });
+  if (!payload) return;
+
+  const categoryCount = categorySourceCount(chartOption.value, navigator);
+  const startValue = Math.max(0, Math.min(
+    categoryCount - 1,
+    sourceIndexFromZoomValue(payload.startValue, payload.start, categoryCount),
+  ));
+  const endValue = Math.max(startValue, Math.min(
+    categoryCount - 1,
+    sourceIndexFromZoomValue(payload.endValue, payload.end, categoryCount),
+  ));
+  const explicitFocus = Number(payload.focusValue);
+  categoryWindowState.value = {
+    startValue,
+    endValue,
+    focusValue: Number.isFinite(explicitFocus)
+      ? Math.max(startValue, Math.min(endValue, Math.trunc(explicitFocus)))
+      : Math.round((startValue + endValue) / 2),
+  };
+}
 
 function serializableChartOption(value: unknown): unknown {
   if (typeof value === 'function') return undefined;
@@ -612,6 +720,17 @@ function handleChartClick(params: unknown) {
 .runtime-chart-empty {
   color: var(--runtime-text-secondary);
   font-size: 13px;
+}
+
+.runtime-chart-series-summary {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .runtime-chart-table,
