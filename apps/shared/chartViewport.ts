@@ -3,6 +3,11 @@ import {
   type CategoryNavigator,
   type CategoryNavigatorInput,
 } from './categoryNavigator';
+import {
+  resolveChartAdaptiveLayout,
+  type ChartAdaptiveLayout,
+  type ChartAdaptiveMode,
+} from './chartAdaptiveLayout';
 
 export type ChartViewportAxis = {
   visible: boolean;
@@ -40,6 +45,7 @@ export type ChartViewportInput = {
   dataLabels: ChartViewportDataLabels;
   topOverlay?: { visible: boolean; height: number };
   categoryNavigation?: ChartViewportCategoryNavigation;
+  adaptiveLayout?: ChartAdaptiveLayout;
 };
 
 export type ChartViewport = {
@@ -66,6 +72,15 @@ export type ChartViewport = {
   };
   navigator: CategoryNavigator;
   plotAreaRatio: number;
+  mode: ChartAdaptiveMode;
+  safePlot: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
 };
 
 function finitePositive(value: unknown, fallback: number): number {
@@ -250,7 +265,21 @@ export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
   const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
   const visualWidth = width * scale;
   const visualHeight = height * scale;
-  const compact = visualWidth < 300 || visualHeight < 190;
+  const navigation = input.categoryNavigation;
+  const adaptiveLayout = input.adaptiveLayout ?? resolveChartAdaptiveLayout({
+    chartType: input.chartType,
+    categoryAxis: input.chartType === 'horizontalBar' ? 'y' : 'x',
+    visualWidth,
+    visualHeight,
+    plotWidth: visualWidth,
+    plotHeight: visualHeight,
+    categoryCount: navigation?.categoryCount ?? 0,
+    seriesCount: 1,
+    longestCategoryWidth: (navigation?.longestCategoryWidth ?? 0) * scale,
+    longestValueLabelWidth: (navigation?.longestValueLabelWidth ?? 0) * scale,
+  });
+  const mode = adaptiveLayout.mode;
+  const compact = mode !== 'regular';
   const preferredEdge = compact ? 6 : 8;
   const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
   const axisGap = compact ? 4 : 6;
@@ -306,7 +335,6 @@ export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
   ({ top, bottom } = fitVerticalInsets(top, bottom, visualHeight, edge));
 
   const categoryCount = categoryAxisCount(input, isHorizontalBar);
-  const navigation = input.categoryNavigation;
   const navigationCategoryCount = navigation
     ? normalizedCategoryCount(navigation.categoryCount)
     : categoryCount;
@@ -409,6 +437,8 @@ export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
   const horizontalCategoryLabelWidth = isHorizontalBar && leftAxis.visible && leftAxis.type === 'category'
     ? Math.max(0, left - axisGap - edge)
     : leftLabelWidth;
+  const safeRight = Math.max(grid.left, width - grid.right);
+  const safeBottom = Math.max(grid.top, height - grid.bottom);
 
   return {
     grid,
@@ -441,5 +471,14 @@ export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
       input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0,
     ),
     plotAreaRatio: (plotWidth * plotHeight) / (width * height),
+    mode,
+    safePlot: {
+      left: grid.left,
+      top: grid.top,
+      right: safeRight,
+      bottom: safeBottom,
+      width: Math.max(0, safeRight - grid.left),
+      height: Math.max(0, safeBottom - grid.top),
+    },
   };
 }
