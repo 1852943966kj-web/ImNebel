@@ -283,6 +283,7 @@ import { extractChartStepsFromFlowConfig } from "@/utils/analysisFlow";
 import type { EditorComponent } from "@/types/dashboard-center";
 import type { DatasetField } from "@/types/data-center";
 import { chartMeasuresForQuery, normalizeChartViewConfig } from "@shared/chartConfig";
+import { optionalBarMaxWidth, resolveBarWidthMode } from "@shared/chartVisualConfig";
 import { buildAutomaticClickLinkagePlan, filterFieldsForChartSource } from "@shared/dashboardFilterLinkage";
 import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
 import DashboardFieldMappingModal from "@/views/dashboard-center/DashboardFieldMappingModal.vue";
@@ -652,9 +653,7 @@ const barWidthModeOptions = [
 const barWidthMode = computed<'auto' | 'fixed'>({
   get() {
     const explicitMode = (vc.value as any).barWidthMode;
-    if (explicitMode === 'auto' || explicitMode === 'fixed') return explicitMode;
-    const configuredWidth = Number((vc.value as any).customStyle?.barMaxWidth);
-    return Number.isFinite(configuredWidth) ? 'fixed' : 'auto';
+    return resolveBarWidthMode(explicitMode, (vc.value as any).customStyle?.barMaxWidth);
   },
   set(mode) {
     const viewConfig = vc.value as any;
@@ -663,28 +662,21 @@ const barWidthMode = computed<'auto' | 'fixed'>({
     if (mode === 'auto') {
       delete viewConfig.customStyle.barMaxWidth;
     } else {
-      const configuredWidth = Number(viewConfig.customStyle.barMaxWidth);
-      viewConfig.customStyle.barMaxWidth = Number.isFinite(configuredWidth)
-        ? Math.max(8, Math.min(96, configuredWidth))
-        : 24;
+      viewConfig.customStyle.barMaxWidth = optionalBarMaxWidth(viewConfig.customStyle.barMaxWidth) ?? 24;
     }
     onChange();
   },
 });
 
 const barFixedWidth = computed(() => {
-  const configuredWidth = Number((vc.value as any).customStyle?.barMaxWidth);
-  return Number.isFinite(configuredWidth) ? Math.max(8, Math.min(96, configuredWidth)) : 24;
+  return optionalBarMaxWidth((vc.value as any).customStyle?.barMaxWidth) ?? 24;
 });
 
 function setBarFixedWidth(value: unknown) {
   const viewConfig = vc.value as any;
-  const numeric = Number(value);
   viewConfig.customStyle = { ...(viewConfig.customStyle || {}) };
   viewConfig.barWidthMode = 'fixed';
-  viewConfig.customStyle.barMaxWidth = Number.isFinite(numeric)
-    ? Math.max(8, Math.min(96, numeric))
-    : 24;
+  viewConfig.customStyle.barMaxWidth = optionalBarMaxWidth(value) ?? 24;
   onChange();
 }
 

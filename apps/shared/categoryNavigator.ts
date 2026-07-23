@@ -5,9 +5,8 @@ export type CategoryNavigatorInput = {
   categoryCount: number;
   plotWidth: number;
   plotHeight: number;
-  longestCategoryWidth: number;
   longestValueLabelWidth: number;
-  labelHeight: number;
+  minimumCategorySpan: number;
   leftBoundaryClearance?: number;
   rightBoundaryClearance?: number;
 };
@@ -89,13 +88,7 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
     0,
     axisLength - band,
   );
-  const minimumSlot = horizontalBar
-    ? Math.max(26, nonNegativeNumber(input.labelHeight) * 2.4)
-    : Math.max(
-      32,
-      nonNegativeNumber(input.longestCategoryWidth) + 10,
-      nonNegativeNumber(input.longestValueLabelWidth) * 1.15,
-    );
+  const minimumSlot = Math.max(1, nonNegativeNumber(input.minimumCategorySpan));
   const baseCapacity = Math.floor(usableAxisLength / minimumSlot);
   const boundaryMinimumSlot = horizontalBar
     ? minimumSlot

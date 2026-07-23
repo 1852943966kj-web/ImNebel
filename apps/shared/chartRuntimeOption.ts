@@ -169,11 +169,7 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   if (visual.bar?.fillMode === 'solid' || visual.bar?.fillMode === 'gradient' || visual.bar?.fillMode === 'glass') {
     visualCustomStyle.barFillMode = visual.bar.fillMode;
   }
-  const barWidthMode = visual.bar?.maxWidth === 'auto'
-    ? 'auto'
-    : barMaxWidth !== undefined
-      ? 'fixed'
-      : undefined;
+  const barWidthMode = barMaxWidth !== undefined ? 'fixed' : 'auto';
   const nestedLabelVisibility = visual.label?.visible;
   const showLabel = resolveChartLabelVisibility(
     nestedLabelVisibility === undefined ? visual.showLabel : nestedLabelVisibility,

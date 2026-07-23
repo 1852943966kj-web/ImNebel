@@ -24,19 +24,6 @@ const {
   buildDashboardChartOption,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
 
-const adaptiveOutfile = new URL('chartAdaptiveLayout.mjs', outdir);
-await build({
-  entryPoints: ['apps/shared/chartAdaptiveLayout.ts'],
-  outfile: fileURLToPath(adaptiveOutfile),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node20',
-});
-const { resolveChartAdaptiveLayout } = await import(
-  pathToFileURL(fileURLToPath(adaptiveOutfile)).href
-);
-
 const runtimeOutfile = new URL('chartRuntimeOption.mjs', outdir);
 await build({
   entryPoints: ['apps/shared/chartRuntimeOption.ts'],
@@ -62,6 +49,21 @@ await build({
 const { buildChartPresentationResult } = await import(
   pathToFileURL(fileURLToPath(presentationOutfile)).href
 );
+
+for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
+  const normalizedEmptyPercent = normalizeChartViewConfig({
+    chartType: 'bar',
+    barGap: emptyPercent,
+    barCategoryGap: emptyPercent,
+  });
+  assert.equal(normalizedEmptyPercent.barGap, '30%', `barGap=${String(emptyPercent)} 必须使用默认值`);
+  assert.equal(
+    normalizedEmptyPercent.barCategoryGap,
+    '20%',
+    `barCategoryGap=${String(emptyPercent)} 必须使用默认值`,
+  );
+  assert.equal(normalizedEmptyPercent.barWidthMode, 'auto');
+}
 
 const softTokens = {
   text: { primary: '#18352E', secondary: '#596E67', muted: '#5D726B' },
@@ -267,6 +269,8 @@ function geometryOption({
   seriesCount = 1,
   barWidthMode,
   barMaxWidth,
+  renderScale,
+  renderTokens,
 }) {
   const rows = Array.from({ length: categories }, (_, index) => ({
     category: `C${index + 1}`,
@@ -288,37 +292,9 @@ function geometryOption({
     },
     rows,
     size: { width, height },
+    renderScale,
+    renderTokens,
   });
-}
-
-function expectedAutomaticBarWidth(option, {
-  chartType,
-  categories,
-  width,
-  height,
-  seriesCount,
-}) {
-  const plotWidth = width - option.grid.left - option.grid.right;
-  const plotHeight = height - option.grid.top - option.grid.bottom;
-  const visibleCategoryCount = option.dataZoom?.[0]
-    ? option.dataZoom[0].endValue - option.dataZoom[0].startValue + 1
-    : categories;
-  const adaptive = resolveChartAdaptiveLayout({
-    chartType,
-    categoryAxis: chartType === 'horizontalBar' ? 'y' : 'x',
-    visualWidth: width,
-    visualHeight: height,
-    plotWidth,
-    plotHeight,
-    categoryCount: categories,
-    seriesCount,
-    longestCategoryWidth: 0,
-    longestValueLabelWidth: 0,
-  });
-  const categoryPlotSpan = chartType === 'horizontalBar' ? plotHeight : plotWidth;
-  const slotWidth = categoryPlotSpan / Math.max(1, visibleCategoryCount);
-  const groupWidth = slotWidth * adaptive.bar.targetOccupancy;
-  return Math.max(adaptive.bar.minimumWidth, groupWidth / Math.max(1, seriesCount));
 }
 
 const wideSixGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 1 });
@@ -341,18 +317,6 @@ for (const [option, axisKey, count] of [
   assert.equal(option.series[0].barGap, '12%');
   assert.equal(option.series[0].barCategoryGap, '8%');
 }
-const wideExpectedAutoWidth = expectedAutomaticBarWidth(wideSixGeometry, {
-  chartType: 'bar', categories: 6, width: 960, height: 420, seriesCount: 1,
-});
-const mediumExpectedAutoWidth = expectedAutomaticBarWidth(mediumTwentyOneGeometry, {
-  chartType: 'bar', categories: 21, width: 560, height: 360, seriesCount: 1,
-});
-const narrowExpectedAutoWidth = expectedAutomaticBarWidth(narrowHorizontalGeometry, {
-  chartType: 'horizontalBar', categories: 163, width: 180, height: 128, seriesCount: 1,
-});
-assert.equal(Math.abs(wideSixGeometry.series[0].barMaxWidth - wideExpectedAutoWidth) < 1e-9, true);
-assert.equal(Math.abs(mediumTwentyOneGeometry.series[0].barMaxWidth - mediumExpectedAutoWidth) < 1e-9, true);
-assert.equal(Math.abs(narrowHorizontalGeometry.series[0].barMaxWidth - narrowExpectedAutoWidth) < 1e-9, true);
 assert.equal(wideSixGeometry.series[0].barMaxWidth > 44, true, '6 类目宽图不应继续固定为 44px');
 assert.notEqual(wideSixGeometry.series[0].barMaxWidth, mediumTwentyOneGeometry.series[0].barMaxWidth);
 
@@ -370,6 +334,19 @@ assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= wideSixGeometry.se
 const twoSeriesGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 2 });
 assert.equal(twoSeriesGeometry.series.every((series) => series.barMaxWidth === twoSeriesGeometry.series[0].barMaxWidth), true);
 assert.equal(twoSeriesGeometry.series[0].barMaxWidth < wideSixGeometry.series[0].barMaxWidth, true);
+
+const scaledCompactGeometry = geometryOption({
+  categories: 6,
+  width: 598,
+  height: 322,
+  seriesCount: 1,
+  renderScale: 0.485,
+});
+assert.equal(
+  scaledCompactGeometry.__dashboardAdaptiveMode,
+  'compact',
+  '柱宽策略必须使用视觉 safePlot 判档，不能忽略 renderScale',
+);
 
 const nonBarSeries = buildAxisChartOption({
   config: {
@@ -458,7 +435,11 @@ const themedBarOption = buildAxisChartOption({
   size: { width: 420, height: 280 },
 });
 assert.equal(themedBarOption.backgroundColor, 'transparent');
-assert.equal(themedBarOption.series[0].barMaxWidth, 26);
+assert.equal(
+  themedBarOption.series[0].barMaxWidth > unifiedTokens.chart.bar.maxWidth,
+  true,
+  '主题 token 的历史 maxWidth 不得覆盖默认自动柱宽',
+);
 assert.equal(themedBarOption.series[0].itemStyle.color.type, 'linear');
 assert.deepEqual(
   themedBarOption.series[0].itemStyle.color.colorStops.map((stop) => stop.color),

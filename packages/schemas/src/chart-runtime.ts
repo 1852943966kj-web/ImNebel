@@ -266,7 +266,9 @@ function optionalClampedNumber(value: unknown, minimum: number, maximum: number)
 function optionalPercent(value: unknown, maximum: number): number | undefined {
   const text = cleanText(value);
   if (!text) return undefined;
-  const number = Number(text.endsWith('%') ? text.slice(0, -1).trim() : text);
+  const numericText = text.endsWith('%') ? text.slice(0, -1).trim() : text;
+  if (!numericText) return undefined;
+  const number = Number(numericText);
   return Number.isFinite(number) ? Math.max(0, Math.min(maximum, number)) : undefined;
 }
 
@@ -288,9 +290,14 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
   const barRadius = optionalFiniteNumber(viewConfig.barRadius ?? customStyle.barRadius);
   const rawBarMaxWidth = viewConfig.barMaxWidth ?? customStyle.barMaxWidth;
   const barWidthMode = cleanText(viewConfig.barWidthMode ?? customStyle.barWidthMode).toLowerCase();
-  const barMaxWidth = barWidthMode === 'auto' || cleanText(rawBarMaxWidth).toLowerCase() === 'auto'
+  const rawBarMaxWidthText = cleanText(rawBarMaxWidth);
+  const barMaxWidth = barWidthMode === 'auto' || rawBarMaxWidthText.toLowerCase() === 'auto'
     ? 'auto'
-    : optionalClampedNumber(rawBarMaxWidth, 8, 96);
+    : rawBarMaxWidthText
+      ? optionalClampedNumber(rawBarMaxWidth, 8, 96)
+      : barWidthMode === 'fixed'
+        ? undefined
+        : 'auto';
   const barGapPercent = optionalPercent(viewConfig.barGap ?? customStyle.barGap, 100);
   const barCategoryGapPercent = optionalPercent(
     viewConfig.barCategoryGap ?? customStyle.barCategoryGap,

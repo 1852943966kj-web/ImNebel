@@ -43,6 +43,7 @@ const verticalNavigatorInput = {
   longestCategoryWidth: 48,
   longestValueLabelWidth: 54,
   labelHeight: 10,
+  minimumCategorySpan: 64,
 };
 const verticalNavigator = buildCategoryNavigator(verticalNavigatorInput);
 assert.equal(verticalNavigator.enabled, true);
@@ -74,6 +75,7 @@ const horizontalNavigatorInput = {
   longestCategoryWidth: 100,
   longestValueLabelWidth: 54,
   labelHeight: 10,
+  minimumCategorySpan: 26,
 };
 const horizontalNavigator = buildCategoryNavigator(horizontalNavigatorInput);
 assert.equal(horizontalNavigator.enabled, true);
@@ -105,6 +107,7 @@ const smallNavigator = buildCategoryNavigator({
   longestCategoryWidth: 32,
   longestValueLabelWidth: 38,
   labelHeight: 10,
+  minimumCategorySpan: 32,
 });
 assert.equal(smallNavigator.enabled, false);
 
@@ -161,6 +164,16 @@ assertNavigatorDisabled(
   buildCategoryNavigator({ ...verticalNavigatorInput, chartType: 'pie' }),
   163,
   '不支持的图表类型',
+);
+
+const policyConstrainedNavigator = buildCategoryNavigator({
+  ...verticalNavigatorInput,
+  minimumCategorySpan: 200,
+});
+assert.equal(
+  policyConstrainedNavigator.visibleCount,
+  1,
+  '导航容量必须直接消费自适应策略给出的 minimumCategorySpan',
 );
 
 const navigatorSource = await readFile(resolve('apps/shared/categoryNavigator.ts'), 'utf8');

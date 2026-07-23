@@ -53,6 +53,7 @@ import type { DatasetQueryMeasure } from '@/types/data-center';
 import RuntimeChartRenderer from '@shared/components/RuntimeChartRenderer.vue';
 import { chartMeasuresForQuery } from '@shared/chartConfig';
 import { resolveChartLabelVisibility } from '@shared/chartRuntimeOption';
+import { mergeChartVisual, optionalBarMaxWidth, resolveBarWidthMode } from '@shared/chartVisualConfig';
 import { activeDrillLevel, defaultClickField, drillBreadcrumbItems } from '@shared/dashboardInteractions';
 import { formatDashboardValue } from '@shared/dashboardValueFormat';
 import { resolveDashboardComponentRenderState } from '@shared/dashboardVisualState';
@@ -157,22 +158,6 @@ function hasOwn(source: Record<string, any>, key: string) {
   return Object.prototype.hasOwnProperty.call(source, key);
 }
 
-function mergeChartVisual(...layers: Array<Partial<ChartVisualSpec> | undefined>): ChartVisualSpec {
-  const merged: ChartVisualSpec = {};
-  for (const layer of layers) {
-    if (!layer || typeof layer !== 'object') continue;
-    Object.assign(merged, layer);
-    if (layer.label) merged.label = { ...(merged.label || {}), ...layer.label };
-    if (layer.axis) merged.axis = { ...(merged.axis || {}), ...layer.axis };
-    if (layer.bar) merged.bar = { ...(merged.bar || {}), ...layer.bar };
-    if (layer.line) merged.line = { ...(merged.line || {}), ...layer.line };
-    if (layer.legend) merged.legend = { ...(merged.legend || {}), ...layer.legend };
-    if (layer.table) merged.table = { ...(merged.table || {}), ...layer.table };
-    if (layer.metric) merged.metric = { ...(merged.metric || {}), ...layer.metric };
-  }
-  return merged;
-}
-
 function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, any>): Partial<ChartVisualSpec> {
   const visual: Partial<ChartVisualSpec> = {};
   const customStyle = viewConfig.customStyle && typeof viewConfig.customStyle === 'object'
@@ -227,12 +212,16 @@ function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, any>): 
       categoryGapPercent: Math.max(0, Math.min(80, barCategoryGap)),
     };
   }
-  const barWidthMode = String(viewConfig.barWidthMode ?? customStyle.barWidthMode ?? '').trim();
-  const barMaxWidth = Number(viewConfig.barMaxWidth ?? customStyle.barMaxWidth);
+  const rawBarMaxWidth = viewConfig.barMaxWidth ?? customStyle.barMaxWidth;
+  const barWidthMode = resolveBarWidthMode(
+    viewConfig.barWidthMode ?? customStyle.barWidthMode,
+    rawBarMaxWidth,
+  );
+  const barMaxWidth = optionalBarMaxWidth(rawBarMaxWidth);
   if (barWidthMode === 'auto') {
     visual.bar = { ...(visual.bar || {}), maxWidth: 'auto' };
-  } else if (Number.isFinite(barMaxWidth)) {
-    visual.bar = { ...(visual.bar || {}), maxWidth: Math.max(8, Math.min(96, barMaxWidth)) };
+  } else if (barMaxWidth !== undefined) {
+    visual.bar = { ...(visual.bar || {}), maxWidth: barMaxWidth };
   }
   const barFillMode = String(viewConfig.barFillMode ?? customStyle.barFillMode ?? '').trim();
   if (barFillMode === 'solid' || barFillMode === 'gradient' || barFillMode === 'glass') {

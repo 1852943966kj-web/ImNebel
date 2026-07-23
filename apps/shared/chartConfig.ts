@@ -55,7 +55,10 @@ export type ChartViewConfigLike = {
   customStyle?: Record<string, unknown>;
 };
 
-export type NormalizedChartViewConfig = Omit<ChartViewConfigLike, 'xField' | 'yFields' | 'barMeasures' | 'lineMeasures'> & {
+export type NormalizedChartViewConfig = Omit<
+  ChartViewConfigLike,
+  'xField' | 'yFields' | 'barMeasures' | 'lineMeasures' | 'barWidthMode'
+> & {
   chartType: string;
   xField: string[];
   yFields: ChartMeasure[];
@@ -63,6 +66,7 @@ export type NormalizedChartViewConfig = Omit<ChartViewConfigLike, 'xField' | 'yF
   lineMeasures: ChartMeasure[];
   barGap: string;
   barCategoryGap: string;
+  barWidthMode: 'auto' | 'fixed';
 };
 
 type CartesianSeriesRole = {
@@ -151,7 +155,9 @@ function normalizedOptionalText(value: unknown): string | undefined {
 
 function normalizedPercentString(value: unknown, maximum: number, fallback: number): string {
   const text = String(value ?? '').trim();
-  const numeric = Number(text.endsWith('%') ? text.slice(0, -1).trim() : text);
+  const numericText = text.endsWith('%') ? text.slice(0, -1).trim() : text;
+  if (!numericText) return `${fallback}%`;
+  const numeric = Number(numericText);
   const resolved = Number.isFinite(numeric) ? Math.max(0, Math.min(maximum, numeric)) : fallback;
   return `${resolved}%`;
 }
@@ -283,6 +289,17 @@ export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): Normali
   const supported = Object.fromEntries(supportedKeys.flatMap((key) => (
     Object.prototype.hasOwnProperty.call(raw, key) ? [[key, raw[key]]] : []
   ))) as ChartViewConfigLike;
+  const customStyle = raw.customStyle && typeof raw.customStyle === 'object'
+    ? raw.customStyle
+    : {};
+  const configuredBarMaxWidth = normalizedOptionalFiniteNumber(customStyle.barMaxWidth);
+  const barWidthMode = raw.barWidthMode === 'fixed'
+    ? 'fixed'
+    : raw.barWidthMode === 'auto'
+      ? 'auto'
+      : configuredBarMaxWidth === undefined
+        ? 'auto'
+        : 'fixed';
 
   return {
     ...supported,
@@ -293,6 +310,7 @@ export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): Normali
     lineMeasures,
     barGap: normalizedPercentString(raw.barGap, 100, 30),
     barCategoryGap: normalizedPercentString(raw.barCategoryGap, 80, 20),
+    barWidthMode,
   };
 }
 
@@ -675,14 +693,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const adaptive = resolveChartAdaptiveLayout({
     chartType: config.chartType,
     categoryAxis: isHorizontal ? 'y' : 'x',
-    visualWidth: size.width,
-    visualHeight: size.height,
-    plotWidth: viewport.safePlot.width,
-    plotHeight: viewport.safePlot.height,
+    visualWidth: size.width * renderScale,
+    visualHeight: size.height * renderScale,
+    plotWidth: viewport.safePlot.width * renderScale,
+    plotHeight: viewport.safePlot.height * renderScale,
     categoryCount: rows.length,
     seriesCount: seriesRoles.length,
-    longestCategoryWidth,
-    longestValueLabelWidth: estimatedLabelWidth,
+    longestCategoryWidth: longestCategoryWidth * renderScale,
+    longestValueLabelWidth: estimatedLabelWidth * renderScale,
   });
   const categoryPlotSpan = isHorizontal ? viewport.safePlot.height : viewport.safePlot.width;
   const slotWidth = categoryPlotSpan / visibleCategoryCount;
@@ -691,9 +709,9 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     adaptive.bar.minimumWidth,
     groupWidth / barSeriesCount,
   );
-  const rawConfiguredBarMaxWidth = config.barWidthMode === 'auto'
-    ? undefined
-    : normalizedOptionalFiniteNumber(customStyle.barMaxWidth ?? barToken?.maxWidth);
+  const rawConfiguredBarMaxWidth = config.barWidthMode === 'fixed'
+    ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
+    : undefined;
   const configuredBarMaxWidth = rawConfiguredBarMaxWidth === undefined
     ? undefined
     : Math.max(8, Math.min(96, rawConfiguredBarMaxWidth));
@@ -823,6 +841,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const legendBottom = visuallyCompact ? 4 : 6;
   const formatCategory = (value: unknown) => String(value ?? '');
   return {
+    __dashboardAdaptiveMode: adaptive.mode,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },

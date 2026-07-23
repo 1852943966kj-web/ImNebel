@@ -30,10 +30,12 @@ export type ChartViewportDataLabels = {
   laneCount: number;
 };
 
-export type ChartViewportCategoryNavigation = Pick<
-  CategoryNavigatorInput,
-  'categoryCount' | 'longestCategoryWidth' | 'longestValueLabelWidth' | 'labelHeight'
->;
+export type ChartViewportCategoryNavigation = {
+  categoryCount: number;
+  longestCategoryWidth: number;
+  longestValueLabelWidth: number;
+  labelHeight: number;
+};
 
 export type ChartViewportInput = {
   chartType: string;
@@ -343,9 +345,8 @@ function resolveChartViewportWithAdaptiveLayout(
       categoryCount: navigationCategoryCount,
       plotWidth: plotVisualWidth,
       plotHeight: plotVisualHeight,
-      longestCategoryWidth: navigation.longestCategoryWidth * scale,
       longestValueLabelWidth: navigation.longestValueLabelWidth * scale,
-      labelHeight: navigation.labelHeight * scale,
+      minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
       leftBoundaryClearance,
       rightBoundaryClearance,
     })
