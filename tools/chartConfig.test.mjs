@@ -1368,6 +1368,8 @@ function adaptiveDualAxisOption(size, categoryCount = 18) {
 
 const regularAdaptiveOption = adaptiveDualAxisOption({ width: 500, height: 350 }, 6);
 assert.equal(regularAdaptiveOption.__dashboardAdaptiveMode, 'regular');
+assert.equal(regularAdaptiveOption.legend.orient, 'horizontal');
+assert.equal(regularAdaptiveOption.legend.type, 'plain', 'regular 普通比例底部图例必须使用 plain mode');
 assert.equal(regularAdaptiveOption.yAxis[0].splitNumber, 5, 'regular 左数值轴必须使用 5 split');
 assert.equal(regularAdaptiveOption.yAxis[1].splitNumber, 5, 'regular 右数值轴必须使用 5 split');
 assert.equal(regularAdaptiveOption.yAxis[0].axisLabel.inside, false);
@@ -1379,6 +1381,7 @@ assert.equal(Number(regularAdaptiveOption.yAxis[1].nameGap) >= 0, true, '右轴�
 const wideAdaptiveOption = adaptiveDualAxisOption({ width: 960, height: 360 }, 9);
 assert.equal(wideAdaptiveOption.__dashboardAdaptiveMode, 'regular');
 assert.equal(wideAdaptiveOption.legend.orient, 'vertical', '宽扁 regular 图例必须进入右侧 gutter');
+assert.equal(wideAdaptiveOption.legend.type, 'plain', '宽扁 regular 右侧图例必须使用 plain mode');
 assert.equal(Number.isFinite(Number(wideAdaptiveOption.legend.right)), true);
 assert.equal(Number(wideAdaptiveOption.legend.width) > 0, true, '右侧图例必须限制在已预留的 gutter 宽度内');
 assert.equal(Number(wideAdaptiveOption.legend.height) > 0, true, '右侧 scroll 图例必须限制在 safePlot 高度内');

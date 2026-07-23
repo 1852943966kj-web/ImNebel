@@ -22,6 +22,19 @@ await build({
 
 const { buildAxisChartOption, buildDashboardChartOption } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
 
+const categoryNavigatorOutfile = resolve(outdir, 'categoryNavigator.mjs');
+await build({
+  entryPoints: [resolve('apps/shared/categoryNavigator.ts')],
+  outfile: categoryNavigatorOutfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const categoryNavigatorRuntime = await import(
+  `${pathToFileURL(categoryNavigatorOutfile).href}?v=${Date.now()}`
+);
+
 const labelLayoutOutfile = resolve(outdir, 'cartesianLabelLayout.mjs');
 await build({
   entryPoints: [resolve('apps/shared/cartesianLabelLayout.ts')],
@@ -1717,6 +1730,76 @@ test('real SVG keeps every visible 163 horizontal-bar label inside the plot incl
     actualLabelCount: evidence.labels.length,
     overlapCount: overlaps.length,
   });
+});
+
+test('filtered horizontal-bar windows keep positive, negative, and zero labels bound to raw source direction', () => {
+  const categoryCount = 163;
+  const size = { width: 260, height: 180 };
+  const sourceRows = Array.from({ length: categoryCount }, (_, index) => ({
+    category: `类目-${index + 1}`,
+    value: index % 3 === 0 ? 5 + index % 7 : index % 3 === 1 ? -(5 + index % 7) : 0,
+  }));
+  const initial = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '销售额' }],
+      labelPosition: 'auto',
+    },
+    rows: sourceRows,
+    renderTokens: tokens,
+    size,
+  });
+  const visibleCount = navigatorVisibleCount(initial);
+  const ranges = [
+    { startValue: 0, endValue: visibleCount - 1, name: '首窗' },
+    { startValue: 80, endValue: 80 + visibleCount - 1, name: '中窗' },
+    { startValue: categoryCount - visibleCount, endValue: categoryCount - 1, name: '尾窗' },
+  ];
+
+  for (const range of ranges) {
+    const baseOption = buildAxisChartOption({
+      config: {
+        chartType: 'horizontalBar',
+        xField: ['category'],
+        yFields: [{ field: 'value', displayName: '销售额' }],
+        labelPosition: 'auto',
+      },
+      rows: sourceRows,
+      renderTokens: tokens,
+      size,
+    });
+    baseOption.dataZoom[0] = { ...baseOption.dataZoom[0], ...range };
+    const prepareRuntimeOption = categoryNavigatorRuntime.applyCategoryNavigatorRuntimeOption;
+    const option = typeof prepareRuntimeOption === 'function'
+      ? prepareRuntimeOption(baseOption, range)
+      : baseOption;
+    const evidence = collectActualCartesianLabels(option, size);
+
+    assert.equal(option.yAxis.data.length, categoryCount, `${range.name}类目轴必须保留源数组`);
+    assert.equal(option.series[0].data.length, categoryCount, `${range.name}系列必须保留源数组`);
+    assert.equal(evidence.labels.length, visibleCount, `${range.name}必须渲染当前窗口全部标签`);
+    evidence.labels.forEach((label) => {
+      const rawValue = sourceRows[label.dataIndex].value;
+      const labelCenter = label.labelRect.x + label.labelRect.width / 2;
+      const barCenter = label.markRect.x + label.markRect.width / 2;
+      if (rawValue > 0) {
+        assert.equal(
+          labelCenter > barCenter,
+          true,
+          `${range.name}正值 ${label.dataIndex} 标签必须在正条末端: ${JSON.stringify(horizontalGeometry(label))}`,
+        );
+      } else if (rawValue < 0) {
+        assert.equal(
+          labelCenter < barCenter,
+          true,
+          `${range.name}负值 ${label.dataIndex} 标签必须在负条末端: ${JSON.stringify(horizontalGeometry(label))}`,
+        );
+      } else {
+        assert.notEqual(label.paintedText.trim(), '', `${range.name}零值 ${label.dataIndex} 标签不得为空`);
+      }
+    });
+  }
 });
 
 test('wide six-category bar and combo charts render every source label without a navigator', () => {

@@ -77,6 +77,15 @@ export type ReconciledCategoryWindow = {
   anchor: CategoryWindowAnchor;
 };
 
+type RuntimeOption = Record<string, any>;
+
+type SystemNavigatorContext = {
+  navigator: RuntimeOption;
+  navigatorIndex: number;
+  dataZoomCount: number;
+  categoryCount: number;
+};
+
 const supportedChartTypes = new Set(['bar', 'horizontalBar', 'line', 'area', 'combo']);
 
 function nonNegativeNumber(value: number) {
@@ -86,6 +95,179 @@ function nonNegativeNumber(value: number) {
 function sourceIndex(value: unknown, fallback: number): number {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? Math.trunc(numeric) : fallback;
+}
+
+function optionItems(value: unknown): RuntimeOption[] {
+  return Array.isArray(value) ? value : value ? [value as RuntimeOption] : [];
+}
+
+function optionalFiniteNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : undefined;
+}
+
+function systemNavigatorContext(option: RuntimeOption): SystemNavigatorContext | null {
+  const dataZoom = optionItems(option.dataZoom);
+  const navigatorIndex = dataZoom.findIndex((item) => (
+    item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID && item?.type === 'slider'
+  ));
+  if (navigatorIndex < 0) return null;
+
+  const navigator = dataZoom[navigatorIndex];
+  const axes = optionItems(navigator.orient === 'vertical' ? option.yAxis : option.xAxis);
+  const axisIndex = Math.max(0, Math.trunc(optionalFiniteNumber(
+    navigator.orient === 'vertical' ? navigator.yAxisIndex : navigator.xAxisIndex,
+  ) ?? 0));
+  const axisCount = Array.isArray(axes[axisIndex]?.data) ? axes[axisIndex].data.length : 0;
+  const categoryCount = axisCount > 0
+    ? axisCount
+    : Math.max(
+        0,
+        ...optionItems(option.series).map((series) => (
+          Array.isArray(series?.data) ? series.data.length : 0
+        )),
+      );
+  return { navigator, navigatorIndex, dataZoomCount: dataZoom.length, categoryCount };
+}
+
+function eventTargetsSystemNavigator(
+  payload: RuntimeOption,
+  context: SystemNavigatorContext,
+): boolean {
+  const explicitId = payload.dataZoomId ?? payload.id;
+  if (explicitId !== undefined && explicitId !== null && explicitId !== '') {
+    return explicitId === DASHBOARD_CATEGORY_NAVIGATOR_ID;
+  }
+
+  const rawIndex = payload.dataZoomIndex;
+  if (Array.isArray(rawIndex)) {
+    return rawIndex.length === 1
+      && Math.trunc(optionalFiniteNumber(rawIndex[0]) ?? -1) === context.navigatorIndex;
+  }
+  const dataZoomIndex = optionalFiniteNumber(rawIndex);
+  if (dataZoomIndex !== undefined) {
+    return Math.trunc(dataZoomIndex) === context.navigatorIndex;
+  }
+  return context.dataZoomCount === 1 && context.navigatorIndex === 0;
+}
+
+function eventSourceIndex(
+  sourceValue: unknown,
+  percentage: unknown,
+  categoryCount: number,
+): number | undefined {
+  const explicit = optionalFiniteNumber(sourceValue);
+  if (explicit !== undefined) return Math.trunc(explicit);
+  const percent = optionalFiniteNumber(percentage);
+  return percent === undefined
+    ? undefined
+    : Math.round(((categoryCount - 1) * percent) / 100);
+}
+
+export function selectCategoryNavigatorWindowEvent(input: {
+  option: RuntimeOption;
+  event: unknown;
+}): CategoryWindowState | null {
+  const context = systemNavigatorContext(input.option);
+  if (!context || context.categoryCount <= 0 || !input.event || typeof input.event !== 'object') {
+    return null;
+  }
+
+  const event = input.event as RuntimeOption;
+  const payloads = Array.isArray(event.batch) ? event.batch : [event];
+  for (const candidate of payloads) {
+    if (!candidate || typeof candidate !== 'object') continue;
+    const payload = candidate as RuntimeOption;
+    if (!eventTargetsSystemNavigator(payload, context)) continue;
+
+    const eventStart = eventSourceIndex(
+      payload.startValue,
+      payload.start,
+      context.categoryCount,
+    );
+    const eventEnd = eventSourceIndex(
+      payload.endValue,
+      payload.end,
+      context.categoryCount,
+    );
+    if (eventStart === undefined && eventEnd === undefined) continue;
+
+    const fallbackStart = optionalFiniteNumber(context.navigator.startValue);
+    const fallbackEnd = optionalFiniteNumber(context.navigator.endValue);
+    const rawStart = eventStart ?? fallbackStart;
+    const rawEnd = eventEnd ?? fallbackEnd;
+    if (rawStart === undefined || rawEnd === undefined) continue;
+
+    const maximumIndex = context.categoryCount - 1;
+    const first = Math.max(0, Math.min(maximumIndex, Math.trunc(rawStart)));
+    const second = Math.max(0, Math.min(maximumIndex, Math.trunc(rawEnd)));
+    const startValue = Math.min(first, second);
+    const endValue = Math.max(first, second);
+    const explicitFocus = optionalFiniteNumber(payload.focusValue);
+    return {
+      startValue,
+      endValue,
+      focusValue: explicitFocus === undefined
+        ? Math.round((startValue + endValue) / 2)
+        : Math.max(startValue, Math.min(endValue, Math.trunc(explicitFocus))),
+    };
+  }
+  return null;
+}
+
+type RuntimeLabelLayout = ((params: RuntimeOption) => unknown) & {
+  __dashboardRawLabelLayout?: (params: RuntimeOption) => unknown;
+};
+
+export function applyCategoryNavigatorRuntimeOption(
+  option: RuntimeOption,
+  previous?: CategoryWindowState | null,
+): RuntimeOption {
+  const context = systemNavigatorContext(option);
+  if (!context || context.categoryCount <= 0) return option;
+
+  const visibleCount = Math.max(
+    1,
+    Math.trunc(optionalFiniteNumber(context.navigator.endValue) ?? 0)
+      - Math.trunc(optionalFiniteNumber(context.navigator.startValue) ?? 0)
+      + 1,
+  );
+  const window = reconcileCategoryWindow({
+    categoryCount: context.categoryCount,
+    visibleCount,
+    previous,
+  });
+  const dataZoom = optionItems(option.dataZoom).map((item, index) => (
+    index === context.navigatorIndex
+      ? { ...item, startValue: window.startValue, endValue: window.endValue }
+      : item
+  ));
+  const series = optionItems(option.series).map((item) => {
+    const labelLayout = item?.labelLayout as RuntimeLabelLayout | undefined;
+    if (
+      item?.__dashboardHorizontalBarLabelLayout !== true
+      || item?.label?.position !== 'auto'
+      || typeof labelLayout !== 'function'
+    ) {
+      return item;
+    }
+    const rawLabelLayout = labelLayout.__dashboardRawLabelLayout ?? labelLayout;
+    const wrapped = ((params: RuntimeOption) => rawLabelLayout({
+      ...params,
+      dataIndex: Math.max(
+        0,
+        Math.min(
+          context.categoryCount - 1,
+          window.startValue + Math.max(0, Math.trunc(optionalFiniteNumber(params?.dataIndex) ?? 0)),
+        ),
+      ),
+    })) as RuntimeLabelLayout;
+    Object.defineProperty(wrapped, '__dashboardRawLabelLayout', { value: rawLabelLayout });
+    return { ...item, labelLayout: wrapped };
+  });
+
+  return { ...option, dataZoom, series };
 }
 
 export function reconcileCategoryWindow(input: {

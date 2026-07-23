@@ -903,7 +903,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             right: viewport.grid.right,
             height: Math.max(1, viewport.legend.band - legendEdge),
           }),
-      type: 'scroll',
+      type: viewport.legend.mode,
       data: series.map((item: any) => item.name),
       itemWidth: legendToken?.itemWidth,
       itemHeight: legendToken?.itemHeight,

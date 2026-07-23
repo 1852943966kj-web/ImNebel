@@ -29,9 +29,11 @@ await build({
 
 const { resolveChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
 const {
+  applyCategoryNavigatorRuntimeOption,
   buildCategoryNavigator,
   DASHBOARD_CATEGORY_NAVIGATOR_ID,
   reconcileCategoryWindow,
+  selectCategoryNavigatorWindowEvent,
 } = await import(`${pathToFileURL(categoryNavigatorOutfile).href}?v=${Date.now()}`);
 const runtimeRendererSource = await readFile(
   resolve('apps/shared/components/RuntimeChartRenderer.vue'),
@@ -482,6 +484,146 @@ assert.deepEqual(
   { startValue: 74, endValue: 78, anchor: 'focus' },
   '容量变化必须优先保留 focus',
 );
+
+assert.equal(
+  typeof selectCategoryNavigatorWindowEvent,
+  'function',
+  'Runtime datazoom 事件选择必须是可行为测试的纯函数',
+);
+assert.equal(
+  typeof applyCategoryNavigatorRuntimeOption,
+  'function',
+  'Runtime navigator option 包装必须是可行为测试的纯函数',
+);
+
+const eventSystemNavigator = {
+  id: DASHBOARD_CATEGORY_NAVIGATOR_ID,
+  type: 'slider',
+  orient: 'horizontal',
+  xAxisIndex: 0,
+  startValue: 0,
+  endValue: 2,
+};
+const eventOption = {
+  xAxis: { type: 'category', data: Array.from({ length: 11 }, (_, index) => `C${index}`) },
+  series: [{ data: Array.from({ length: 11 }, (_, index) => index) }],
+  dataZoom: [
+    { id: 'legacy-inside', type: 'inside', xAxisIndex: 0 },
+    eventSystemNavigator,
+  ],
+};
+const selectWindow = (event, option = eventOption) => selectCategoryNavigatorWindowEvent({
+  option,
+  event,
+});
+
+assert.deepEqual(
+  selectWindow({ dataZoomId: DASHBOARD_CATEGORY_NAVIGATOR_ID, startValue: 3, endValue: 5 }),
+  { startValue: 3, endValue: 5, focusValue: 4 },
+  '直接事件必须按系统 navigator id 精确匹配',
+);
+assert.deepEqual(
+  selectWindow({ dataZoomIndex: 1, start: 20, end: 40 }),
+  { startValue: 2, endValue: 4, focusValue: 3 },
+  '无 id 事件必须按系统 navigator 的实际 index 精确匹配并换算百分比',
+);
+assert.deepEqual(
+  selectWindow({
+    batch: [
+      { dataZoomId: 'legacy-inside', startValue: 0, endValue: 1 },
+      { dataZoomId: DASHBOARD_CATEGORY_NAVIGATOR_ID, startValue: 6, endValue: 8 },
+    ],
+  }),
+  { startValue: 6, endValue: 8, focusValue: 7 },
+  'batch 必须严格过滤异源 zoom 并选中系统 navigator',
+);
+assert.equal(
+  selectWindow({ dataZoomId: 'legacy-inside', dataZoomIndex: 1, startValue: 3, endValue: 5 }),
+  null,
+  '异源 id 不得因 index 碰巧一致而写入系统窗口',
+);
+assert.equal(
+  selectWindow({ dataZoomIndex: 0, startValue: 3, endValue: 5 }),
+  null,
+  '异源 dataZoomIndex 不得写入系统窗口',
+);
+assert.equal(
+  selectWindow({ startValue: 3, endValue: 5 }),
+  null,
+  '多 dataZoom option 不得接受完全无标识事件',
+);
+assert.deepEqual(
+  selectWindow(
+    { startValue: 3, endValue: 5 },
+    { ...eventOption, dataZoom: [eventSystemNavigator] },
+  ),
+  { startValue: 3, endValue: 5, focusValue: 4 },
+  '只有一个 dataZoom 且它是系统 navigator 时才允许无标识 fallback',
+);
+assert.equal(
+  selectWindow(
+    { dataZoomId: DASHBOARD_CATEGORY_NAVIGATOR_ID, startValue: 0, endValue: 1 },
+    { ...eventOption, xAxis: { type: 'category', data: [] }, series: [{ data: [] }] },
+  ),
+  null,
+  '类目源数据为空时不得更新交互窗口',
+);
+assert.deepEqual(
+  selectWindow({ dataZoomIndex: 1, startValue: 20, endValue: -5 }),
+  { startValue: 0, endValue: 10, focusValue: 5 },
+  '反向且越界的源索引范围必须排序并钳制到合法边界',
+);
+assert.equal(
+  selectWindow({ dataZoomIndex: 1, start: 'bad', end: Number.NaN }),
+  null,
+  '完全非法的范围不得产生交互状态',
+);
+
+const autoLayout = (params) => ({ mappedDataIndex: params.dataIndex });
+const explicitLayout = { hideOverlap: false };
+const runtimeInputOption = {
+  xAxis: { type: 'value' },
+  yAxis: { type: 'category', data: ['A', 'B', 'C', 'D', 'E'] },
+  dataZoom: [{
+    id: DASHBOARD_CATEGORY_NAVIGATOR_ID,
+    type: 'slider',
+    orient: 'vertical',
+    yAxisIndex: 0,
+    startValue: 0,
+    endValue: 2,
+  }],
+  series: [
+    {
+      __dashboardHorizontalBarLabelLayout: true,
+      label: { position: 'auto' },
+      labelLayout: autoLayout,
+      data: [5, -5, 0, 8, -8],
+    },
+    {
+      __dashboardHorizontalBarLabelLayout: true,
+      label: { position: 'right' },
+      labelLayout: explicitLayout,
+      data: [5, -5, 0, 8, -8],
+    },
+  ],
+};
+const runtimePreparedOption = applyCategoryNavigatorRuntimeOption(
+  runtimeInputOption,
+  { startValue: 2, endValue: 4 },
+);
+assert.deepEqual(
+  [runtimePreparedOption.dataZoom[0].startValue, runtimePreparedOption.dataZoom[0].endValue],
+  [2, 4],
+);
+assert.deepEqual(
+  runtimePreparedOption.series[0].labelLayout({ dataIndex: 0 }),
+  { mappedDataIndex: 2 },
+  'auto 横条回调必须把 filtered index 映射回 raw source index',
+);
+assert.equal(runtimePreparedOption.series[1].labelLayout, explicitLayout, '显式标签位置不得被包装');
+assert.equal(runtimePreparedOption.yAxis.data.length, 5);
+assert.equal(runtimePreparedOption.series.every((series) => series.data.length === 5), true);
+assert.deepEqual(runtimeInputOption.dataZoom[0].startValue, 0, '纯 option 协调不得反向修改输入');
 
 const combo = resolveChartViewport(comboFixture({ width: 560, height: 360, categories: 84 }));
 assert.equal(combo.grid.containLabel, false);
@@ -995,8 +1137,13 @@ assert.match(
 );
 assert.match(
   runtimeRendererSource,
-  /reconcileCategoryWindow/,
-  'RuntimeChartRenderer 必须把交互窗口与布局容量协调',
+  /applyCategoryNavigatorRuntimeOption/,
+  'RuntimeChartRenderer 必须通过纯函数协调交互窗口和过滤后的标签索引',
+);
+assert.match(
+  runtimeRendererSource,
+  /selectCategoryNavigatorWindowEvent/,
+  'RuntimeChartRenderer 必须严格选择系统 navigator 的 datazoom 事件',
 );
 assert.match(
   runtimeRendererSource,

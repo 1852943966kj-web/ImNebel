@@ -88,8 +88,9 @@ import { buildRuntimeChartOption, type RuntimeChartContainer, type RuntimeChartS
 import type { DashboardThemeRuntime } from '../dashboardThemeRuntime';
 import { buildChartPresentationResult, resolvePresentationSourceIndex } from '../chartPresentation';
 import {
+  applyCategoryNavigatorRuntimeOption,
   DASHBOARD_CATEGORY_NAVIGATOR_ID,
-  reconcileCategoryWindow,
+  selectCategoryNavigatorWindowEvent,
   type CategoryWindowState,
 } from '../categoryNavigator';
 import type { ComponentRenderState } from '../dashboardVisualState';
@@ -492,57 +493,10 @@ function suppressInternalChartTitle(option: Record<string, any>): Record<string,
   };
 }
 
-function optionItems(value: unknown): any[] {
-  return Array.isArray(value) ? value : value ? [value] : [];
-}
-
-function systemCategoryNavigator(option: Record<string, any>): any | undefined {
-  return optionItems(option.dataZoom).find((item) => (
-    item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID && item?.type === 'slider'
-  ));
-}
-
-function categorySourceCount(option: Record<string, any>, navigator: any): number {
-  const axes = optionItems(navigator?.orient === 'vertical' ? option.yAxis : option.xAxis);
-  const axisIndex = Number(
-    navigator?.orient === 'vertical' ? navigator?.yAxisIndex : navigator?.xAxisIndex,
-  ) || 0;
-  const axisCount = Array.isArray(axes[axisIndex]?.data) ? axes[axisIndex].data.length : 0;
-  if (axisCount > 0) return axisCount;
-  return Math.max(
-    0,
-    ...optionItems(option.series).map((series) => (
-      Array.isArray(series?.data) ? series.data.length : 0
-    )),
-  );
-}
-
-function applyCategoryWindow(option: Record<string, any>): Record<string, any> {
-  const navigator = systemCategoryNavigator(option);
-  if (!navigator) return option;
-  const categoryCount = categorySourceCount(option, navigator);
-  const visibleCount = Math.max(
-    1,
-    Number(navigator.endValue) - Number(navigator.startValue) + 1,
-  );
-  const window = reconcileCategoryWindow({
-    categoryCount,
-    visibleCount,
-    previous: categoryWindowState.value,
-  });
-  return {
-    ...option,
-    dataZoom: optionItems(option.dataZoom).map((item) => (
-      item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID
-        ? { ...item, startValue: window.startValue, endValue: window.endValue }
-        : item
-    )),
-  };
-}
-
 const chartOption = computed(() =>
-  applyCategoryWindow(
+  applyCategoryNavigatorRuntimeOption(
     suppressInternalChartTitle(chartPresentation.value.option as Record<string, any>),
+    categoryWindowState.value,
   ),
 );
 
@@ -555,48 +509,19 @@ const hasCategoryNavigator = computed(() => {
 });
 
 const chartSeriesAccessibilitySummary = computed(() => {
-  const names = optionItems(chartOption.value.series)
+  const rawSeries = chartOption.value.series;
+  const names = (Array.isArray(rawSeries) ? rawSeries : rawSeries ? [rawSeries] : [])
     .map((series) => String(series?.name || '').trim())
     .filter((name, index, items) => Boolean(name) && items.indexOf(name) === index);
   return names.length ? `图表系列：${names.join('、')}` : '';
 });
 
-function sourceIndexFromZoomValue(value: unknown, percentage: unknown, categoryCount: number): number {
-  const sourceValue = Number(value);
-  if (Number.isFinite(sourceValue)) return Math.trunc(sourceValue);
-  const percentValue = Number(percentage);
-  return Number.isFinite(percentValue)
-    ? Math.round((Math.max(0, categoryCount - 1) * percentValue) / 100)
-    : 0;
-}
-
 function handleCategoryDataZoom(event: any) {
-  const navigator = systemCategoryNavigator(chartOption.value);
-  if (!navigator) return;
-  const payloads = Array.isArray(event?.batch) ? event.batch : [event];
-  const payload = payloads.find((item: any) => {
-    const navigatorId = item?.dataZoomId ?? item?.id;
-    return navigatorId === undefined || navigatorId === DASHBOARD_CATEGORY_NAVIGATOR_ID;
+  const nextWindow = selectCategoryNavigatorWindowEvent({
+    option: chartOption.value,
+    event,
   });
-  if (!payload) return;
-
-  const categoryCount = categorySourceCount(chartOption.value, navigator);
-  const startValue = Math.max(0, Math.min(
-    categoryCount - 1,
-    sourceIndexFromZoomValue(payload.startValue, payload.start, categoryCount),
-  ));
-  const endValue = Math.max(startValue, Math.min(
-    categoryCount - 1,
-    sourceIndexFromZoomValue(payload.endValue, payload.end, categoryCount),
-  ));
-  const explicitFocus = Number(payload.focusValue);
-  categoryWindowState.value = {
-    startValue,
-    endValue,
-    focusValue: Number.isFinite(explicitFocus)
-      ? Math.max(startValue, Math.min(endValue, Math.trunc(explicitFocus)))
-      : Math.round((startValue + endValue) / 2),
-  };
+  if (nextWindow) categoryWindowState.value = nextWindow;
 }
 
 function serializableChartOption(value: unknown): unknown {
