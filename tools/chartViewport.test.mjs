@@ -517,14 +517,130 @@ const selectWindow = (event, option = eventOption) => selectCategoryNavigatorWin
   event,
 });
 
+function runtimeNavigatorOption(categoryCount, visibleCount) {
+  return {
+    xAxis: {
+      type: 'category',
+      data: Array.from({ length: categoryCount }, (_, index) => `C${index}`),
+    },
+    series: [{ data: Array.from({ length: categoryCount }, (_, index) => index) }],
+    dataZoom: [{
+      id: DASHBOARD_CATEGORY_NAVIGATOR_ID,
+      type: 'slider',
+      orient: 'horizontal',
+      xAxisIndex: 0,
+      startValue: 0,
+      endValue: visibleCount - 1,
+    }],
+  };
+}
+
+function selectAndApplyNavigatorWindow({
+  categoryCount = 20,
+  visibleCount,
+  startValue,
+  endValue,
+  focusValue,
+}) {
+  const option = runtimeNavigatorOption(categoryCount, visibleCount);
+  const selected = selectCategoryNavigatorWindowEvent({
+    option,
+    event: {
+      dataZoomId: DASHBOARD_CATEGORY_NAVIGATOR_ID,
+      startValue,
+      endValue,
+      ...(focusValue === undefined ? {} : { focusValue }),
+    },
+  });
+  assert.notEqual(selected, null, '合法系统 navigator 事件必须产生窗口状态');
+  const applied = applyCategoryNavigatorRuntimeOption(option, selected);
+  return {
+    selected,
+    appliedWindow: [applied.dataZoom[0].startValue, applied.dataZoom[0].endValue],
+  };
+}
+
+for (const visibleCount of [2, 4, 6]) {
+  const stableWindows = [
+    { name: '首窗', startValue: 0, endValue: visibleCount - 1 },
+    { name: '中窗', startValue: 7, endValue: 7 + visibleCount - 1 },
+    { name: '尾窗', startValue: 20 - visibleCount, endValue: 19 },
+  ];
+  for (const window of stableWindows) {
+    const result = selectAndApplyNavigatorWindow({ visibleCount, ...window });
+    assert.deepEqual(
+      result.appliedWindow,
+      [window.startValue, window.endValue],
+      `容量 ${visibleCount} 的${window.name}必须在 event→apply 后逐项稳定`,
+    );
+    assert.deepEqual(
+      result.selected,
+      { startValue: window.startValue, endValue: window.endValue },
+      `容量 ${visibleCount} 的普通范围事件不得合成 focus`,
+    );
+  }
+}
+
+const resizeAnchorCases = [
+  {
+    name: '显式 focus',
+    previous: { startValue: 6, endValue: 9, focusValue: 8 },
+    smaller: [8, 9],
+    larger: [6, 11],
+  },
+  {
+    name: '首端',
+    previous: { startValue: 0, endValue: 3 },
+    smaller: [0, 1],
+    larger: [0, 5],
+  },
+  {
+    name: '尾端',
+    previous: { startValue: 16, endValue: 19 },
+    smaller: [18, 19],
+    larger: [14, 19],
+  },
+  {
+    name: '几何中心',
+    previous: { startValue: 6, endValue: 9 },
+    smaller: [7, 8],
+    larger: [5, 10],
+  },
+];
+for (const resizeCase of resizeAnchorCases) {
+  for (const [visibleCount, expected, direction] of [
+    [2, resizeCase.smaller, '缩小'],
+    [6, resizeCase.larger, '扩大'],
+  ]) {
+    const applied = applyCategoryNavigatorRuntimeOption(
+      runtimeNavigatorOption(20, visibleCount),
+      resizeCase.previous,
+    );
+    assert.deepEqual(
+      [applied.dataZoom[0].startValue, applied.dataZoom[0].endValue],
+      expected,
+      `容量${direction}时必须按${resizeCase.name}调整窗口`,
+    );
+  }
+}
+
+for (const normalizedCase of [
+  { startValue: 8, endValue: 5, expected: [5, 8], name: '反向范围' },
+  { startValue: -5, endValue: 3, expected: [0, 3], name: '首端越界范围' },
+  { startValue: 25, endValue: 16, expected: [16, 19], name: '尾端反向越界范围' },
+]) {
+  const result = selectAndApplyNavigatorWindow({ visibleCount: 4, ...normalizedCase });
+  assert.deepEqual(result.appliedWindow, normalizedCase.expected, `${normalizedCase.name}必须先归一化再稳定应用`);
+}
+
 assert.deepEqual(
   selectWindow({ dataZoomId: DASHBOARD_CATEGORY_NAVIGATOR_ID, startValue: 3, endValue: 5 }),
-  { startValue: 3, endValue: 5, focusValue: 4 },
+  { startValue: 3, endValue: 5 },
   '直接事件必须按系统 navigator id 精确匹配',
 );
 assert.deepEqual(
   selectWindow({ dataZoomIndex: 1, start: 20, end: 40 }),
-  { startValue: 2, endValue: 4, focusValue: 3 },
+  { startValue: 2, endValue: 4 },
   '无 id 事件必须按系统 navigator 的实际 index 精确匹配并换算百分比',
 );
 assert.deepEqual(
@@ -534,7 +650,7 @@ assert.deepEqual(
       { dataZoomId: DASHBOARD_CATEGORY_NAVIGATOR_ID, startValue: 6, endValue: 8 },
     ],
   }),
-  { startValue: 6, endValue: 8, focusValue: 7 },
+  { startValue: 6, endValue: 8 },
   'batch 必须严格过滤异源 zoom 并选中系统 navigator',
 );
 assert.equal(
@@ -557,7 +673,7 @@ assert.deepEqual(
     { startValue: 3, endValue: 5 },
     { ...eventOption, dataZoom: [eventSystemNavigator] },
   ),
-  { startValue: 3, endValue: 5, focusValue: 4 },
+  { startValue: 3, endValue: 5 },
   '只有一个 dataZoom 且它是系统 navigator 时才允许无标识 fallback',
 );
 assert.equal(
@@ -570,7 +686,7 @@ assert.equal(
 );
 assert.deepEqual(
   selectWindow({ dataZoomIndex: 1, startValue: 20, endValue: -5 }),
-  { startValue: 0, endValue: 10, focusValue: 5 },
+  { startValue: 0, endValue: 10 },
   '反向且越界的源索引范围必须排序并钳制到合法边界',
 );
 assert.equal(

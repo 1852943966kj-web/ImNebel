@@ -208,9 +208,14 @@ export function selectCategoryNavigatorWindowEvent(input: {
     return {
       startValue,
       endValue,
-      focusValue: explicitFocus === undefined
-        ? Math.round((startValue + endValue) / 2)
-        : Math.max(startValue, Math.min(endValue, Math.trunc(explicitFocus))),
+      ...(explicitFocus === undefined
+        ? {}
+        : {
+            focusValue: Math.max(
+              startValue,
+              Math.min(endValue, Math.trunc(explicitFocus)),
+            ),
+          }),
     };
   }
   return null;
@@ -290,15 +295,14 @@ export function reconcileCategoryWindow(input: {
     return { startValue: 0, endValue: visibleCount - 1, anchor: 'start' };
   }
 
-  const previousStart = Math.min(
-    categoryCount - 1,
-    Math.max(0, sourceIndex(previous.startValue, 0)),
-  );
-  const previousEnd = Math.min(
-    categoryCount - 1,
-    Math.max(previousStart, sourceIndex(previous.endValue, previousStart)),
-  );
-  const hasFocus = Number.isFinite(Number(previous.focusValue));
+  const rawStart = sourceIndex(previous.startValue, 0);
+  const rawEnd = sourceIndex(previous.endValue, rawStart);
+  const first = Math.min(categoryCount - 1, Math.max(0, rawStart));
+  const second = Math.min(categoryCount - 1, Math.max(0, rawEnd));
+  const previousStart = Math.min(first, second);
+  const previousEnd = Math.max(first, second);
+  const focusValue = optionalFiniteNumber(previous.focusValue);
+  const hasFocus = focusValue !== undefined;
   const anchor: CategoryWindowAnchor = hasFocus
     ? 'focus'
     : previousStart === 0
@@ -307,6 +311,10 @@ export function reconcileCategoryWindow(input: {
         ? 'end'
         : 'center';
 
+  if (previousEnd - previousStart + 1 === visibleCount) {
+    return { startValue: previousStart, endValue: previousEnd, anchor };
+  }
+
   if (anchor === 'start') {
     return { startValue: 0, endValue: visibleCount - 1, anchor };
   }
@@ -314,12 +322,15 @@ export function reconcileCategoryWindow(input: {
     return { startValue: maximumStart, endValue: categoryCount - 1, anchor };
   }
 
-  const anchorValue = anchor === 'focus'
-    ? Math.min(categoryCount - 1, Math.max(0, sourceIndex(previous.focusValue, previousStart)))
-    : Math.round((previousStart + previousEnd) / 2);
+  const proposedStart = anchor === 'focus'
+    ? Math.min(
+        categoryCount - 1,
+        Math.max(0, Math.trunc(focusValue as number)),
+      ) - Math.floor((visibleCount - 1) / 2)
+    : Math.round((previousStart + previousEnd - visibleCount + 1) / 2);
   const startValue = Math.min(
     maximumStart,
-    Math.max(0, anchorValue - Math.floor((visibleCount - 1) / 2)),
+    Math.max(0, proposedStart),
   );
   return {
     startValue,
