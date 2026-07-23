@@ -1686,6 +1686,56 @@ test('real SVG preserves explicit right placement for every horizontal bar datum
   });
 });
 
+test('400x240 explicit right horizontal labels reserve a complete SVG text band', () => {
+  const size = { width: 400, height: 240 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '销售额', decimalPlaces: 2, unitSuffix: '万元' }],
+      labelPosition: 'right',
+    },
+    rows: [
+      { category: '负值', value: -50 },
+      { category: '零值', value: 0 },
+      { category: '正值', value: 100 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const labels = evidence.labels.slice().sort((left, right) => left.dataIndex - right.dataIndex);
+  const plotRight = evidence.plotRect.x + evidence.plotRect.width;
+  assert.equal(labels.length, 3, '正值、负值与零值必须各渲染一个完整标签');
+  assert.equal(labels.every((label) => label.paintedText === label.sourceText), true);
+  assert.equal(labels.every((label) => label.sourceText.includes('万元')), true, '真实标签必须保留完整格式化单位');
+  labels.forEach((label) => {
+    const barRight = label.markRect.x + label.markRect.width;
+    const labelRight = label.labelRect.x + label.labelRect.width;
+    assert.equal(
+      label.labelRect.x >= barRight + 0.5,
+      true,
+      `显式 right 标签必须位于各自条形右侧: ${JSON.stringify(horizontalGeometry(label))}`,
+    );
+    assert.equal(
+      labelRight <= size.width + 0.5,
+      true,
+      `显式 right 完整文本不得越出画布: ${JSON.stringify(horizontalGeometry(label))}`,
+    );
+  });
+  const maximumBarLabel = labels[2];
+  assert.equal(
+    maximumBarLabel.labelRect.x + maximumBarLabel.labelRect.width > plotRight + 0.5,
+    true,
+    '最大条完整标签必须使用 viewport 分配的右侧安全带',
+  );
+  assert.equal(
+    size.width - plotRight >= maximumBarLabel.labelRect.width + option.series[0].label.distance,
+    true,
+    '右侧安全带必须覆盖完整标签宽度与 label distance',
+  );
+});
+
 test('real SVG keeps every visible 163 horizontal-bar label inside the plot including zero values', () => {
   const size = { width: 220, height: 160 };
   const denseRows = Array.from({ length: 163 }, (_, index) => ({ category: `类目-${index + 1}`, value: index === 0 ? 0 : index * 11 }));

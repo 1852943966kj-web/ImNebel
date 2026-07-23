@@ -1069,8 +1069,30 @@ const explicitRightHorizontalOption = buildAxisChartOption({
   }),
   rows: [{ category: 'A', amount: 98 }],
 });
+const explicitInsideHorizontalOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', aggregation: 'SUM' }],
+    labelPosition: 'inside',
+    showLabel: true,
+  }),
+  rows: [{ category: 'A', amount: 98 }],
+});
+const autoHorizontalBudgetOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', aggregation: 'SUM' }],
+    labelPosition: 'auto',
+    showLabel: true,
+  }),
+  rows: [{ category: 'A', amount: 98 }],
+});
 assert.equal(explicitRightHorizontalOption.series[0].label.position, 'right');
 assert.deepEqual(explicitRightHorizontalOption.series[0].labelLayout, { hideOverlap: false }, '显式 right 不得被绝对 labelLayout 坐标覆盖');
+assert.equal(autoHorizontalBudgetOption.grid.right, explicitInsideHorizontalOption.grid.right, 'auto 与 inside 不得预留永久右侧标签带');
+assert.equal(explicitRightHorizontalOption.grid.right > autoHorizontalBudgetOption.grid.right, true, '只有显式 right 才能增加最终 grid.right');
 
 const visualOption = buildAxisChartOption({
   config: normalizeChartViewConfig({

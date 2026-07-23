@@ -682,6 +682,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       labels: dataLabelTexts,
       fontSize: dataLabelFontSize,
       laneCount: isHorizontal ? 1 : 4,
+      distance: isHorizontal ? 4 : 0,
     },
     topOverlay: {
       visible: Number(input.viewportTopInset) > 0,

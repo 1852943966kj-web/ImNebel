@@ -861,6 +861,91 @@ assert.equal(horizontalInside.grid.right <= 24, true, '条内标签不应继续�
 assert.equal(horizontalInside.grid.left <= 560 * 0.32 + 10, true, '横条图左侧类目名称带不得超过视觉宽度 32% 加边缘');
 assert.equal(horizontalInside.axes.yLeft.inside, false, '横条图类目轴必须保留独立外部信息带');
 
+function horizontalLabelReserveViewport({
+  placement = 'right',
+  labels = ['100'],
+  visible = true,
+  width = 400,
+  height = 240,
+  renderScale = 1,
+  categoryCount = 3,
+  fontSize = 12,
+} = {}) {
+  return resolveChartViewport({
+    chartType: 'horizontalBar',
+    logicalSize: { width, height },
+    renderScale,
+    title: { visible: false, height: 0 },
+    legend: { visible: false, position: 'none', height: 0 },
+    axes: {
+      x: { visible: true, type: 'value', labels: ['-100', '0', '100'], fontSize: 10 },
+      yLeft: {
+        visible: true,
+        type: 'category',
+        labels: Array.from({ length: categoryCount }, () => 'A'),
+        fontSize: 10,
+      },
+    },
+    dataLabels: {
+      visible,
+      placement,
+      labels,
+      fontSize,
+      laneCount: 1,
+      distance: 4,
+    },
+    categoryNavigation: {
+      categoryCount,
+      longestCategoryWidth: 10,
+      longestValueLabelWidth: 80,
+      labelHeight: 12,
+    },
+  });
+}
+
+const shortRightLabelViewport = horizontalLabelReserveViewport({ labels: ['100'] });
+const longRightLabelViewport = horizontalLabelReserveViewport({ labels: ['100.00万元'] });
+const scaledRightLabelViewport = horizontalLabelReserveViewport({ labels: ['100.00万元'], renderScale: 0.5 });
+const longInsideLabelViewport = horizontalLabelReserveViewport({ placement: 'inside', labels: ['100.00万元'] });
+const hiddenRightLabelViewport = horizontalLabelReserveViewport({ labels: ['100.00万元'], visible: false });
+
+assert.equal(
+  longRightLabelViewport.grid.right > shortRightLabelViewport.grid.right,
+  true,
+  '显式 right 外部标签带必须随完整格式化标签宽度增长',
+);
+assert.equal(
+  scaledRightLabelViewport.grid.right * 0.5 < longRightLabelViewport.grid.right,
+  true,
+  'right reserve 的视觉宽度必须随 renderScale 收敛',
+);
+assert.equal(hiddenRightLabelViewport.grid.right, longInsideLabelViewport.grid.right, '隐藏标签不得预留 right 外部标签带');
+assert.equal(
+  longRightLabelViewport.safePlot.width < longInsideLabelViewport.safePlot.width,
+  true,
+  'right reserve 必须进入最终 safePlot 宽度预算',
+);
+
+for (const logicalSize of [{ width: 100, height: 100 }, { width: 240, height: 170 }]) {
+  const tinyRightViewport = horizontalLabelReserveViewport({
+    ...logicalSize,
+    labels: ['99999999'],
+    categoryCount: 21,
+    fontSize: 8,
+  });
+  assert.equal(
+    tinyRightViewport.safePlot.width >= 8 - 1e-6,
+    true,
+    `${logicalSize.width}x${logicalSize.height} 必须保留至少 8px safePlot 宽度: ${JSON.stringify({ grid: tinyRightViewport.grid, safePlot: tinyRightViewport.safePlot })}`,
+  );
+  assert.equal(
+    tinyRightViewport.grid.left + tinyRightViewport.grid.right < logicalSize.width,
+    true,
+    `${logicalSize.width}x${logicalSize.height} 的 right reserve 不得吞掉整个绘图区`,
+  );
+  assert.equal(tinyRightViewport.navigator.visibleCount >= 1, true, `${logicalSize.width}x${logicalSize.height} 必须至少保留一个可读类目`);
+}
+
 const dualAxisRightLabels = resolveChartViewport({
   chartType: 'combo',
   logicalSize: { width: 720, height: 360 },
