@@ -3,7 +3,7 @@
   dashboardCode: string;
   dashboardName: string;
   description: string | null;
-  datasetId: string;
+  datasetId: string | null;
   datasetName?: string;
   status: string;
   currentVersionNo: number;
@@ -14,6 +14,41 @@
 
 export interface DashboardDetail extends DashboardSummary {}
 
+import type {
+  ChartDataResult,
+  ChartSpec,
+  DashboardChartOverrides,
+  DashboardChartSourceRef,
+  DashboardVisualOverrides,
+  DashboardTemplateOrigin,
+  DashboardRevisionContext,
+  DashboardRevisionResponse,
+  DashboardPublishSummary,
+  QueryPlan,
+} from '@sanqingqi/schemas';
+import type { DashboardRefreshReason } from '@shared/dashboardRuntime';
+import type { MetricCardItem, MetricCardLayout } from '@shared/metricCard';
+
+export type { DashboardPublishSummary };
+
+export type DashboardLayoutMode = 'commandScreen' | 'business';
+
+export interface DashboardLayoutVisualState {
+  themeId: string;
+  themeVersion: number;
+  backgroundColor: string;
+  backgroundImage: string | null;
+  backgroundFit?: 'cover' | 'contain' | 'fill';
+  backgroundPosition?: string;
+  backgroundImageHeight?: number | null;
+  backgroundOverlay?: string | null;
+  dashboardVisualOverrides?: DashboardVisualOverrides;
+}
+
+export type DashboardLayoutVisualStates = Partial<
+  Record<DashboardLayoutMode, DashboardLayoutVisualState>
+>;
+
 // ============================================================
 // Editor Component System (DataEase-style)
 // ============================================================
@@ -22,9 +57,18 @@ export interface CanvasStyle {
   width: number;
   height: number;
   scale: number;
+  layoutMode?: DashboardLayoutMode;
   backgroundColor: string;
   backgroundImage: string | null;
+  backgroundFit?: 'cover' | 'contain' | 'fill';
+  backgroundPosition?: string;
+  backgroundImageHeight?: number | null;
+  backgroundOverlay?: string | null;
   grid: number;
+  themeId?: string;
+  themeVersion?: number;
+  dashboardVisualOverrides?: DashboardVisualOverrides;
+  layoutVisualStates?: DashboardLayoutVisualStates;
 }
 
 export interface GridPosition {
@@ -52,6 +96,12 @@ export interface ComponentStyle {
   textAlign: string;
 }
 
+export interface DashboardPage {
+  id: string;
+  name: string;
+  order: number;
+}
+
 export interface ComponentAttr {
   animations: unknown[];
   canvasId: string;
@@ -73,6 +123,8 @@ export interface ComponentAttr {
 
 export interface EditorComponent {
   id: string;
+  componentCode?: string;
+  componentType?: string;
   component: string;
   innerType: string;
   label: string;
@@ -83,6 +135,8 @@ export interface EditorComponent {
   y: number;
   sizeX: number;
   sizeY: number;
+  pageId?: string;
+  previewOnly?: boolean;
   style: ComponentStyle;
   commonBackground: {
     backgroundColorSelect: boolean;
@@ -93,10 +147,29 @@ export interface EditorComponent {
   };
   attr: ComponentAttr;
   viewConfig?: ChartViewConfig;
+  previewData?: ChartDataResult | null;
+  previewPending?: boolean;
   filterConfig?: FilterComponentConfig;
   richTextConfig?: RichTextConfig;
   pictureConfig?: PictureConfig;
 }
+
+export type ChartFieldConfig = string | {
+  field: string;
+  displayName?: string;
+  aggregation?: string;
+  metricKind?: 'value' | 'ratio';
+  numeratorField?: string;
+  denominatorField?: string;
+  numeratorAggregation?: string;
+  denominatorAggregation?: string;
+  ratioMultiplier?: number;
+  color?: string;
+  colorOpacity?: number;
+  unit?: string;
+  unitSuffix?: string;
+  decimalPlaces?: number;
+};
 
 export interface ChartViewConfig {
   datasetId: string;
@@ -104,19 +177,84 @@ export interface ChartViewConfig {
   chartType: string;
   title: string;
   xField: string[];
-  yFields: string[];
+  yFields: ChartFieldConfig[];
+  barMeasures?: ChartFieldConfig[];
+  lineMeasures?: ChartFieldConfig[];
+  tableFields?: string[];
   legendField: string;
   aggregation: 'SUM' | 'COUNT' | 'AVG' | 'MAX' | 'MIN';
   filters: Array<{ field: string; operator: string; value: unknown }>;
   customStyle: Record<string, unknown>;
+  chartSpec?: ChartSpec;
+  queryPlan?: QueryPlan;
+  sourceRef?: DashboardChartSourceRef;
+  chartSpecSnapshot?: ChartSpec;
+  queryPlanSnapshot?: QueryPlan;
+  dashboardOverrides?: DashboardChartOverrides;
+  sourceRevision?: string;
+  sourceFingerprint?: string;
+  sourceDisplayName?: string;
+  chartAssetId?: string;
+  fieldsLockedInDashboard?: boolean;
+  dashboardVisualOverrides?: Record<string, unknown>;
+  metricItems?: MetricCardItem[];
+  metricCardLayout?: MetricCardLayout;
+  showGridLines?: boolean;
+  softenAxisLines?: boolean;
+  roundedBars?: boolean;
   sortDirection?: 'asc' | 'desc';
   sortField?: string;
   showLabel?: boolean;
+  showXAxisLabels?: boolean;
   valueUnit?: string;
   decimalPlaces?: number;
   valuePrefix?: string;
   valueSuffix?: string;
   subtitle?: string;
+  analysisTableId?: string | null;
+  analysisStepId?: string | null;
+  inputNodeId?: string | null;
+  chartInputNodeId?: string | null;
+  yAggregations?: Record<string, string>;
+  lineSmooth?: boolean;
+  maxValue?: number | null;
+  labelPosition?: string;
+  gaugeDisplayMode?: 'value' | 'percent' | 'both';
+  gaugePercentLabel?: string;
+  xAxisName?: string;
+  leftYAxisName?: string;
+  rightYAxisName?: string;
+  barGap?: string;
+  barCategoryGap?: string;
+  availableFilterFields?: string[];
+  clickLinkage?: {
+    enabled: boolean;
+    sourceField?: string;
+    mode: 'single';
+    targets: Array<{ componentId: string; targetField: string }>;
+    autoGenerated?: boolean;
+    autoDiscovery?: {
+      sourceField: string;
+      sourceKey: string;
+      targets: Array<{ componentId: string; targetField: string }>;
+      candidates: Array<{
+        componentId: string;
+        title: string;
+        sourceKey: string;
+        targetField: string;
+        status: 'ready' | 'skipped';
+        reason?: string;
+      }>;
+    };
+  };
+  drilldown?: {
+    enabled: boolean;
+    levels: Array<{
+      field: string;
+      label: string;
+      granularity?: 'none' | 'year' | 'quarter' | 'month' | 'day';
+    }>;
+  };
 }
 
 export interface FilterComponentConfig {
@@ -125,8 +263,17 @@ export interface FilterComponentConfig {
   field: string;
   title: string;
   defaultValue: unknown;
+  contextKey?: string;
   options: Array<{ label: string; value: unknown }>;
   fieldMapping?: Record<string, string>;
+  targetMappings?: Array<{
+    componentId: string;
+    field: string;
+    sourceType?: 'analysis' | 'dataset';
+    sourceId?: string;
+    sourceTableName?: string;
+    status?: 'ok' | 'missing';
+  }>;
   linkageTargets: string[];
 }
 
@@ -156,11 +303,50 @@ export interface ComponentRegistryItem {
 
 export interface DashboardConfig {
   canvasStyle: CanvasStyle;
+  pages?: DashboardPage[];
+  currentPageId?: string;
   components: EditorComponent[];
   filters: Array<Record<string, unknown>>;
   interactions: Array<Record<string, unknown>>;
   drilldowns: Array<Record<string, unknown>>;
+  templateOrigin?: DashboardTemplateOrigin;
 }
+
+export interface DashboardRevisionRawResponse {
+  status: 200 | 304;
+  etag?: string;
+  data?: DashboardRevisionResponse | null;
+}
+
+export interface DashboardComponentFragment {
+  componentId: string;
+  definition: Partial<ChartViewConfig> & Record<string, unknown>;
+  issue?: unknown;
+  revision?: DashboardRevisionContext['components'][number];
+}
+
+export interface DashboardConfigSaveResult {
+  configRevision: string;
+  journalRevision: string;
+}
+
+export interface DashboardPublishResult {
+  dashboardId: string;
+  status: string;
+  publishedAt: string;
+  publishRevision: string;
+}
+
+export type DashboardCreateResult = {
+  dashboardId: string;
+};
+
+export type DashboardVersionCheckpoint = {
+  versionId: string;
+  versionNo: number;
+  snapshotVersionId: string;
+  snapshotVersionNo: number;
+};
 
 export interface DashboardVersion {
   id: string;
@@ -174,27 +360,37 @@ export interface DashboardVersion {
 
 export interface DashboardPreviewResponse {
   dashboardId: string;
-  datasetId: string;
+  datasetId: string | null;
   filters: Record<string, unknown>;
   components: Array<{
     componentCode: string;
     componentType: string;
     title: string;
+    rows?: Array<Record<string, unknown>>;
+    total?: number;
     series: Array<{ name: string; data: number[] }>;
     categories: string[];
   }>;
+}
+
+export interface DashboardPreviewPayload {
+  filters?: Record<string, unknown>;
+  interactionFilters?: Record<string, unknown>;
+  drillStates?: Record<string, unknown>;
+  componentIds?: string[];
+  refreshReason?: DashboardRefreshReason;
 }
 
 export interface DashboardForm {
   dashboardCode: string;
   dashboardName: string;
   description?: string;
-  datasetId: string;
-  allowExport: boolean;
-  allowDetailView: boolean;
+  datasetId?: string | null;
+  allowExport?: boolean;
+  allowDetailView?: boolean;
 }
 
-export interface DashboardUpdateForm extends DashboardForm {
+export interface DashboardUpdateForm extends Partial<DashboardForm> {
   status?: string;
 }
 
@@ -234,7 +430,7 @@ export interface PublishConfigPayload {
   allowExport: boolean;
   inheritDataRule: boolean;
   allowCrossDept: boolean;
-  status: string;
+  status?: string;
   roleIds: string[];
   deptIds: string[];
   userIds: string[];

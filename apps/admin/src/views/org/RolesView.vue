@@ -10,7 +10,14 @@
         </a-button>
       </div>
 
+      <PageStatePanel
+        :state="pageState"
+        @action="showAddModal"
+        @retry="fetchData"
+        @login="handleLogin"
+      >
       <a-table
+        class="product-table"
         :data-source="roleList"
         :columns="columns"
         :loading="loading"
@@ -24,13 +31,19 @@
             </a-tag>
           </template>
           <template v-if="column.key === 'status'">
-            <a-tag :color="record.status === 'ACTIVE' ? 'green' : 'red'">
-              {{ record.status === 'ACTIVE' ? '正常' : '停用' }}
+            <a-tag :color="isActiveStatus(record.status) ? 'green' : 'red'">
+              {{ isActiveStatus(record.status) ? '正常' : '停用' }}
             </a-tag>
           </template>
           <template v-if="column.key === 'action'">
             <a-space>
               <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
+              <a-popconfirm
+                :title="isActiveStatus(record.status) ? '确定停用该角色？' : '确定启用该角色？'"
+                @confirm="handleToggleStatus(record)"
+              >
+                <a-button type="link" size="small">{{ isActiveStatus(record.status) ? '停用' : '启用' }}</a-button>
+              </a-popconfirm>
               <a-popconfirm title="确定删除该角色?" @confirm="handleDelete(record)">
                 <a-button type="link" size="small" danger>删除</a-button>
               </a-popconfirm>
@@ -41,10 +54,11 @@
           <a-empty description="暂无角色" />
         </template>
       </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑角色' : '新增角色'"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -72,11 +86,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import PageHeader from '../components/PageHeader.vue';
-import { get, post, put, del } from '@/utils/request';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
+import { get, post, put, patch, del } from '@/utils/request';
 
 interface RoleItem {
   id: string;
@@ -87,8 +104,19 @@ interface RoleItem {
   status: string;
 }
 
-const loading = ref(false);
+const router = useRouter();
+const loading = ref(true);
+const pageError = ref<unknown>();
 const roleList = ref<RoleItem[]>([]);
+const pageState = computed(() => resolvePageState({
+  pending: loading.value,
+  authorized: Boolean(localStorage.getItem('accessToken')),
+  error: pageError.value,
+  itemCount: roleList.value.length,
+  emptyTitle: '暂无角色',
+  emptyDescription: '新增角色后即可配置成员和功能权限',
+  emptyActionLabel: '新增角色',
+}));
 
 const columns = [
   { title: '角色编码', dataIndex: 'roleCode', key: 'roleCode' },
@@ -128,14 +156,24 @@ const formRules = {
 
 async function fetchData() {
   loading.value = true;
+  pageError.value = undefined;
   try {
     const result = await get<{ list: RoleItem[]; total: number }>('/api/admin/roles?pageNo=1&pageSize=100');
     roleList.value = result.list;
   } catch (error) {
+    pageError.value = error;
     message.error('操作失败');
   } finally {
     loading.value = false;
   }
+}
+
+function handleLogin() {
+  void router.push({ name: 'login' });
+}
+
+function isActiveStatus(status: string) {
+  return String(status).toLowerCase() === 'active';
 }
 
 function showAddModal() {
@@ -193,6 +231,21 @@ async function handleDelete(record: RoleItem) {
   }
 }
 
+async function handleToggleStatus(record: RoleItem) {
+  try {
+    if (isActiveStatus(record.status)) {
+      await patch(`/api/admin/roles/${record.id}/disable`);
+      message.success('角色已停用');
+    } else {
+      await patch(`/api/admin/roles/${record.id}/enable`);
+      message.success('角色已启用');
+    }
+    fetchData();
+  } catch (error) {
+    message.error('操作失败');
+  }
+}
+
 onMounted(() => {
   fetchData();
 });
@@ -203,5 +256,9 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   margin-bottom: 16px;
+}
+
+.roles-view {
+  color: var(--product-text-primary);
 }
 </style>

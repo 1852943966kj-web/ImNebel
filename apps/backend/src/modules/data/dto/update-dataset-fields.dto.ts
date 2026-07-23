@@ -31,7 +31,15 @@ class DatasetFieldItemDto {
 
   @IsOptional()
   @IsString()
-  defaultAggType?: string;
+  defaultAggType?: string | null;
+
+  @IsOptional()
+  @IsString()
+  displayFormat?: string | null;
+
+  @IsOptional()
+  @IsString()
+  numberFormat?: string | null;
 
   @IsOptional()
   @IsBoolean()

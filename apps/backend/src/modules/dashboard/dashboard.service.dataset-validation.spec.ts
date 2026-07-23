@@ -47,6 +47,11 @@ class MemoryRepository<T extends EntityRecord> {
     return entity;
   }
 
+  async count(options?: { where?: Partial<T> }): Promise<number> {
+    const where = options?.where ?? {};
+    return this.rows.filter((row) => this.matches(row, where)).length;
+  }
+
   private matches(row: T, where: Partial<T>): boolean {
     return Object.entries(where).every(([key, value]) => row[key] === value);
   }
@@ -58,23 +63,122 @@ function createService() {
   const datasets = new MemoryRepository<any>();
   const dataSources = new MemoryRepository<any>();
   const empty = () => new MemoryRepository<any>();
+  const tagRels = empty();
+  const accessRules = empty();
+  const publishRecords = empty();
+  const scopeRules = empty();
+  const favorites = empty();
+  const recents = empty();
+  const exportRecords = empty();
+  const publishLogs = empty();
+  const datasetFields = empty();
+  const fieldMappings = empty();
+  const computedFields = empty();
+  const operationLogs = empty();
   const service = new DashboardService(
     dashboards as any,
     versions as any,
+    { queryAnalysisData: jest.fn() } as any,
     datasets as any,
     dataSources as any,
-    empty() as any,
-    empty() as any,
-    empty() as any,
-    empty() as any,
-    empty() as any,
-    empty() as any,
-    empty() as any,
+    tagRels as any,
+    accessRules as any,
+    publishRecords as any,
+    scopeRules as any,
+    favorites as any,
+    recents as any,
+    exportRecords as any,
+    publishLogs as any,
+    datasetFields as any,
+    fieldMappings as any,
+    computedFields as any,
+    undefined,
+    operationLogs as any,
   );
-  return { service, dashboards, versions, datasets, dataSources };
+  return { service, dashboards, versions, datasets, dataSources, fieldMappings, computedFields, datasetFields, operationLogs };
 }
 
 describe('DashboardService dataset validation', () => {
+  it('creates a dashboard without binding a dataset', async () => {
+    const { service, dashboards, versions } = createService();
+
+    const result = await service.createDashboard({
+      dashboardCode: 'free_dashboard',
+      dashboardName: 'Free Dashboard',
+    } as any);
+
+    expect(result.dashboardId).toBeDefined();
+    expect(dashboards.rows[0].datasetId).toBeNull();
+    expect(versions.rows[0].dashboardId).toBe(result.dashboardId);
+  });
+
+  it('deletes a dashboard without dataset without touching existing datasets', async () => {
+    const { service, dashboards, datasets } = createService();
+    await datasets.save({ datasetName: 'Reusable Dataset', status: DatasetStatus.ACTIVE });
+    const dashboard = await dashboards.save({
+      dashboardCode: 'free_dashboard',
+      dashboardName: 'Free Dashboard',
+      datasetId: null,
+      status: 'DRAFT',
+    });
+
+    await service.deleteDashboard(dashboard.id);
+
+    expect(dashboards.rows).toHaveLength(0);
+    expect(datasets.rows).toHaveLength(1);
+  });
+
+  it('writes the current operator when deleting a dashboard', async () => {
+    const { service, dashboards, operationLogs } = createService();
+    const dashboard = await dashboards.save({
+      dashboardCode: 'delete_me',
+      dashboardName: 'Delete Me',
+      datasetId: null,
+      status: 'DRAFT',
+    });
+
+    await service.deleteDashboard(dashboard.id, 'admin1');
+
+    expect(operationLogs.rows).toEqual([
+      expect.objectContaining({
+        operatorUserId: 'admin1',
+        moduleCode: 'dashboard',
+        actionCode: 'delete',
+        objectType: 'dashboard',
+        objectId: dashboard.id,
+        objectName: 'Delete Me',
+        resultStatus: 'success',
+      }),
+    ]);
+  });
+
+  it('deletes only dashboard assets and keeps the referenced dataset assets', async () => {
+    const { service, dashboards, datasets, versions, fieldMappings, computedFields, datasetFields } = createService();
+    const dataset = await datasets.save({
+      datasetName: 'Reusable Dataset',
+      status: DatasetStatus.ACTIVE,
+    });
+    await fieldMappings.save({ datasetId: dataset.id, physicalFieldName: 'amount' });
+    await computedFields.save({ datasetId: dataset.id, fieldCode: 'profit' });
+    await datasetFields.save({ datasetId: dataset.id, fieldCode: 'amount' });
+    const dashboard = await dashboards.save({
+      dashboardCode: 'bound_dashboard',
+      dashboardName: 'Bound Dashboard',
+      datasetId: dataset.id,
+      status: 'DRAFT',
+    });
+    await versions.save({ dashboardId: dashboard.id, versionNo: 1 });
+
+    await service.deleteDashboard(dashboard.id);
+
+    expect(dashboards.rows).toEqual([]);
+    expect(versions.rows).toEqual([]);
+    expect(datasets.rows.map((item) => item.id)).toEqual([dataset.id]);
+    expect(fieldMappings.rows).toHaveLength(1);
+    expect(computedFields.rows).toHaveLength(1);
+    expect(datasetFields.rows).toHaveLength(1);
+  });
+
   it('rejects creating a dashboard with an inactive dataset', async () => {
     const { service, datasets, dataSources } = createService();
     const source = await dataSources.save({ sourceName: 'Source', status: CommonStatus.ACTIVE });

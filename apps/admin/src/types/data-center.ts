@@ -41,6 +41,8 @@ export interface DatasetField {
   isGroupable: boolean;
   isAggregatable: boolean;
   defaultAggType: string | null;
+  displayFormat: string | null;
+  numberFormat: string | null;
   isHidden: boolean;
   sortNo: number;
   status: string;
@@ -75,13 +77,26 @@ export interface DatasetPreview {
   fields: DatasetField[];
   rows: Array<Record<string, string | number | boolean | null>>;
   tables?: string[];
+  tableRowCounts?: Record<string, number>;
+  total?: number;
+  pageNo?: number;
+  pageSize?: number;
+  previewDate?: { field: string; value: string } | null;
   warning?: string | null;
 }
 
 export interface DatasetQueryMeasure {
   field: string;
-  aggregation: 'SUM' | 'COUNT' | 'AVG' | 'MAX' | 'MIN';
+  aggregation: 'SUM' | 'COUNT' | 'AVG' | 'MAX' | 'MIN' | 'RATIO';
   alias?: string;
+  metricKind?: 'value' | 'ratio';
+  numeratorField?: string;
+  denominatorField?: string;
+  numeratorAggregation?: 'SUM' | 'COUNT' | 'AVG' | 'MAX' | 'MIN';
+  denominatorAggregation?: 'SUM' | 'COUNT' | 'AVG' | 'MAX' | 'MIN';
+  ratioMultiplier?: number;
+  unit?: string;
+  unitSuffix?: string;
 }
 
 export interface DatasetQueryPayload {
@@ -91,6 +106,9 @@ export interface DatasetQueryPayload {
   fields?: string[];
   limit?: number;
   filters?: Array<{ field: string; operator: string; value: unknown }>;
+  orderBy?: Array<{ field: string; direction: 'asc' | 'desc' }>;
+  inputNodeId?: string;
+  chartInputNodeId?: string;
 }
 
 export interface DatasetQueryResult {
@@ -126,6 +144,8 @@ export interface DatasetFieldUpdatePayload {
   isGroupable?: boolean;
   isAggregatable?: boolean;
   defaultAggType?: string | null;
+  displayFormat?: string | null;
+  numberFormat?: string | null;
   isHidden?: boolean;
 }
 

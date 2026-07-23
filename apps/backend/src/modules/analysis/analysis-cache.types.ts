@@ -1,0 +1,3 @@
+export const DEFAULT_ANALYSIS_CACHE_LIMITS = { minComponents: 2, maxFields: 64, maxEstimatedRows: 1_000_000, maxEstimatedBytes: 256 * 1024 * 1024, buildBudgetMs: 8_000, ttlMs: 5 * 60 * 1000, maxEntries: 8 } as const;
+export type CacheAdmissionReason = 'admitted' | 'component-count' | 'field-count' | 'estimated-rows' | 'estimated-bytes' | 'build-timeout';
+export type UpstreamCacheIdentity = { analysisTableId: string; flowFingerprint: string; inputNodeId: string; physicalSource: string; analysisSetFingerprint: string; dataRevision: string; permissionRevision: string; rowPredicateSql: string; rowPredicateParams: unknown[]; fieldRuleFingerprint: string; dataRuleMode: string };

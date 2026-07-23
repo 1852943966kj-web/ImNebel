@@ -1,4 +1,4 @@
-import { IsArray, IsOptional, IsString } from 'class-validator';
+import { Allow, IsArray, IsOptional, IsString } from 'class-validator';
 
 export class CreateAnalysisTableDto {
   @IsString()
@@ -15,8 +15,8 @@ export class CreateAnalysisTableDto {
   description?: string;
 
   @IsOptional()
-  @IsArray()
-  flowConfig?: Array<Record<string, unknown>>;
+  @Allow()
+  flowConfig?: Array<Record<string, unknown>> | Record<string, unknown>;
 
   @IsOptional()
   @IsArray()

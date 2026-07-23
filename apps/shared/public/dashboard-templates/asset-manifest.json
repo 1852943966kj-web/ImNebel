@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "path": "/dashboard-templates/backgrounds/business-mist-light.webp",
+      "kind": "canvas-background",
+      "width": 1295,
+      "height": 1214,
+      "origin": "original",
+      "license": "project-original",
+      "sha256": "f804965ca5a98f676fe86394e9ea7c1ccd2fc7b4e9f71ee2ddac965c34bfcf0b"
+    },
+    {
+      "path": "/dashboard-templates/backgrounds/tmall-command-screen.webp",
+      "kind": "canvas-background",
+      "width": 1672,
+      "height": 941,
+      "origin": "original",
+      "license": "project-original",
+      "sha256": "6fd50304e18c6208469e8b730811bf62d26ec79ff70921be69ca5a5d15e0cd43"
+    },
+    {
+      "path": "/dashboard-templates/backgrounds/commerce-command-dark.webp",
+      "kind": "canvas-background",
+      "width": 1920,
+      "height": 1080,
+      "origin": "original",
+      "license": "project-original",
+      "sha256": "0db0f52c6fff9a655b1527b5186695314eea2cff013bc8ba76205c872734cb12"
+    },
+    {
+      "path": "/dashboard-templates/backgrounds/company-command-dark.webp",
+      "kind": "canvas-background",
+      "width": 1920,
+      "height": 1080,
+      "origin": "original",
+      "license": "project-original",
+      "sha256": "26a076116340eae529c82cb4069f75f88c8fb436933ddbdd60fd4d30446c1611"
+    },
+    {
+      "path": "/dashboard-templates/backgrounds/media-command-dark.webp",
+      "kind": "canvas-background",
+      "width": 1920,
+      "height": 1080,
+      "origin": "original",
+      "license": "project-original",
+      "sha256": "9f5bfec96ef2fc8e208437e07895e9c5655bf4209c78c0273725b3724280d6cb"
+    },
+    {
+      "path": "/dashboard-templates/backgrounds/platform-operations-header.webp",
+      "kind": "page-header",
+      "width": 1920,
+      "height": 160,
+      "origin": "original",
+      "license": "project-original",
+      "sha256": "f7f4ab96367280f49177310bd14196fd25a4de53fdfcb81a8430a60489c7f1d1"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/product-operations-overview.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "84168e24698c25b1d5f2d901023c20c61ee4af6b3d5f135c88e9805e3058a850"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/omnichannel-business-monitor.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "866a7002f7a214c3445b154985f1745c49f5d1def8d4b48432db8c9173a5681e"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/management-overview.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "d46d7fe95b632c9f6a4bb2d47561912da044ae7e6d26ab5de91efa0c341f074d"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/organization-talent-landscape.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "4608d21672834fbfbc3b045758b8439085afe0fb857c3f58ec3feed64b3f63fc"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/content-growth-analysis.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "80a17ccc6b5c9666d087de05ca1a639e6c5e4cbbd7834c8d8a03c8dec1dfd3e7"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/media-command-center.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "ae4f920cfc7b58f3cdba4bd55b88c429b27223597fc199d87389b878a0dc9b69"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/ecommerce-operations-command.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "02637e75ba492dce43b12de1d58faf0927ea8d8baf32527312d5dfe46a9d5788"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/platform-operations-overview.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "9e82bb2d625d6ebb1bdda2206d149b47008cffabcd2f48166e7e92f44f25dda9"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/platform-operations-overview-overview.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "914ef338abfb6da2b6a92f06a9102ee75a9e3f4c1d3d9e910e35fdf2e81982ac"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/platform-operations-overview-platform-sales.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "e89d496a6e036cd7685dcd7382f972f1400869ddb6e40a04c0e6e6f5310f3ff5"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/platform-operations-overview-refund-analysis.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "5cdbce7210c87dbd252bb93282b5d0ee9ffe14d36c82b0a16f7faef403fb7fe9"
+    },
+    {
+      "path": "/dashboard-templates/thumbnails/platform-operations-overview-product-sales.png",
+      "kind": "thumbnail",
+      "width": 640,
+      "height": 360,
+      "origin": "generated",
+      "license": "project-original",
+      "sha256": "eb2d4d5aba98f958ef60bfff041806ca782d5871ff0dc205fe0aad07885b5149"
+    }
+  ]
+}

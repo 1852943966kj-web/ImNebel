@@ -1,0 +1,231 @@
+import type { ChartDataResult, ChartMeasure, ChartSpec, ChartThemeRole } from '@sanqingqi/schemas';
+import type { DashboardThemeRuntime } from './dashboardThemeRuntime';
+import {
+  buildDashboardChartOption,
+  type ChartMeasure as LegacyChartMeasure,
+  type ChartViewConfigLike,
+} from './chartConfig';
+
+function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
+  if (measure.kind === 'ratio') {
+    return {
+      field: measure.id,
+      displayName: measure.displayName,
+      aggregation: 'RATIO',
+      metricKind: 'ratio',
+      numeratorField: measure.numerator.field,
+      denominatorField: measure.denominator.field,
+      numeratorAggregation: measure.numerator.aggregation,
+      denominatorAggregation: measure.denominator.aggregation,
+      ratioMultiplier: measure.multiplier,
+      unit: measure.format.unit,
+      unitSuffix: measure.format.unitSuffix,
+      decimalPlaces: measure.format.decimalPlaces,
+      color: measure.color,
+      colorOpacity: measure.colorOpacity,
+    };
+  }
+  return {
+    field: measure.field,
+    displayName: measure.displayName,
+    aggregation: measure.aggregation,
+    unit: measure.format?.unit,
+    unitSuffix: measure.format?.unitSuffix,
+    decimalPlaces: measure.format?.decimalPlaces,
+    color: measure.color,
+    colorOpacity: measure.colorOpacity,
+  };
+}
+
+function measuresForIds(
+  ids: string[] | undefined,
+  measuresById: Map<string, LegacyChartMeasure>,
+): LegacyChartMeasure[] {
+  if (!ids) return [];
+  return ids
+    .map((id) => measuresById.get(id))
+    .filter((measure): measure is LegacyChartMeasure => Boolean(measure));
+}
+
+export type RuntimeChartSelection = {
+  field: string;
+  value: unknown;
+};
+
+export function resolveChartLabelVisibility(value: unknown): boolean {
+  return value !== false;
+}
+
+export type RuntimeChartContainer = {
+  width?: number;
+  height?: number;
+  renderScale?: number;
+  topInset?: number;
+  role?: ChartThemeRole;
+  density?: 'compact' | 'normal' | 'roomy';
+};
+
+type RuntimeChartRenderTokens = NonNullable<
+  Parameters<typeof buildDashboardChartOption>[0]['renderTokens']
+> & {
+  state?: { accent?: string };
+};
+
+function selectionDataIndex(result: ChartDataResult, selection: RuntimeChartSelection): number {
+  const expected = String(selection.value ?? '');
+  const rowIndex = result.rows.findIndex((row) =>
+    String((row as Record<string, unknown>)?.[selection.field] ?? '') === expected,
+  );
+  if (rowIndex >= 0) return rowIndex;
+  return result.categories.findIndex((category) => String(category) === expected);
+}
+
+function withPersistentSelection(
+  option: any,
+  result: ChartDataResult,
+  selection: RuntimeChartSelection | undefined,
+  accent: string,
+) {
+  if (!selection || !Array.isArray(option?.series)) return option;
+  const selectedIndex = selectionDataIndex(result, selection);
+  if (selectedIndex < 0) return option;
+
+  return {
+    ...option,
+    series: option.series.map((series: any) => {
+      if (!Array.isArray(series?.data) || !['bar', 'line', 'pie'].includes(series.type)) return series;
+      return {
+        ...series,
+        selectedMode: 'single',
+        ...(series.type === 'pie' ? { selectedOffset: 8 } : {}),
+        select: {
+          ...(series.select || {}),
+          itemStyle: {
+            ...(series.select?.itemStyle || {}),
+            opacity: 1,
+            borderColor: accent,
+            borderWidth: 3,
+          },
+        },
+        data: series.data.map((datum: unknown, index: number) => {
+          const selected = index === selectedIndex;
+          const source = datum && typeof datum === 'object' && !Array.isArray(datum)
+            ? datum as Record<string, unknown>
+            : { value: datum };
+          const sourceItemStyle = source.itemStyle && typeof source.itemStyle === 'object'
+            ? source.itemStyle as Record<string, unknown>
+            : {};
+          return {
+            ...source,
+            selected,
+            ...(series.type === 'line' ? { symbolSize: selected ? 11 : 5 } : {}),
+            itemStyle: {
+              ...sourceItemStyle,
+              opacity: selected ? 1 : 0.38,
+              ...(selected ? { borderColor: accent, borderWidth: 3 } : {}),
+            },
+          };
+        }),
+      };
+    }),
+  };
+}
+
+export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfigLike {
+  const measuresById = new Map(
+    spec.measures.map((measure) => [measure.id, legacyMeasure(measure)] as const),
+  );
+  const allMeasureIds = spec.measures.map((measure) => measure.id);
+  const encodedYIds = spec.encodings.y?.length ? spec.encodings.y : allMeasureIds;
+  let yIds = encodedYIds;
+
+  if (spec.chartType === 'gauge' || spec.chartType === 'gaugeFull') {
+    yIds = [spec.encodings.value, spec.encodings.target]
+      .filter((id): id is string => Boolean(id));
+  } else if (spec.chartType === 'metricCard' && spec.encodings.metrics?.length) {
+    yIds = spec.encodings.metrics;
+  } else if ((spec.chartType === 'pie' || spec.chartType === 'funnel') && spec.encodings.value) {
+    yIds = [spec.encodings.value];
+  }
+  const visual = spec.visual || {};
+  const visualCustomStyle: Record<string, unknown> = {};
+  if (visual.bar?.radius !== undefined) visualCustomStyle.barRadius = visual.bar.radius;
+  const nestedLabelVisibility = visual.label?.visible;
+  const showLabel = resolveChartLabelVisibility(
+    nestedLabelVisibility === undefined ? visual.showLabel : nestedLabelVisibility,
+  );
+  const labelPosition = visual.labelPosition ?? visual.label?.position;
+  const lineSmooth = visual.lineSmooth ?? visual.line?.smooth;
+
+  return {
+    chartType: spec.chartType,
+    title: spec.title,
+    xField: spec.dimensions.map((dimension) => dimension.field),
+    yFields: measuresForIds(yIds, measuresById),
+    barMeasures: measuresForIds(spec.encodings.bar, measuresById),
+    lineMeasures: measuresForIds(spec.encodings.line, measuresById),
+    showLabel,
+    labelPosition,
+    showXAxisLabels: true,
+    xAxisName: visual.axis?.xName,
+    leftYAxisName: visual.axis?.leftYName,
+    rightYAxisName: visual.axis?.rightYName,
+    showGridLines: visual.showGridLines ?? visual.axis?.showGrid,
+    softenAxisLines: visual.softenAxisLines ?? visual.axis?.softenAxis,
+    roundedBars: visual.roundedBars,
+    lineSmooth,
+    line: visual.line,
+    customStyle: Object.keys(visualCustomStyle).length ? visualCustomStyle : undefined,
+  } as ChartViewConfigLike;
+}
+
+function withResolvedDataLabelVisibility(option: any, visible: boolean) {
+  if (visible || !Array.isArray(option?.series)) return option;
+  return {
+    ...option,
+    series: option.series.map((series: any) => {
+      if (!series?.label || typeof series.label !== 'object') return series;
+      return {
+        ...series,
+        __dashboardCartesianLabelsRequired: false,
+        label: {
+          ...series.label,
+          show: false,
+        },
+      };
+    }),
+  };
+}
+
+export function buildRuntimeChartOption(input: {
+  spec: ChartSpec;
+  result: ChartDataResult;
+  size?: { width?: number; height?: number };
+  container?: RuntimeChartContainer;
+  theme?: DashboardThemeRuntime;
+  renderTokens?: RuntimeChartRenderTokens;
+  formatValue?: Parameters<typeof buildDashboardChartOption>[0]['formatValue'];
+  selection?: RuntimeChartSelection;
+}) {
+  const renderTokens = input.theme?.tokens ?? input.renderTokens;
+  if (!renderTokens) {
+    throw new Error('Dashboard theme runtime is required to build a runtime chart option');
+  }
+  const size = input.container || input.size;
+  const config = runtimeSpecToLegacyChartConfig(input.spec);
+  const option = withResolvedDataLabelVisibility(buildDashboardChartOption({
+    config,
+    rows: input.result.rows,
+    size,
+    renderScale: input.container?.renderScale,
+    viewportTopInset: input.container?.topInset,
+    renderTokens,
+    formatValue: input.formatValue,
+  }), config.showLabel !== false);
+  return withPersistentSelection(
+    option,
+    input.result,
+    input.selection,
+    renderTokens.state?.accent || '#0d9488',
+  );
+}

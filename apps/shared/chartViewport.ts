@@ -1,0 +1,445 @@
+import {
+  buildCategoryNavigator,
+  type CategoryNavigator,
+  type CategoryNavigatorInput,
+} from './categoryNavigator';
+
+export type ChartViewportAxis = {
+  visible: boolean;
+  type: 'category' | 'value' | 'time';
+  labels?: string[];
+  fontSize: number;
+};
+
+export type AxisVisibilityContract = {
+  x: ChartViewportAxis;
+  yLeft: ChartViewportAxis;
+  yRight?: ChartViewportAxis;
+};
+
+export type ChartViewportDataLabels = {
+  visible: boolean;
+  placement: 'above' | 'inside' | 'right';
+  labels: string[];
+  fontSize: number;
+  laneCount: number;
+};
+
+export type ChartViewportCategoryNavigation = Pick<
+  CategoryNavigatorInput,
+  'categoryCount' | 'longestCategoryWidth' | 'longestValueLabelWidth' | 'labelHeight'
+>;
+
+export type ChartViewportInput = {
+  chartType: string;
+  logicalSize: { width: number; height: number };
+  renderScale: number;
+  title: { visible: boolean; height: number };
+  legend: { visible: boolean; position: 'top' | 'bottom' | 'none'; height: number };
+  axes: AxisVisibilityContract;
+  dataLabels: ChartViewportDataLabels;
+  topOverlay?: { visible: boolean; height: number };
+  categoryNavigation?: ChartViewportCategoryNavigation;
+};
+
+export type ChartViewport = {
+  grid: {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+    containLabel: false;
+    outerBoundsMode: 'none';
+  };
+  axes: {
+    x: {
+      labelBand: number;
+      margin: number;
+      fontSize: number;
+      slotWidth: number;
+      wrapMode: 'single-line' | 'character-wrap' | 'staggered-wrap';
+      maxLines: number;
+      inside: boolean;
+    };
+    yLeft: { labelWidth: number; margin: number; inside: boolean };
+    yRight: { labelWidth: number; margin: number; inside: boolean };
+  };
+  navigator: CategoryNavigator;
+  plotAreaRatio: number;
+};
+
+function finitePositive(value: unknown, fallback: number): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+}
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function estimateTextWidth(text: string, fontSize: number): number {
+  return [...String(text || '')].reduce((width, character) => (
+    width + (/^[\x00-\xff]$/.test(character) ? fontSize * 0.62 : fontSize)
+  ), 0);
+}
+
+function widestVisualLabel(axis: ChartViewportAxis | undefined, fontSize: number): number {
+  if (!axis?.visible) return 0;
+  const labels = axis.labels?.length ? axis.labels : ['0'];
+  return Math.max(...labels.map((label) => estimateTextWidth(label, fontSize)), fontSize * 1.4);
+}
+
+function logicalPixels(visualPixels: number, scale: number): number {
+  return Math.max(0, Math.round((visualPixels / scale) * 1000) / 1000);
+}
+
+function logicalMeasurement(visualPixels: number, scale: number): number {
+  return Math.max(0, Math.round((visualPixels / scale) * 1000) / 1000);
+}
+
+function visualAxisFontSize(axis: ChartViewportAxis | undefined, scale: number): number {
+  return clamp(finitePositive(axis?.fontSize, 10) * scale, 6, 11);
+}
+
+type VisualXAxisMetrics = {
+  labelBand: number;
+  margin: number;
+  fontSize: number;
+  slotWidth: number;
+  wrapMode: ChartViewport['axes']['x']['wrapMode'];
+  maxLines: number;
+  inside: boolean;
+};
+
+function resolveVisualXAxisMetrics(input: {
+  axis: ChartViewportAxis;
+  labelCount: number;
+  plotWidth: number;
+  visualHeight: number;
+  scale: number;
+  compact: boolean;
+  legendBand: number;
+  legendPosition: ChartViewportInput['legend']['position'];
+}): VisualXAxisMetrics {
+  const labelCount = Math.max(1, normalizedCategoryCount(input.labelCount));
+  const slotWidth = Math.max(1, input.plotWidth) / labelCount;
+  const preferredFontSize = visualAxisFontSize(input.axis, input.scale);
+  const fontSize = input.axis.type === 'category'
+    ? clamp(slotWidth * 0.82, 6, preferredFontSize)
+    : preferredFontSize;
+  const widestLabel = widestVisualLabel(input.axis, fontSize);
+  const margin = input.compact ? 4 : 5;
+  const lineHeight = fontSize * 1.18;
+  const bandBudget = Math.max(
+    fontSize + margin,
+    input.visualHeight * 0.22 - (input.legendPosition === 'bottom' ? input.legendBand : 0),
+  );
+  const singleLine = input.axis.type !== 'category'
+    || labelCount === 1
+    || widestLabel <= slotWidth * 0.96;
+  const wrapMode: VisualXAxisMetrics['wrapMode'] = singleLine
+    ? 'single-line'
+    : slotWidth < fontSize * 1.1
+      ? 'staggered-wrap'
+      : 'character-wrap';
+  const staggeredOffsetLines = wrapMode === 'staggered-wrap' ? 1 : 0;
+  const availableContentLines = Math.max(
+    1,
+    Math.floor((bandBudget - margin) / lineHeight) - staggeredOffsetLines,
+  );
+  const maxLines = singleLine ? 1 : Math.min(3, availableContentLines);
+  const inside = input.axis.visible
+    && input.axis.type === 'category'
+    && !singleLine
+    && maxLines <= 1;
+  const labelBand = !input.axis.visible
+    ? 0
+    : inside
+      ? 0
+      : Math.min(
+          bandBudget,
+          margin + lineHeight * (maxLines + staggeredOffsetLines),
+        );
+
+  return { labelBand, margin, fontSize, slotWidth, wrapMode, maxLines, inside };
+}
+
+function normalizedCategoryCount(value: unknown): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.max(0, Math.trunc(numeric)) : 0;
+}
+
+function categoryAxisCount(input: ChartViewportInput, isHorizontalBar: boolean): number {
+  const labels = isHorizontalBar ? input.axes.yLeft.labels : input.axes.x.labels;
+  return normalizedCategoryCount(labels?.length);
+}
+
+function disabledNavigator(
+  categoryCount: number,
+  isHorizontalBar: boolean,
+): CategoryNavigator {
+  return {
+    enabled: false,
+    orientation: isHorizontalBar ? 'vertical' : 'horizontal',
+    visibleCount: categoryCount,
+    band: 0,
+  };
+}
+
+function logicalNavigator(
+  navigator: CategoryNavigator,
+  scale: number,
+  grid: ChartViewport['grid'],
+  edge: number,
+  bottomLegendBand: number,
+): CategoryNavigator {
+  if (!navigator.enabled) {
+    return navigator;
+  }
+
+  const band = logicalMeasurement(navigator.band, scale);
+  if (navigator.option.orient === 'horizontal') {
+    return {
+      ...navigator,
+      band,
+      option: {
+        ...navigator.option,
+        left: grid.left,
+        right: grid.right,
+        bottom: logicalMeasurement(edge + bottomLegendBand, scale),
+        height: band,
+      },
+    };
+  }
+
+  return {
+    ...navigator,
+    band,
+    option: {
+      ...navigator.option,
+      right: logicalMeasurement(edge, scale),
+      top: grid.top,
+      bottom: grid.bottom,
+      width: band,
+    },
+  };
+}
+
+function fitVerticalInsets(top: number, bottom: number, visualHeight: number, edge: number) {
+  const minimumPlotHeight = Math.min(
+    visualHeight * 0.5,
+    Math.max(edge, 8, visualHeight * 0.18),
+  );
+  const maximumInsets = Math.max(0, visualHeight - minimumPlotHeight);
+  if (top + bottom <= maximumInsets) return { top, bottom };
+  const fittedEdge = Math.min(edge, maximumInsets / 2);
+  const flexibleTop = Math.max(0, top - fittedEdge);
+  const flexibleBottom = Math.max(0, bottom - fittedEdge);
+  const flexibleTotal = flexibleTop + flexibleBottom;
+  const available = Math.max(0, maximumInsets - fittedEdge * 2);
+  const ratio = flexibleTotal > 0 ? available / flexibleTotal : 0;
+  return {
+    top: fittedEdge + flexibleTop * ratio,
+    bottom: fittedEdge + flexibleBottom * ratio,
+  };
+}
+
+export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
+  const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
+  const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
+  const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
+  const visualWidth = width * scale;
+  const visualHeight = height * scale;
+  const compact = visualWidth < 300 || visualHeight < 190;
+  const preferredEdge = compact ? 6 : 8;
+  const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
+  const axisGap = compact ? 4 : 6;
+  const isHorizontalBar = input.chartType === 'horizontalBar';
+
+  const leftAxis = input.axes.yLeft;
+  const rightAxis = input.axes.yRight;
+  const leftAxisFontSize = visualAxisFontSize(leftAxis, scale);
+  const rightAxisFontSize = visualAxisFontSize(rightAxis, scale);
+  const leftLabelWidth = widestVisualLabel(leftAxis, leftAxisFontSize)
+    + (leftAxis.visible && leftAxis.type === 'value' ? leftAxisFontSize : 0);
+  const rightLabelWidth = widestVisualLabel(rightAxis, rightAxisFontSize)
+    + (rightAxis?.visible && rightAxis.type === 'value' ? rightAxisFontSize : 0);
+
+  let left = edge;
+  if (isHorizontalBar && leftAxis.visible && leftAxis.type === 'category') {
+    const categoryBandCap = Math.min(visualWidth * 0.31, 220);
+    left = Math.min(categoryBandCap, leftLabelWidth + axisGap + edge);
+  }
+  let right = edge;
+  const initialPlotVisualWidth = Math.max(1, visualWidth - left - right);
+
+  const xAxis = input.axes.x;
+  const xLabelCount = Math.max(1, xAxis.labels?.length || 0);
+  const legendBand = input.legend.visible && input.legend.position !== 'none'
+    ? Math.max(0, finitePositive(input.legend.height, 0) * scale)
+    : 0;
+  let xMetrics = resolveVisualXAxisMetrics({
+    axis: xAxis,
+    labelCount: xLabelCount,
+    plotWidth: initialPlotVisualWidth,
+    visualHeight,
+    scale,
+    compact,
+    legendBand,
+    legendPosition: input.legend.position,
+  });
+
+  const titleBand = input.title.visible
+    ? Math.max(0, finitePositive(input.title.height, 0) * scale)
+    : 0;
+  const topOverlayBand = input.topOverlay?.visible
+    ? Math.max(0, finitePositive(input.topOverlay.height, 0) * scale)
+    : 0;
+  let top = edge
+    + titleBand
+    + topOverlayBand
+    + (input.legend.visible && input.legend.position === 'top' ? legendBand + 4 : 0);
+  const requestedTop = top;
+  let bottom = edge
+    + xMetrics.labelBand
+    + (input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0);
+  ({ top, bottom } = fitVerticalInsets(top, bottom, visualHeight, edge));
+
+  const categoryCount = categoryAxisCount(input, isHorizontalBar);
+  const navigation = input.categoryNavigation;
+  const navigationCategoryCount = navigation
+    ? normalizedCategoryCount(navigation.categoryCount)
+    : categoryCount;
+  const plotVisualWidth = Math.max(0, visualWidth - left - right);
+  const plotVisualHeight = Math.max(0, visualHeight - top - bottom);
+  const leftBoundaryClearance = !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value'
+    ? leftLabelWidth + axisGap
+    : 0;
+  const rightBoundaryClearance = !isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
+    ? rightLabelWidth + axisGap
+    : 0;
+  const navigatorCandidate = navigation
+    ? buildCategoryNavigator({
+      chartType: input.chartType,
+      categoryCount: navigationCategoryCount,
+      plotWidth: plotVisualWidth,
+      plotHeight: plotVisualHeight,
+      longestCategoryWidth: navigation.longestCategoryWidth * scale,
+      longestValueLabelWidth: navigation.longestValueLabelWidth * scale,
+      labelHeight: navigation.labelHeight * scale,
+      leftBoundaryClearance,
+      rightBoundaryClearance,
+    })
+    : disabledNavigator(categoryCount, isHorizontalBar);
+  if (isHorizontalBar && leftAxis.visible && leftAxis.type === 'category') {
+    const visibleCategoryCount = Math.max(1, navigatorCandidate.visibleCount);
+    const categorySlotHeight = plotVisualHeight / visibleCategoryCount;
+    const categoryLineHeight = Math.max(1, leftAxisFontSize * 1.18);
+    const availableLines = clamp(
+      Math.floor(Math.max(categoryLineHeight, categorySlotHeight - axisGap) / categoryLineHeight),
+      1,
+      3,
+    );
+    const wrappedLabelWidth = Math.max(
+      leftAxisFontSize * 4,
+      leftLabelWidth / availableLines,
+    );
+    const categoryBandCap = Math.min(visualWidth * 0.31, 220);
+    left = Math.min(categoryBandCap, wrappedLabelWidth + axisGap + edge);
+  }
+  const navigator = navigatorCandidate;
+  let finalRight = right + (
+    navigator.enabled && navigator.orientation === 'vertical' ? navigator.band : 0
+  );
+  let finalXLabelCount = navigator.enabled
+    && navigator.orientation === 'horizontal'
+    && xAxis.type === 'category'
+    ? navigator.visibleCount
+    : xLabelCount;
+  xMetrics = resolveVisualXAxisMetrics({
+    axis: xAxis,
+    labelCount: finalXLabelCount,
+    plotWidth: Math.max(1, visualWidth - left - finalRight),
+    visualHeight,
+    scale,
+    compact,
+    legendBand,
+    legendPosition: input.legend.position,
+  });
+  if (navigator.enabled && navigator.orientation === 'horizontal' && compact && xMetrics.labelBand > 0) {
+    const compactNavigatorMargin = Math.min(xMetrics.margin, 1);
+    xMetrics = {
+      ...xMetrics,
+      labelBand: Math.max(0, xMetrics.labelBand - (xMetrics.margin - compactNavigatorMargin)),
+      margin: compactNavigatorMargin,
+    };
+  }
+  let navigatorEdge = edge;
+  if (navigator.enabled && navigator.orientation === 'horizontal') {
+    navigatorEdge = compact ? Math.min(edge, 3) : Math.min(edge, 4);
+  }
+  const horizontalNavigatorReserve = navigator.enabled && navigator.orientation === 'horizontal'
+    ? navigator.band + navigatorEdge - edge
+    : 0;
+  ({ top, bottom } = fitVerticalInsets(
+    requestedTop,
+    edge
+      + xMetrics.labelBand
+      + (input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0),
+    Math.max(1, visualHeight - horizontalNavigatorReserve),
+    edge,
+  ));
+
+  right = finalRight;
+
+  if (navigator.enabled && navigator.orientation === 'horizontal') {
+    bottom += horizontalNavigatorReserve;
+  }
+
+  const grid = {
+    top: logicalPixels(top, scale),
+    right: logicalPixels(right, scale),
+    bottom: logicalPixels(bottom, scale),
+    left: logicalPixels(left, scale),
+    containLabel: false as const,
+    outerBoundsMode: 'none' as const,
+  };
+  const plotWidth = Math.max(0, width - grid.left - grid.right);
+  const plotHeight = Math.max(0, height - grid.top - grid.bottom);
+  const horizontalCategoryLabelWidth = isHorizontalBar && leftAxis.visible && leftAxis.type === 'category'
+    ? Math.max(0, left - axisGap - edge)
+    : leftLabelWidth;
+
+  return {
+    grid,
+    axes: {
+      x: {
+        labelBand: logicalMeasurement(xMetrics.labelBand, scale),
+        margin: logicalMeasurement(xMetrics.margin, scale),
+        fontSize: logicalMeasurement(xMetrics.fontSize, scale),
+        slotWidth: logicalMeasurement(xMetrics.slotWidth, scale),
+        wrapMode: xMetrics.wrapMode,
+        maxLines: xMetrics.maxLines,
+        inside: xMetrics.inside,
+      },
+      yLeft: {
+        labelWidth: logicalMeasurement(horizontalCategoryLabelWidth, scale),
+        margin: logicalMeasurement(axisGap, scale),
+        inside: Boolean(leftAxis.visible && leftAxis.type === 'value'),
+      },
+      yRight: {
+        labelWidth: logicalMeasurement(rightLabelWidth, scale),
+        margin: logicalMeasurement(axisGap, scale),
+        inside: Boolean(rightAxis?.visible && rightAxis.type === 'value'),
+      },
+    },
+    navigator: logicalNavigator(
+      navigator,
+      scale,
+      grid,
+      navigatorEdge,
+      input.legend.visible && input.legend.position === 'bottom' ? legendBand : 0,
+    ),
+    plotAreaRatio: (plotWidth * plotHeight) / (width * height),
+  };
+}

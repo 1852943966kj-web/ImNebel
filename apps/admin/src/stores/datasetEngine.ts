@@ -21,6 +21,7 @@ interface QueryCacheEntry {
 export const useDatasetEngine = defineStore('datasetEngine', () => {
   const datasetMeta = ref<Map<string, CachedDataset>>(new Map());
   const queryCache = ref<Map<string, QueryCacheEntry>>(new Map());
+  const pendingQueries = new Map<string, Promise<DatasetQueryResult>>();
   const loading = ref(false);
   const error = ref<string | null>(null);
 
@@ -47,25 +48,39 @@ export const useDatasetEngine = defineStore('datasetEngine', () => {
   }
 
   async function query(datasetId: string, payload: DatasetQueryPayload & { analysisTableId?: string }): Promise<DatasetQueryResult> {
-    // Route through analysis table if specified
-    if (payload.analysisTableId) {
-      const result = await queryAnalysisData(payload.analysisTableId, {
-        dimensions: payload.dimensions || [],
-        measures: payload.measures || [],
-        filters: payload.filters || [],
-        limit: payload.limit || 500,
-      });
-      return { ...result, datasetId };
-    }
     const tableName = payload.tableName || undefined;
-    const cacheKey = datasetId + ':' + (tableName || '_default');
-    if (!datasetMeta.value.has(cacheKey)) await loadDataset(datasetId, tableName);
     const queryFp = JSON.stringify({ d: datasetId, t: tableName, ...payload });
     const qCached = queryCache.value.get(queryFp);
     if (qCached && Date.now() - qCached.cachedAt < 30_000) return qCached.result;
-    const result = await queryDataset(datasetId, payload);
-    queryCache.value.set(queryFp, { key: queryFp, result, cachedAt: Date.now() });
-    return result;
+    const pending = pendingQueries.get(queryFp);
+    if (pending) return pending;
+
+    const request = (async () => {
+      if (payload.analysisTableId) {
+        const result = await queryAnalysisData(payload.analysisTableId, {
+          tableName: payload.tableName,
+          dimensions: payload.dimensions || [],
+          measures: payload.measures || [],
+          filters: payload.filters || [],
+          orderBy: (payload as any).orderBy || [],
+          limit: payload.limit || 500,
+          inputNodeId: (payload as any).inputNodeId || undefined,
+          chartInputNodeId: (payload as any).chartInputNodeId || undefined,
+        });
+        return { ...result, datasetId };
+      }
+      const cacheKey = datasetId + ':' + (tableName || '_default');
+      if (!datasetMeta.value.has(cacheKey)) await loadDataset(datasetId, tableName);
+      return queryDataset(datasetId, payload);
+    })();
+    pendingQueries.set(queryFp, request);
+    try {
+      const result = await request;
+      queryCache.value.set(queryFp, { key: queryFp, result, cachedAt: Date.now() });
+      return result;
+    } finally {
+      if (pendingQueries.get(queryFp) === request) pendingQueries.delete(queryFp);
+    }
   }
 
   async function getRows(datasetId: string, tableName?: string, page = 1, pageSize = 500): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
@@ -83,6 +98,7 @@ export const useDatasetEngine = defineStore('datasetEngine', () => {
       for (const [key] of datasetMeta.value) { if (key.startsWith(datasetId + ':')) datasetMeta.value.delete(key); }
       for (const [key] of queryCache.value) { if (key.includes(datasetId)) queryCache.value.delete(key); }
     } else { datasetMeta.value.clear(); queryCache.value.clear(); }
+    pendingQueries.clear();
   }
 
   return { datasetMeta, loading, error, loadDataset, query, getRows, getFieldMap, invalidateCache };

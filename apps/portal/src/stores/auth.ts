@@ -1,115 +1,101 @@
+import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
-import router from '../router';
-
-const API_BASE = 'http://localhost:3000';
+import { createApiError } from '@shared/apiError';
+import { apiGet, apiPost } from '../services/api';
+import { resetSessionRecovery } from '../composables/useSessionRecovery';
 
 export interface UserInfo {
-  userId: number;
+  userId: string;
   userCode: string;
   username: string;
-  deptId: number;
-  deptName: string;
-  adminLevel: number;
-  roles: string[];
+  deptId: string | null;
+  deptName: string | null;
+  adminLevel: string;
+  roles: Array<{ roleId: string; roleCode: string; roleName: string }>;
 }
 
-interface ApiResponse<T> {
-  code: number;
-  message: string;
-  data: T;
-}
+type LoginResponse = {
+  accessToken: string;
+  expiresIn: number;
+  user: UserInfo;
+};
 
-async function apiGet<T>(path: string): Promise<ApiResponse<T>> {
-  const token = localStorage.getItem('accessToken');
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const res = await fetch(`${API_BASE}${path}`, { headers });
-  const json: ApiResponse<T> = await res.json();
-  if (json.code === 401) {
-    localStorage.removeItem('accessToken');
-    router.push('/login');
-    throw new Error(json.message || '未授权访问');
-  }
-  return json;
-}
-
-async function apiPost<T>(path: string, body?: unknown): Promise<ApiResponse<T>> {
-  const token = localStorage.getItem('accessToken');
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: 'POST',
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const json: ApiResponse<T> = await res.json();
-  if (json.code === 401) {
-    localStorage.removeItem('accessToken');
-    router.push('/login');
-    throw new Error(json.message || '未授权访问');
-  }
-  return json;
-}
-
-export { apiGet, apiPost };
+type ExternalSessionStatus = 'ready' | 'verifying' | 'retryable-error';
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(localStorage.getItem('accessToken'));
   const currentUser = ref<UserInfo | null>(null);
   const expiresIn = ref<number | null>(null);
+  const externalSessionStatus = ref<ExternalSessionStatus>('ready');
 
   const isLoggedIn = computed(() => !!token.value);
 
-  async function login(username: string, password: string) {
-    const res = await apiPost<{ accessToken: string; expiresIn: number; user: UserInfo }>(
+  async function login(username: string, password: string): Promise<void> {
+    const response = await apiPost<LoginResponse>(
       '/api/common/auth/login',
-      { username, password }
+      { username, password },
+      { skipAuthorization: true, skipSessionRecovery: true },
     );
-    if (res.code === 0 && res.data) {
-      token.value = res.data.accessToken;
-      expiresIn.value = res.data.expiresIn;
-      currentUser.value = res.data.user;
-      localStorage.setItem('accessToken', res.data.accessToken);
-    } else {
-      throw new Error(res.message || '登录失败');
+    if (!response.data?.accessToken) {
+      throw createApiError({ status: 500, payload: { code: 500, message: '登录响应无效' } });
     }
+
+    token.value = response.data.accessToken;
+    expiresIn.value = response.data.expiresIn;
+    currentUser.value = response.data.user;
+    externalSessionStatus.value = 'ready';
+    localStorage.setItem('accessToken', response.data.accessToken);
+    resetSessionRecovery();
   }
 
-  async function fetchUserInfo() {
-    try {
-      const res = await apiGet<UserInfo>('/api/common/auth/me');
-      if (res.code === 0 && res.data) {
-        currentUser.value = res.data;
-      }
-    } catch {
-      // ignore
-    }
+  async function fetchUserInfo(options: { skipSessionRecovery?: boolean } = {}): Promise<void> {
+    const requestedToken = token.value;
+    if (!requestedToken) return;
+    const response = await apiGet<UserInfo>('/api/common/auth/me', {
+      skipSessionRecovery: options.skipSessionRecovery,
+    });
+    if (token.value === requestedToken) currentUser.value = response.data;
   }
 
-  function logout() {
+  function setExternalToken(nextToken: string): void {
+    token.value = nextToken;
+    currentUser.value = null;
+    expiresIn.value = null;
+    externalSessionStatus.value = 'verifying';
+  }
+
+  function markExternalSessionRetryableError(): void {
+    externalSessionStatus.value = 'retryable-error';
+  }
+
+  function markExternalSessionReady(): void {
+    externalSessionStatus.value = 'ready';
+  }
+
+  function clearSession(): void {
     token.value = null;
     currentUser.value = null;
     expiresIn.value = null;
+    externalSessionStatus.value = 'ready';
     localStorage.removeItem('accessToken');
-    router.push('/login');
+  }
+
+  function logout(): void {
+    clearSession();
   }
 
   return {
     token,
     currentUser,
     expiresIn,
+    externalSessionStatus,
     isLoggedIn,
     login,
     fetchUserInfo,
+    setExternalToken,
+    markExternalSessionRetryableError,
+    markExternalSessionReady,
+    clearSession,
     logout,
   };
 });

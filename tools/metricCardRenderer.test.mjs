@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const source = await readFile('apps/shared/components/MetricCardRenderer.vue', 'utf8');
+assert.doesNotMatch(source, /ResizeObserver|requestAnimationFrame|solveMetricCardLayout|solveMetricTypography/);
+assert.match(source, /metric-value-line/);
+assert.match(source, /metric-value-unit/);
+assert.match(source, /font-variant-numeric:\s*tabular-nums/);
+assert.match(source, /overflow-y:\s*auto/);
+assert.match(source, /aria-describedby/);
+assert.match(source, /Enter|Space/);
+assert.match(source, /Escape/);
+assert.match(source, /metric-card-renderer--\$\{props\.layout\.resolvedMode\}/);
+assert.match(source, /metric-item--hero/);
+assert.match(source, /metric-item--support/);
+assert.match(source, /metric-card-renderer--default-grid[\s\S]*grid-template-columns/);
+assert.match(source, /metric-card-renderer--default-grid[\s\S]*padding-block:\s*4px/);
+assert.match(source, /metric-card-renderer--hero-1[\s\S]*grid-template-columns/);
+assert.match(source, /metric-card-renderer--hero-2[\s\S]*metric-item--hero[\s\S]*flex-direction:\s*column/);
+assert.match(source, /metric-card-renderer--hero-3[\s\S]*text-align:\s*center/);
+assert.match(source, /metric-card-renderer--equal-pair[\s\S]*text-align:\s*center/);
+assert.match(source, /metric-card-renderer--equal-strip[\s\S]*text-align:\s*center/);
+assert.doesNotMatch(source, /\bvw\b|overflow-wrap:\s*anywhere|overflow-x:\s*(auto|scroll)|text-overflow:\s*ellipsis|linear-gradient/);
+console.log('metric card renderer tests passed');

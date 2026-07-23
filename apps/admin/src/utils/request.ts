@@ -1,103 +1,146 @@
-import axios, { AxiosResponse, AxiosRequestConfig } from 'axios';
+import axios, {
+  type AxiosRequestConfig,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios';
 import { message } from 'ant-design-vue';
-import router from '../router';
+import { ApiError, apiErrorStatus, createApiError } from '@shared/apiError';
+import { parseApiEnvelope } from '@shared/apiEnvelope';
+import { handleUnauthorizedFailure } from '../composables/useSessionRecovery';
 
-const instance = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE || 'http://localhost:3000',
+export interface SessionAwareRequestConfig extends AxiosRequestConfig {
+  skipAuthorization?: boolean;
+  skipSessionRecovery?: boolean;
+  suppressErrorMessage?: boolean;
+}
+
+type InternalSessionAwareConfig = InternalAxiosRequestConfig & {
+  requestSessionToken?: string;
+  skipAuthorization?: boolean;
+  skipSessionRecovery?: boolean;
+  suppressErrorMessage?: boolean;
+};
+
+export function normalizeApiBase(): string {
+  return String(import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+}
+
+const baseConfig: AxiosRequestConfig = {
+  baseURL: normalizeApiBase(),
   timeout: 30000,
-  headers: {
-    'Content-Type': 'application/json',
-  },
+};
+
+const instance = axios.create(baseConfig);
+const rawInstance = axios.create({
+  ...baseConfig,
+  validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
 });
 
-// 请求拦截器: 附加 Authorization 头
-instance.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('accessToken');
-    if (token && config.headers) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  (error) => {
-    return Promise.reject(error);
-  },
-);
-
-// 响应拦截器: 解包统一响应 {code, message, data}
-instance.interceptors.response.use(
-  (response: AxiosResponse) => {
-    const { code, message: msg, data } = response.data;
-
-    // code === 0 表示成功，直接返回 data
-    if (code === 0) {
-      return data;
-    }
-
-    // code === 401 未授权，清除 token 跳转登录
-    if (code === 401) {
-      localStorage.removeItem('accessToken');
-      router.push('/login');
-      message.error(msg || '登录已过期，请重新登录');
-      return Promise.reject(new Error(msg || '未授权'));
-    }
-
-    // 其他错误码，显示错误信息
-    message.error(msg || '请求失败');
-    return Promise.reject(new Error(msg || '请求失败'));
-  },
-  (error) => {
-    if (error.response) {
-      const { status, data } = error.response;
-      if (status === 401) {
-        localStorage.removeItem('accessToken');
-        router.push('/login');
-        message.error('登录已过期，请重新登录');
-      } else {
-        message.error(data?.message || `请求错误 (${status})`);
-      }
-    } else if (error.request) {
-      message.error('网络错误，无法连接到服务器');
-    } else {
-      message.error(error.message || '未知错误');
-    }
-    return Promise.reject(error);
-  },
-);
-
-/**
- * 封装 GET 请求
- */
-export function get<T>(url: string, params?: Record<string, unknown>, config?: AxiosRequestConfig): Promise<T> {
-  return instance.get(url, { params, ...config });
+function attachAuthorization(config: InternalAxiosRequestConfig): InternalAxiosRequestConfig {
+  const sessionConfig = config as InternalSessionAwareConfig;
+  const token = localStorage.getItem('accessToken') || '';
+  sessionConfig.requestSessionToken = token;
+  if (sessionConfig.skipAuthorization) {
+    config.headers.delete?.('Authorization');
+  } else if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
 }
 
-/**
- * 封装 POST 请求
- */
-export function post<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
-  return instance.post(url, data, config);
+async function normalizeFailure(
+  status: number,
+  payload: unknown,
+  config: InternalSessionAwareConfig | undefined,
+  requestId?: unknown,
+  cause?: unknown,
+): Promise<ApiError> {
+  const apiError = createApiError({ status, payload, requestId, cause });
+  if (apiErrorStatus(apiError) === 401) {
+    return handleUnauthorizedFailure(config?.requestSessionToken || '', apiError, {
+      skip: config?.skipSessionRecovery === true,
+    });
+  } else if (!config?.suppressErrorMessage) {
+    message.error(apiError.message);
+  }
+  return apiError;
 }
 
-/**
- * 封装 PUT 请求
- */
-export function put<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
-  return instance.put(url, data, config);
+async function unwrapResponseData<T>(response: AxiosResponse): Promise<T> {
+  const parsed = parseApiEnvelope<T>(response.data);
+  if (parsed.kind === 'invalid') {
+    throw await normalizeFailure(
+      response.status,
+      response.data ?? null,
+      response.config as InternalSessionAwareConfig,
+      response.headers?.['x-request-id'],
+      new TypeError('Invalid API envelope'),
+    );
+  }
+  if (parsed.kind === 'success') return parsed.data;
+
+  throw await normalizeFailure(
+    response.status,
+    parsed.payload,
+    response.config as InternalSessionAwareConfig,
+    response.headers?.['x-request-id'],
+  );
 }
 
-/**
- * 封装 PATCH 请求
- */
-export function patch<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
-  return instance.patch(url, data, config);
+async function normalizeAxiosFailure(error: unknown): Promise<never> {
+  if (error instanceof ApiError) throw error;
+  const candidate = error as {
+    response?: { status?: number; data?: unknown; headers?: Record<string, unknown> };
+    config?: InternalSessionAwareConfig;
+  };
+  const apiError = await normalizeFailure(
+    Number(candidate.response?.status || 0),
+    candidate.response?.data ?? null,
+    candidate.config,
+    candidate.response?.headers?.['x-request-id'],
+    error,
+  );
+  throw apiError;
 }
 
-/**
- * 封装 DELETE 请求
- */
-export function del<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
-  return instance.delete(url, config);
+instance.interceptors.request.use(attachAuthorization, (error) => Promise.reject(error));
+rawInstance.interceptors.request.use(attachAuthorization, (error) => Promise.reject(error));
+instance.interceptors.response.use(unwrapResponseData, normalizeAxiosFailure);
+rawInstance.interceptors.response.use((response: AxiosResponse) => response, normalizeAxiosFailure);
+
+export interface RawResponse<T> {
+  data: T | null;
+  status: number;
+  etag?: string;
+}
+
+export async function requestRaw<T>(config: SessionAwareRequestConfig): Promise<RawResponse<T>> {
+  const response = await rawInstance.request(config);
+  return {
+    status: response.status,
+    etag: response.headers?.etag,
+    data: response.status === 304 ? null : await unwrapResponseData<T>(response),
+  };
+}
+
+export function get<T>(url: string, params?: Record<string, unknown>, config?: SessionAwareRequestConfig): Promise<T> {
+  return instance.get(url, { params, ...config }) as Promise<T>;
+}
+
+export function post<T>(url: string, data?: unknown, config?: SessionAwareRequestConfig): Promise<T> {
+  return instance.post(url, data, config) as Promise<T>;
+}
+
+export function put<T>(url: string, data?: unknown, config?: SessionAwareRequestConfig): Promise<T> {
+  return instance.put(url, data, config) as Promise<T>;
+}
+
+export function patch<T>(url: string, data?: unknown, config?: SessionAwareRequestConfig): Promise<T> {
+  return instance.patch(url, data, config) as Promise<T>;
+}
+
+export function del<T>(url: string, config?: SessionAwareRequestConfig): Promise<T> {
+  return instance.delete(url, config) as Promise<T>;
 }
 
 export default instance;

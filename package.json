@@ -10,16 +10,27 @@
     "dev:admin": "npm --workspace @sanqingqi/admin run dev",
     "dev:portal": "npm --workspace @sanqingqi/portal run dev",
     "dev:backend": "npm --workspace @sanqingqi/backend run start:dev",
-    "build": "npm run build --workspaces --if-present",
+    "restart:apps": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-apps.ps1",
+    "build:schemas": "npm --workspace @sanqingqi/schemas run build",
+    "build:apps": "npm --workspace @sanqingqi/backend run build && npm --workspace @sanqingqi/admin run build && npm --workspace @sanqingqi/portal run build",
+    "build": "npm run build:schemas && npm run build:apps",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "check:encoding": "node tools/check-encoding.cjs"
+    "check:encoding": "node tools/check-encoding.cjs",
+    "check:product-ui-accessibility": "node scripts/product_ui_accessibility_check.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
   },
   "dependencies": {
     "mysql2": "^3.22.5",
-    "playwright": "^1.60.0"
+    "playwright": "^1.60.0",
+    "typeorm": "^0.3.30"
+  },
+  "overrides": {
+    "typeorm": "^0.3.30"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.12.1"
   }
 }

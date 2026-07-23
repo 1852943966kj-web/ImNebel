@@ -1,6 +1,6 @@
 ﻿<template>
   <a-modal
-    :visible="visible"
+    :open="visible"
     title="计算字段"
     width="820px"
     :confirm-loading="saving"
@@ -143,6 +143,9 @@ const props = defineProps<{
   initialName?: string;
   initialExpression?: string;
   tableId?: string;
+  tableName?: string;
+  flowConfig?: any;
+  inputNodeId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -162,6 +165,11 @@ const validateMsg = ref('');
 const nameError = ref('');
 const formulaTextareaRef = ref<any>(null);
 
+function findFieldByNameOrCode(nameOrCode: string): FieldOption | undefined {
+  const key = String(nameOrCode || '').trim();
+  return props.fields.find(ff => ff.name === key || ff.code === key);
+}
+
 // Reset when modal opens
 watch(() => props.visible, (v) => {
   if (v) {
@@ -180,10 +188,10 @@ watch(() => props.visible, (v) => {
 function sqlToDisplay(expr: string): string {
   // Convert `code` or "code" back to [name] for display
   return expr.replace(/`([^`]+)`/g, (_m: string, code: string) => {
-    const f = props.fields.find(ff => ff.code === code);
+    const f = findFieldByNameOrCode(code);
     return f ? '[' + f.name + ']' : '[' + code + ']';
   }).replace(/"([^"]+)"/g, (_m: string, code: string) => {
-    const f = props.fields.find(ff => ff.code === code);
+    const f = findFieldByNameOrCode(code);
     return f ? '[' + f.name + ']' : '[' + code + ']';
   });
 }
@@ -191,7 +199,7 @@ function sqlToDisplay(expr: string): string {
 // Convert display formula ([name]) to SQL expression ("code")
 function displayToSql(formulaText: string): string {
   return formulaText.replace(/\[([^\]]+)\]/g, (_m: string, name: string) => {
-    const f = props.fields.find(ff => ff.name === name);
+    const f = findFieldByNameOrCode(name);
     if (f && f.code && f.code.trim()) return '`' + f.code.trim() + '`';
     return '[' + name + ']';
   });
@@ -233,6 +241,7 @@ const allFunctions: FuncItem[] = [
   { name: 'CEIL()', template: 'CEIL()', type: '数学' },
   { name: 'FLOOR()', template: 'FLOOR()', type: '数学' },
   { name: 'ROUND(,)', template: 'ROUND(, )', type: '数学' },
+  { name: 'SAFE_DIVIDE(,)', template: 'SAFE_DIVIDE(, )', type: '数学' },
   { name: 'SUM()', template: 'SUM()', type: '聚合' },
   { name: 'AVG()', template: 'AVG()', type: '聚合' },
   { name: 'MAX()', template: 'MAX()', type: '聚合' },
@@ -306,7 +315,7 @@ function validateFormula() {
   const unconverted = expr.match(/\[([^\]]+)\]/g);
   if (unconverted) {
     const names = unconverted.map((r: string) => r.slice(1, -1));
-    const missing = names.filter((n: string) => !props.fields.find(f => f.name === n));
+    const missing = names.filter((n: string) => !findFieldByNameOrCode(n));
     if (missing.length > 0) {
       validateMsg.value = '字段不存在：' + missing.join(', ');
       validateOk.value = false;
@@ -334,7 +343,7 @@ function validateFormula() {
   if (refs) {
     for (const ref of refs) {
       const name = ref.slice(1, -1);
-      const found = props.fields.find(f => f.name === name);
+      const found = findFieldByNameOrCode(name);
       if (!found) {
         validateMsg.value = '字段不存在：' + name;
         validateOk.value = false;
@@ -346,7 +355,13 @@ function validateFormula() {
   if (props.tableId) {
     validating.value = true;
     const sqlExpr = displayToSql(expr);
-    post<any>('/api/admin/analysis-tables/' + props.tableId + '/validate-expression', { expression: sqlExpr })
+    post<any>('/api/admin/analysis-tables/' + props.tableId + '/validate-expression', {
+      expression: sqlExpr,
+      fieldName: fieldName.value.trim(),
+      tableName: props.tableName,
+      flowConfig: props.flowConfig || [],
+      inputNodeId: props.inputNodeId,
+    })
       .then(r => {
         validateOk.value = r.valid;
         validateMsg.value = r.valid

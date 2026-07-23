@@ -28,6 +28,10 @@ export class QueryAuditLogDto {
 
   @IsOptional()
   @IsString()
+  requestId?: string;
+
+  @IsOptional()
+  @IsString()
   module?: string;
 
   @IsOptional()

@@ -16,14 +16,22 @@ import {
   DatasetFieldEntity,
   FieldMappingEntity,
   ComputedFieldEntity,
+  OperationLogEntity,
 } from '../../database';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
+import { DashboardPreviewCacheService } from './dashboard-preview-cache.service';
 import { AnalysisModule } from '../analysis/analysis.module';
+import { DataModule } from '../data/data.module';
+import { DashboardRevisionModule } from '../dashboard-revision/dashboard-revision.module';
+import { DashboardResolutionModule } from '../dashboard-resolution/dashboard-resolution.module';
 
 @Module({
   imports: [
     AnalysisModule,
+    DataModule,
+    DashboardRevisionModule,
+    DashboardResolutionModule,
     TypeOrmModule.forFeature([
       DashboardEntity,
       DashboardVersionEntity,
@@ -40,10 +48,11 @@ import { AnalysisModule } from '../analysis/analysis.module';
       DatasetFieldEntity,
       FieldMappingEntity,
       ComputedFieldEntity,
+      OperationLogEntity,
     ]),
   ],
   controllers: [DashboardController],
-  providers: [DashboardService],
-  exports: [DashboardService],
+  providers: [DashboardService, DashboardPreviewCacheService],
+  exports: [DashboardService, DashboardPreviewCacheService],
 })
 export class DashboardModule {}

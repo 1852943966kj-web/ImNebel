@@ -14,6 +14,7 @@ import type {
   ComputedFieldForm,
   PagedResult,
 } from '../types/data-center';
+import type { AnalysisChartAsset } from '@sanqingqi/schemas';
 import { get, post, put, patch, del } from '../utils/request';
 
 // ---------------------------------------------------------------------------
@@ -28,22 +29,7 @@ export async function createDataSource(form: DataSourceForm): Promise<DataSource
   return await post<DataSource>('/api/admin/data-sources', form);
 }
 export async function uploadDataSourceFile(formData: FormData): Promise<DataSource> {
-  const token = localStorage.getItem('accessToken');
-  const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3000';
-  const headers: Record<string, string> = {};
-  if (token) headers['Authorization'] = 'Bearer ' + token;
-  const resp = await fetch(baseURL + '/api/admin/data-sources/upload', {
-    method: 'POST',
-    headers,
-    body: formData,
-  });
-  if (!resp.ok) {
-    const errBody = await resp.json().catch(function() { return {}; });
-    throw new Error(errBody.message || '上传失败');
-  }
-  const result = await resp.json();
-  if (result.code !== 0) throw new Error(result.message || '上传失败');
-  return result.data;
+  return post<DataSource>('/api/admin/data-sources/upload', formData);
 }
 
 
@@ -53,6 +39,10 @@ export async function testDataSourceConnection(sourceId: string): Promise<{ succ
 
 export async function syncDataSource(sourceId: string, tableNames?: string[]): Promise<{ id: string; status: string }> {
   return await post<{ id: string; status: string }>(`/api/admin/data-sources/${sourceId}/sync`, { tableNames });
+}
+
+export async function getSyncTask(taskId: string): Promise<Record<string, unknown>> {
+  return await get<Record<string, unknown>>(`/api/admin/data-sync-tasks/${taskId}`);
 }
 
 export async function updateDataSource(id: string, payload: DataSourceForm) {
@@ -72,16 +62,18 @@ export async function deleteDataSource(id: string) {
 // ---------------------------------------------------------------------------
 
 export async function listDatasets(keyword?: string, sourceId?: string, pageNo = 1, pageSize = 20, status?: string): Promise<PagedResult<Dataset>> {
-  let query = `?pageNo=${pageNo}&pageSize=${pageSize}`;
+  const safePageSize = Math.min(Math.max(Math.floor(Number(pageSize) || 20), 1), 100);
+  let query = `?pageNo=${pageNo}&pageSize=${safePageSize}`;
   if (keyword) query += `&keyword=${encodeURIComponent(keyword)}`;
   if (sourceId) query += `&sourceId=${sourceId}`;
   if (status) query += `&status=${status}`;
   return await get<PagedResult<Dataset>>(`/api/admin/datasets${query}`);
 }
 
-export async function listUsableDashboardDatasets(pageNo = 1, pageSize = 200): Promise<PagedResult<Dataset>> {
+export async function listUsableDashboardDatasets(pageNo = 1, pageSize = 100): Promise<PagedResult<Dataset>> {
+  const safePageSize = Math.min(Math.max(Math.floor(Number(pageSize) || 100), 1), 100);
   return await get<PagedResult<Dataset>>(
-    `/api/admin/datasets?status=active&onlyUsableForDashboard=true&pageNo=${pageNo}&pageSize=${pageSize}`,
+    `/api/admin/datasets?status=active&onlyUsableForDashboard=true&pageNo=${pageNo}&pageSize=${safePageSize}`,
   );
 }
 
@@ -105,8 +97,17 @@ export async function getDataset(datasetId: string): Promise<Dataset> {
   return await get<Dataset>('/api/admin/datasets/' + datasetId);
 }
 
-export async function getDatasetPreview(datasetId: string, tableName?: string): Promise<DatasetPreview> {
-  const query = tableName ? `?tableName=${encodeURIComponent(tableName)}` : '';
+export async function getDatasetPreview(
+  datasetId: string,
+  tableName?: string,
+  options: { previewMode?: 'latestDate'; pageNo?: number; pageSize?: number } = {},
+): Promise<DatasetPreview> {
+  const params = new URLSearchParams();
+  if (tableName) params.set('tableName', tableName);
+  if (options.previewMode) params.set('previewMode', options.previewMode);
+  if (options.pageNo) params.set('pageNo', String(options.pageNo));
+  if (options.pageSize) params.set('pageSize', String(options.pageSize));
+  const query = params.toString() ? `?${params.toString()}` : '';
   return get<DatasetPreview>(`/api/admin/datasets/${datasetId}/preview${query}`);
 }
 
@@ -167,7 +168,7 @@ export async function updateDatasetFields(
   datasetId: string,
   payloads: DatasetFieldUpdatePayload[],
 ): Promise<DatasetField[]> {
-  return await put<DatasetField[]>(`/api/admin/datasets/${datasetId}/fields`, payloads);
+  return await put<DatasetField[]>(`/api/admin/datasets/${datasetId}/fields`, { fields: payloads });
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +183,7 @@ export async function updateFieldMappings(
   datasetId: string,
   payloads: FieldMappingUpdatePayload[],
 ): Promise<FieldMapping[]> {
-  return await put<FieldMapping[]>(`/api/admin/datasets/${datasetId}/field-mappings`, payloads);
+  return await put<FieldMapping[]>(`/api/admin/datasets/${datasetId}/field-mappings`, { fields: payloads });
 }
 
 // ---------------------------------------------------------------------------
@@ -216,4 +217,12 @@ export async function validateComputedField(
 
 export async function deleteComputedField(datasetId: string, fieldId: string): Promise<void> {
   return await del<void>(`/api/admin/datasets/${datasetId}/computed-fields/${fieldId}`);
+}
+
+// ---------------------------------------------------------------------------
+// Analysis chart assets
+// ---------------------------------------------------------------------------
+
+export async function getAnalysisChartAssets(analysisTableId: string): Promise<AnalysisChartAsset[]> {
+  return await get<AnalysisChartAsset[]>(`/api/admin/analysis-tables/${analysisTableId}/chart-assets`);
 }

@@ -17,8 +17,8 @@ export class DashboardEntity extends AppBaseEntity {
   @Column({ name: 'cover_image_url', type: 'varchar', length: 512, nullable: true })
   coverImageUrl!: string | null;
 
-  @Column({ name: 'dataset_id', type: 'bigint' })
-  datasetId!: string;
+  @Column({ name: 'dataset_id', type: 'bigint', nullable: true })
+  datasetId!: string | null;
 
   @Column({
     type: 'enum',

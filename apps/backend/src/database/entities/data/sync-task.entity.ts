@@ -17,6 +17,10 @@ export class SyncTaskEntity extends AppBaseEntity {
   @Column({ name: 'trigger_type', type: 'varchar', length: 32 })
   triggerType!: string;
 
+  @Index()
+  @Column({ name: 'operator_user_id', type: 'bigint', nullable: true })
+  operatorUserId!: string | null;
+
   @Column({
     type: 'enum',
     enum: SyncTaskStatus,

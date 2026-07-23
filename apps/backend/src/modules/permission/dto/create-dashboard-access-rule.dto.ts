@@ -1,4 +1,4 @@
-import { IsOptional, IsString } from 'class-validator';
+import { IsString } from 'class-validator';
 
 export class CreateDashboardAccessRuleDto {
   @IsString()
@@ -6,8 +6,4 @@ export class CreateDashboardAccessRuleDto {
 
   @IsString()
   subjectId!: string;
-
-  @IsOptional()
-  @IsString()
-  subjectName?: string;
 }

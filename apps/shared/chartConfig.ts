@@ -1,0 +1,1147 @@
+import { buildResponsiveGaugeOption } from './gaugeDisplay';
+import { resolveChartViewport } from './chartViewport';
+import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
+
+export type ChartMeasure = {
+  field: string;
+  displayName?: string;
+  aggregation?: string;
+  metricKind?: 'value' | 'ratio';
+  numeratorField?: string;
+  denominatorField?: string;
+  numeratorAggregation?: string;
+  denominatorAggregation?: string;
+  ratioMultiplier?: number;
+  color?: string;
+  colorOpacity?: number;
+  unit?: string;
+  unitSuffix?: string;
+  decimalPlaces?: number;
+};
+
+export type ChartViewConfigLike = {
+  chartType?: string;
+  title?: string;
+  xField?: string[] | string;
+  yFields?: Array<ChartMeasure | string>;
+  barMeasures?: Array<ChartMeasure | string>;
+  lineMeasures?: Array<ChartMeasure | string>;
+  tableFields?: string[];
+  showLabel?: boolean;
+  lineSmooth?: boolean;
+  barGap?: string;
+  barCategoryGap?: string;
+  labelPosition?: string;
+  showXAxisLabels?: boolean;
+  gaugeDisplayMode?: 'value' | 'percent' | 'both';
+  gaugePercentLabel?: string;
+  xAxisName?: string;
+  leftYAxisName?: string;
+  rightYAxisName?: string;
+  showGridLines?: boolean;
+  softenAxisLines?: boolean;
+  roundedBars?: boolean;
+  funnelSort?: 'ascending' | 'descending' | 'none';
+  scatterSizeField?: string;
+  bubbleSizeField?: string;
+  line?: {
+    smooth?: boolean;
+    width?: number;
+    area?: boolean;
+    symbol?: 'none' | 'auto';
+  };
+  customStyle?: Record<string, unknown>;
+};
+
+export type NormalizedChartViewConfig = Omit<ChartViewConfigLike, 'xField' | 'yFields' | 'barMeasures' | 'lineMeasures'> & {
+  chartType: string;
+  xField: string[];
+  yFields: ChartMeasure[];
+  barMeasures: ChartMeasure[];
+  lineMeasures: ChartMeasure[];
+  barGap: string;
+  barCategoryGap: string;
+};
+
+type CartesianSeriesRole = {
+  measure: ChartMeasure;
+  type: 'bar' | 'line';
+  yAxisIndex: 0 | 1;
+  colorIndex: number;
+};
+
+type AxisOptionInput = {
+  config: ChartViewConfigLike;
+  rows: Array<Record<string, unknown>>;
+  title?: string;
+  colors?: string[];
+  size?: { width?: number; height?: number };
+  renderScale?: number;
+  viewportTopInset?: number;
+  formatValue?: (value: number, measure: ChartMeasure) => string;
+  renderTokens?: {
+    mode?: 'light' | 'dark';
+    text: { primary: string; secondary: string; muted: string };
+    border: { subtle: string };
+    surface?: { plot: string };
+    chart: {
+      axis: string;
+      grid: string;
+      palette: string[];
+      barRadius: number;
+      bar?: {
+        radius?: number;
+        maxWidth?: number;
+        fillMode?: 'solid' | 'gradient' | 'glass';
+        gradientStops?: string[];
+        glow?: string;
+      };
+      line?: {
+        width?: number;
+        glow?: string;
+        areaOpacity?: number;
+        symbolSize?: number;
+      };
+      label?: { color?: string; fontSize?: number };
+      legend?: { color?: string; inactiveColor?: string; itemWidth?: number; itemHeight?: number };
+    };
+    tooltip: { background: string; text: string; border: string };
+  };
+};
+
+const DEFAULT_COLORS = ['#1677ff', '#52c41a', '#fa8c16', '#722ed1', '#13c2c2', '#eb2f96'];
+
+function requiresVisibleCartesianLabels(chartType: string): boolean {
+  return ['bar', 'horizontalBar', 'line', 'area', 'combo'].includes(chartType);
+}
+
+function isLineLikeChartType(chartType: string): boolean {
+  return chartType === 'line' || chartType === 'area' || chartType === 'miniTrend';
+}
+
+function isScatterLikeChartType(chartType: string): boolean {
+  return chartType === 'scatter' || chartType === 'bubble';
+}
+
+function axisOptionSize(input?: { width?: number; height?: number }) {
+  const width = Number(input?.width) || 360;
+  const height = Number(input?.height) || 240;
+  return {
+    width,
+    height,
+    compact: width < 260 || height < 170,
+    tiny: width < 200 || height < 140,
+    roomy: width >= 560 && height >= 380,
+    dashboardTight: width <= 560 || height <= 380,
+  };
+}
+
+function normalizedOptionalFiniteNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || String(value).trim() === '') return undefined;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : undefined;
+}
+
+function normalizedOptionalText(value: unknown): string | undefined {
+  const text = String(value ?? '').trim();
+  return text || undefined;
+}
+
+export function normalizeMeasure(input: ChartMeasure | string | undefined | null): ChartMeasure | null {
+  if (!input) return null;
+  if (typeof input === 'string') {
+    const field = input.trim();
+    return field ? { field, aggregation: 'SUM' } : null;
+  }
+  const field = String(input.field || '').trim();
+  if (!field) return null;
+  return {
+    field,
+    displayName: input.displayName || undefined,
+    aggregation: input.aggregation || 'SUM',
+    metricKind: input.metricKind || undefined,
+    numeratorField: input.numeratorField || undefined,
+    denominatorField: input.denominatorField || undefined,
+    numeratorAggregation: input.numeratorAggregation || undefined,
+    denominatorAggregation: input.denominatorAggregation || undefined,
+    ratioMultiplier: normalizedOptionalFiniteNumber(input.ratioMultiplier),
+    color: input.color || undefined,
+    colorOpacity: Number.isFinite(Number(input.colorOpacity)) ? Number(input.colorOpacity) : undefined,
+    unit: normalizedOptionalText(input.unit),
+    unitSuffix: normalizedOptionalText(input.unitSuffix),
+    decimalPlaces: input.decimalPlaces,
+  };
+}
+
+export function normalizeMeasureList(input: unknown): ChartMeasure[] {
+  if (!Array.isArray(input)) return [];
+  return input.map((item) => normalizeMeasure(item as ChartMeasure | string)).filter(Boolean) as ChartMeasure[];
+}
+
+export function isLineLikeMeasure(measure: ChartMeasure): boolean {
+  const field = measure.field || '';
+  const unit = String(measure.unit || measure.unitSuffix || '');
+  return measure.metricKind === 'ratio'
+    || unit.includes('%')
+    || /率|比|占比|完成|同比|环比|ROI|roi|Rate|Ratio/i.test(field);
+}
+
+export function splitComboMeasures(measures: ChartMeasure[]): { barMeasures: ChartMeasure[]; lineMeasures: ChartMeasure[] } {
+  const barMeasures: ChartMeasure[] = [];
+  const lineMeasures: ChartMeasure[] = [];
+  for (const measure of measures) {
+    if (isLineLikeMeasure(measure)) lineMeasures.push(measure);
+    else barMeasures.push(measure);
+  }
+  if (barMeasures.length === 0 && lineMeasures.length > 0) {
+    barMeasures.push(lineMeasures.shift() as ChartMeasure);
+  }
+  if (lineMeasures.length === 0 && barMeasures.length > 1) {
+    lineMeasures.push(barMeasures.pop() as ChartMeasure);
+  }
+  return { barMeasures, lineMeasures };
+}
+
+function uniqueMeasuresByField(measures: ChartMeasure[]): ChartMeasure[] {
+  const seen = new Set<string>();
+  return measures.filter((measure) => {
+    if (!measure.field || seen.has(measure.field)) return false;
+    seen.add(measure.field);
+    return true;
+  });
+}
+
+export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): NormalizedChartViewConfig {
+  const chartType = raw.chartType || 'bar';
+  const xField = Array.isArray(raw.xField)
+    ? raw.xField.filter(Boolean).map(String)
+    : raw.xField
+      ? [String(raw.xField)]
+      : [];
+  const legacyMeasures = normalizeMeasureList(raw.yFields);
+  let barMeasures = normalizeMeasureList(raw.barMeasures);
+  let lineMeasures = normalizeMeasureList(raw.lineMeasures);
+
+  if (chartType === 'combo') {
+    if (barMeasures.length === 0 && lineMeasures.length === 0) {
+      const split = splitComboMeasures(legacyMeasures);
+      barMeasures = split.barMeasures;
+      lineMeasures = split.lineMeasures;
+    }
+    lineMeasures = uniqueMeasuresByField(lineMeasures);
+    const lineFields = new Set(lineMeasures.map((measure) => measure.field));
+    barMeasures = uniqueMeasuresByField(barMeasures)
+      .filter((measure) => !lineFields.has(measure.field));
+  } else if (isLineLikeChartType(chartType)) {
+    if (lineMeasures.length === 0) lineMeasures = legacyMeasures;
+  } else {
+    if (barMeasures.length === 0) barMeasures = legacyMeasures;
+  }
+
+  const yFields = chartType === 'combo'
+    ? [...barMeasures, ...lineMeasures]
+    : isLineLikeChartType(chartType)
+      ? lineMeasures
+      : barMeasures.length > 0
+        ? barMeasures
+        : legacyMeasures;
+
+  const supportedKeys: ReadonlyArray<keyof ChartViewConfigLike> = [
+    'chartType',
+    'title',
+    'tableFields',
+    'showLabel',
+    'lineSmooth',
+    'barGap',
+    'barCategoryGap',
+    'labelPosition',
+    'showXAxisLabels',
+    'gaugeDisplayMode',
+    'gaugePercentLabel',
+    'xAxisName',
+    'leftYAxisName',
+    'rightYAxisName',
+    'showGridLines',
+    'softenAxisLines',
+    'roundedBars',
+    'funnelSort',
+    'scatterSizeField',
+    'bubbleSizeField',
+    'line',
+    'customStyle',
+  ];
+  const supported = Object.fromEntries(supportedKeys.flatMap((key) => (
+    Object.prototype.hasOwnProperty.call(raw, key) ? [[key, raw[key]]] : []
+  ))) as ChartViewConfigLike;
+
+  return {
+    ...supported,
+    chartType,
+    xField,
+    yFields,
+    barMeasures,
+    lineMeasures,
+    barGap: raw.barGap ?? '30%',
+    barCategoryGap: raw.barCategoryGap ?? '20%',
+  };
+}
+
+export function chartMeasuresForQuery(raw: ChartViewConfigLike = {}): ChartMeasure[] {
+  return normalizeChartViewConfig(raw).yFields.filter((item) => item.field);
+}
+
+function readValue(row: Record<string, unknown>, measure: ChartMeasure): number | null {
+  const direct = row[measure.field];
+  if (direct === null) return null;
+  if (direct !== undefined && direct !== '') {
+    const numeric = Number(direct);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  const aliasKey = measure.field + '(' + (measure.aggregation || 'SUM') + ')';
+  const aliasValue = row[aliasKey];
+  if (aliasValue === null) return null;
+  if (aliasValue === undefined || aliasValue === '') return 0;
+  const numeric = Number(aliasValue);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function categoryLabel(row: Record<string, unknown>, fields: string[]): string {
+  if (fields.length === 0) return '';
+  return fields.map((field) => String(row[field] ?? '')).join(' / ');
+}
+
+function measureLabel(measure: ChartMeasure): string {
+  return String(measure.displayName || measure.field || '').trim();
+}
+
+function normalizedUnitText(unit: unknown, unitSuffix?: string): string {
+  if (unitSuffix) return unitSuffix;
+  const text = String(unit || '').trim();
+  if (!text || text === 'none' || text === 'custom') return '';
+  if (text === 'wan') return '万';
+  if (text === 'yi') return '亿';
+  if (text === 'qian' || text === 'thousand') return '千';
+  if (text === 'auto') return '';
+  return text;
+}
+
+function normalizedUnitFactor(unit: unknown): number {
+  const text = String(unit || '').trim().toLowerCase();
+  if (!text || text === 'none' || text === 'auto' || text === 'custom') return 1;
+  if (text === 'yi' || text === '亿' || text.includes('亿')) return 100000000;
+  if (text === 'wan' || text === '万' || text.includes('万')) return 10000;
+  if (text === 'qian' || text === 'thousand' || text === '千' || text.includes('千')) return 1000;
+  return 1;
+}
+
+function resolvedMeasureSuffix(measure: ChartMeasure): string {
+  const explicitSuffix = normalizedUnitText(measure.unit, measure.unitSuffix);
+  if (explicitSuffix) return explicitSuffix;
+  const explicitUnitSelection = String(measure.unit || '').trim().toLowerCase();
+  if (explicitUnitSelection === 'custom') return '';
+  const ratioLike = measure.metricKind === 'ratio'
+    || String(measure.aggregation || '').toUpperCase() === 'RATIO';
+  return ratioLike && Number(measure.ratioMultiplier ?? 100) === 100 ? '%' : '';
+}
+
+function formatMeasureValue(value: number, measure: ChartMeasure): string {
+  const decimals = measure.decimalPlaces ?? 2;
+  const factor = normalizedUnitFactor(measure.unit);
+  const suffix = resolvedMeasureSuffix(measure);
+  return (value / factor).toLocaleString('zh-CN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }) + suffix;
+}
+
+function formatOptionalMeasureValue(
+  value: unknown,
+  measure: ChartMeasure,
+  formatter: (value: number, measure: ChartMeasure) => string,
+): string {
+  if (value === null || value === undefined || value === '') return '--';
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? formatter(numeric, measure) : '--';
+}
+
+function axisLabelFormatter(measures: ChartMeasure[]) {
+  const availableMeasures = measures.filter((item) => item.field);
+  if (availableMeasures.length === 0) return undefined;
+  const factors = [...new Set(availableMeasures.map((item) => normalizedUnitFactor(item.unit)))];
+  const suffixes = [...new Set(availableMeasures.map((item) => resolvedMeasureSuffix(item)))];
+  if (factors.length !== 1 || suffixes.length !== 1) return undefined;
+  const first = availableMeasures[0];
+  const decimals = first.decimalPlaces ?? 2;
+  const factor = factors[0];
+  const suffix = suffixes[0];
+  return (value: number) => {
+    const numeric = Number(value) || 0;
+    if (factor === 1 && !suffix && Math.abs(numeric) >= 100000000) {
+      return (numeric / 100000000).toLocaleString('zh-CN', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: Math.min(decimals, 2),
+      }) + '亿';
+    }
+    if (factor === 1 && !suffix && Math.abs(numeric) >= 10000000) {
+      return (numeric / 10000).toLocaleString('zh-CN', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: Math.min(decimals, 2),
+      }) + '万';
+    }
+    return (numeric / factor).toLocaleString('zh-CN', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }) + suffix;
+  };
+}
+
+function compactAxisLabelText(value: string) {
+  return value
+    .replace(/(-?\d[\d,]*)\.0+(?=\D|$)/g, '$1')
+    .replace(/(-?\d[\d,]*\.\d*?[1-9])0+(?=\D|$)/g, '$1');
+}
+
+function valueAxisLabels(
+  rows: Record<string, unknown>[],
+  measures: ChartMeasure[],
+): string[] {
+  const formatter = axisLabelFormatter(measures);
+  const values = measures
+    .flatMap((measure) => rows.map((row) => readValue(row, measure)))
+    .filter((value): value is number => value !== null);
+  const extrema = values.length > 0
+    ? [Math.min(0, ...values), Math.max(0, ...values)]
+    : [0];
+  const formatValue = formatter || ((value: number) => Number(value).toLocaleString('zh-CN', {
+    maximumFractionDigits: 2,
+  }));
+  return extrema.map((value) => compactAxisLabelText(formatValue(value)));
+}
+
+function numericAxisLabels(values: number[]): string[] {
+  const finite = values.filter((value) => Number.isFinite(value));
+  const extrema = finite.length > 0 ? [Math.min(0, ...finite), Math.max(0, ...finite)] : [0];
+  return extrema.map((value) => compactAxisLabelText(value.toLocaleString('zh-CN', {
+    maximumFractionDigits: 2,
+  })));
+}
+
+function normalizeLabelPosition(chartType: string, rawPosition: unknown): string {
+  const raw = String(rawPosition || 'auto');
+  const position = raw === 'none' && requiresVisibleCartesianLabels(chartType) ? 'auto' : raw;
+  if (position === 'none') return position;
+  if (position === 'auto') return chartType === 'horizontalBar' ? 'inside' : 'top';
+  if (chartType === 'horizontalBar' && (position === 'top' || position === 'bottom')) return 'inside';
+  return position;
+}
+
+function cartesianSeriesRoles(config: NormalizedChartViewConfig): CartesianSeriesRole[] {
+  if (config.chartType === 'combo') {
+    return [
+      ...config.barMeasures.map((measure, colorIndex) => ({
+        measure,
+        type: 'bar' as const,
+        yAxisIndex: 0 as const,
+        colorIndex,
+      })),
+      ...config.lineMeasures.map((measure, index) => ({
+        measure,
+        type: 'line' as const,
+        yAxisIndex: 1 as const,
+        colorIndex: config.barMeasures.length + index,
+      })),
+    ];
+  }
+
+  const type: 'bar' | 'line' = isLineLikeChartType(config.chartType) ? 'line' : 'bar';
+  return config.yFields.map((measure, colorIndex) => ({
+    measure,
+    type,
+    yAxisIndex: 0,
+    colorIndex,
+  }));
+}
+
+function normalizedOpacity(value: unknown): number | undefined {
+  const raw = Number(value);
+  if (!Number.isFinite(raw)) return undefined;
+  const normalized = raw > 1 ? raw / 100 : raw;
+  return Math.max(0, Math.min(1, normalized));
+}
+
+function readableLogicalFontSize(baseFontSize: number, renderScale: number): number {
+  if (renderScale >= 0.99) return baseFontSize;
+  const visualFontSize = Math.max(6, Math.min(11, baseFontSize * renderScale));
+  return Math.round((visualFontSize / renderScale) * 1000) / 1000;
+}
+
+function seriesColor(input: {
+  color?: string;
+  fallback: string;
+  seriesIndex?: number;
+  type: 'bar' | 'line';
+  orientation?: 'horizontal' | 'vertical';
+  renderTokens?: AxisOptionInput['renderTokens'];
+}) {
+  const chart = input.renderTokens?.chart;
+  const lightMode = input.renderTokens?.mode === 'light';
+  const gradientStops = Array.isArray(chart?.bar?.gradientStops)
+    ? chart.bar.gradientStops.filter((color): color is string => typeof color === 'string' && color.trim().length > 0)
+    : [];
+  const isHorizontalGradient = input.orientation === 'horizontal';
+  const themedGradient = (stops: string[]) => ({
+    type: 'linear',
+    x: 0,
+    y: 0,
+    x2: isHorizontalGradient ? 1 : 0,
+    y2: isHorizontalGradient ? 0 : 1,
+    colorStops: stops.map((color, index, items) => ({
+      offset: items.length === 1 ? 1 : index / (items.length - 1),
+      color,
+    })),
+  });
+  if (
+    input.type === 'bar' &&
+    !lightMode &&
+    chart?.bar?.fillMode !== 'solid' &&
+    gradientStops.length > 1
+  ) {
+    const seriesIndex = Math.max(0, Number(input.seriesIndex) || 0);
+    if (seriesIndex === 0 || !chart?.palette?.length) return themedGradient(gradientStops);
+    const paletteColor = chart.palette[seriesIndex % chart.palette.length] || input.fallback;
+    return themedGradient([paletteColor, gradientStops[gradientStops.length - 1]]);
+  }
+  if (chart?.palette?.length) return input.fallback;
+  if (input.color) return input.color;
+  return input.fallback;
+}
+
+function labelGuideColor(tokens: AxisOptionInput['renderTokens']): string {
+  if (tokens?.mode === 'dark') return 'rgba(210, 236, 255, 0.38)';
+  return 'rgba(72, 97, 115, 0.34)';
+}
+
+function visibleEffectColor(value: unknown): string | undefined {
+  const text = String(value || '').trim();
+  if (!text || text === 'transparent' || /rgba\([^)]*,\s*0(?:\.0+)?\)$/i.test(text)) return undefined;
+  return text;
+}
+
+function buildLabelLayout(input: {
+  visible: boolean;
+  seriesIndex: number;
+  type: 'bar' | 'line';
+  orientation: 'horizontal' | 'vertical';
+  solver: ReturnType<typeof createCartesianLabelLayoutSolver>;
+}) {
+  if (!input.visible) return { hideOverlap: false };
+  return input.solver.layoutForSeries({
+    seriesIndex: input.seriesIndex,
+    type: input.type,
+    orientation: input.orientation,
+  });
+}
+
+export function buildAxisChartOption(input: AxisOptionInput): any {
+  const config = normalizeChartViewConfig(input.config);
+  const rows = input.rows || [];
+  const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
+  const formatValue = input.formatValue || formatMeasureValue;
+  const size = axisOptionSize(input.size);
+  const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
+  const visuallyCompact = size.compact || size.width * renderScale < 300 || size.height * renderScale < 190;
+  const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  const categories = rows.map((row) => categoryLabel(row, config.xField));
+  const isHorizontal = config.chartType === 'horizontalBar';
+  const isMiniTrend = config.chartType === 'miniTrend';
+  const showCartesianAxis = !isMiniTrend;
+  const customStyle = config.customStyle || {};
+  const showGridLines = config.showGridLines !== false;
+  const softenAxisLines = config.softenAxisLines !== false;
+  const roundedBars = config.roundedBars !== false;
+  const axisColor = String(customStyle.axisColor || input.renderTokens?.chart.axis || (softenAxisLines ? '#d7dde8' : '#9aa4b2'));
+  const splitLineColor = String(customStyle.splitLineColor || input.renderTokens?.chart.grid || '#e9edf3');
+  const configuredRadius = Number(customStyle.barRadius);
+  const barToken = input.renderTokens?.chart.bar;
+  const lineToken = input.renderTokens?.chart.line;
+  const labelToken = input.renderTokens?.chart.label;
+  const legendToken = input.renderTokens?.chart.legend;
+  const barRadius = Number.isFinite(configuredRadius) ? Math.max(0, configuredRadius) : (barToken?.radius ?? input.renderTokens?.chart.barRadius ?? 4);
+  const axisVisual = {
+    axisLine: { show: true, lineStyle: { color: axisColor, width: 1 } },
+    axisTick: { show: true, lineStyle: { color: axisColor, width: 1 } },
+    splitLine: { show: showGridLines, lineStyle: { color: splitLineColor, width: 1, type: 'dashed' } },
+  };
+  const dataLabelsVisible = true;
+
+  const seriesRoles = cartesianSeriesRoles(config);
+  const seriesMeasures = seriesRoles.map((role) => role.measure);
+  const leftAxisMeasures = seriesRoles
+    .filter((role) => role.yAxisIndex === 0)
+    .map((role) => role.measure);
+  const rightAxisMeasures = seriesRoles
+    .filter((role) => role.yAxisIndex === 1)
+    .map((role) => role.measure);
+  const leftAxisName = config.leftYAxisName || '';
+  const rightAxisName = config.rightYAxisName || '';
+  const showLegend = !isMiniTrend && !size.tiny && seriesRoles.length > 1;
+  const hasDualValueAxes = config.chartType === 'combo' && rightAxisMeasures.length > 0;
+  const showXAxisLabels = !isMiniTrend;
+  const showVerticalValueAxisMinLabel = !visuallyCompact;
+  const baseDataLabelFontSize = Math.max(6, Number(labelToken?.fontSize) || Math.max(8, size.compact ? 8 : 9));
+  const dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
+  const dataLabelTexts = seriesMeasures.flatMap((measure) => rows.map((row) => (
+    formatOptionalMeasureValue(readValue(row, measure), measure, formatValue)
+  )));
+  const estimatedLabelWidth = Math.max(
+    dataLabelFontSize,
+    ...dataLabelTexts.map((text) => estimateCartesianLabelTextWidth(text, dataLabelFontSize)),
+  );
+  const estimatedLabelHeight = Math.max(10, dataLabelFontSize);
+  const longestCategoryWidth = Math.max(
+    axisFontSize,
+    ...categories.map((text) => estimateCartesianLabelTextWidth(text, axisFontSize)),
+  );
+  const resolvedLabelPosition = normalizeLabelPosition(config.chartType, config.labelPosition);
+  const viewportLabelPlacement: 'above' | 'inside' | 'right' = resolvedLabelPosition === 'right'
+    ? 'right'
+    : resolvedLabelPosition === 'inside' || resolvedLabelPosition === 'insideRight' || resolvedLabelPosition === 'bottom'
+      ? 'inside'
+      : 'above';
+  const viewport = resolveChartViewport({
+    chartType: config.chartType,
+    logicalSize: { width: size.width, height: size.height },
+    renderScale,
+    title: { visible: false, height: 0 },
+    legend: {
+      visible: showLegend,
+      position: showLegend ? 'bottom' : 'none',
+      height: showLegend ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
+    },
+    axes: {
+      x: {
+        visible: showCartesianAxis && showXAxisLabels,
+        type: isHorizontal ? 'value' : 'category',
+        labels: isHorizontal ? valueAxisLabels(rows, config.yFields) : categories,
+        fontSize: axisFontSize,
+      },
+      yLeft: {
+        visible: showCartesianAxis,
+        type: isHorizontal ? 'category' : 'value',
+        labels: isHorizontal
+          ? categories
+          : valueAxisLabels(rows, leftAxisMeasures),
+        fontSize: axisFontSize,
+      },
+      yRight: hasDualValueAxes
+        ? {
+            visible: showCartesianAxis,
+            type: 'value',
+            labels: valueAxisLabels(rows, rightAxisMeasures),
+            fontSize: axisFontSize,
+          }
+        : undefined,
+    },
+    dataLabels: {
+      visible: dataLabelsVisible,
+      placement: viewportLabelPlacement,
+      labels: dataLabelTexts,
+      fontSize: dataLabelFontSize,
+      laneCount: isHorizontal ? 1 : 4,
+    },
+    topOverlay: {
+      visible: Number(input.viewportTopInset) > 0,
+      height: Math.max(0, Number(input.viewportTopInset) || 0),
+    },
+    categoryNavigation: {
+      categoryCount: rows.length,
+      longestCategoryWidth,
+      longestValueLabelWidth: estimatedLabelWidth,
+      labelHeight: estimatedLabelHeight,
+    },
+  });
+  const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || rows.length);
+  const verticalLabelTopClearance = !isHorizontal
+    && showCartesianAxis
+    && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
+    ? axisFontSize
+    : 0;
+  const labelLayoutSolver = createCartesianLabelLayoutSolver({
+    width: Math.max(1, size.width - viewport.grid.left - viewport.grid.right),
+    height: Math.max(1, size.height - viewport.grid.top - viewport.grid.bottom),
+    originX: viewport.grid.left,
+    originY: viewport.grid.top,
+    categoryCount: visibleCategoryCount,
+    seriesCount: Math.max(1, seriesRoles.length),
+    estimatedLabelWidth,
+    estimatedLabelHeight,
+    fontSize: dataLabelFontSize,
+    minimumFontSize: 6 / renderScale,
+    topClearance: verticalLabelTopClearance,
+    leftClearance: !isHorizontal && viewport.axes.yLeft.inside
+      ? viewport.axes.yLeft.labelWidth + viewport.axes.yLeft.margin
+      : 0,
+    rightClearance: !isHorizontal && viewport.axes.yRight.inside
+      ? viewport.axes.yRight.labelWidth + viewport.axes.yRight.margin
+      : 0,
+  });
+  const makeSeries = (measure: ChartMeasure, index: number, type: 'bar' | 'line', yAxisIndex = 0) => {
+    const labelPosition = resolvedLabelPosition;
+    const labelVisible = dataLabelsVisible && labelPosition !== 'none';
+    const labelFormatter = (params: any) => {
+      return formatOptionalMeasureValue(params?.value, measure, formatValue);
+    };
+    const themedSeriesColor = seriesColor({
+      color: measure.color,
+      fallback: colors[index % colors.length],
+      seriesIndex: index,
+      type,
+      orientation: isHorizontal ? 'horizontal' : 'vertical',
+      renderTokens: input.renderTokens,
+    });
+    const barGlow = visibleEffectColor(barToken?.glow);
+    const lineGlow = visibleEffectColor(lineToken?.glow);
+    return {
+      name: measureLabel(measure),
+      type,
+      __dashboardCartesianLabelsRequired: labelVisible,
+      __dashboardHorizontalBarLabelLayout: isHorizontal,
+      __dashboardEstimatedLabelWidth: estimatedLabelWidth,
+      __dashboardEstimatedLabelHeight: estimatedLabelHeight,
+      data: rows.map((row) => readValue(row, measure)),
+      smooth: type === 'line' ? (config.line?.smooth ?? config.lineSmooth !== false) : undefined,
+      yAxisIndex,
+      barGap: type === 'bar' ? config.barGap : undefined,
+      barCategoryGap: type === 'bar' ? config.barCategoryGap : undefined,
+      barMaxWidth: type === 'bar' ? (barToken?.maxWidth ?? (size.compact ? 28 : 44)) : undefined,
+      lineStyle: type === 'line' ? {
+        color: themedSeriesColor,
+        width: config.line?.width ?? lineToken?.width ?? 2,
+        shadowColor: lineGlow,
+        shadowBlur: lineGlow ? 8 : 0,
+      } : undefined,
+      areaStyle: type === 'line' && (
+        config.chartType === 'area' ||
+        config.chartType === 'miniTrend' ||
+        config.line?.area === true ||
+        Number(lineToken?.areaOpacity ?? 0) > 0
+      ) ? {
+        opacity: lineToken?.areaOpacity ?? 0.14,
+      } : undefined,
+      showSymbol: type === 'line' ? labelVisible : undefined,
+      symbolSize: type === 'line' ? (lineToken?.symbolSize ?? 5) : undefined,
+      emphasis: {
+        focus: 'series',
+        itemStyle: {
+          shadowColor: type === 'bar' ? barGlow : lineGlow,
+          shadowBlur: type === 'bar' && barGlow ? 12 : type === 'line' && lineGlow ? 12 : undefined,
+        },
+      },
+      itemStyle: {
+        color: themedSeriesColor,
+        opacity: normalizedOpacity(measure.colorOpacity),
+        shadowColor: type === 'bar' ? barGlow : lineGlow,
+        shadowBlur: type === 'bar' && barGlow ? 8 : type === 'line' && lineGlow ? 8 : undefined,
+        borderRadius: type === 'bar' && roundedBars
+          ? (isHorizontal ? [0, barRadius, barRadius, 0] : [barRadius, barRadius, 0, 0])
+          : 0,
+      },
+      labelLine: !isHorizontal && labelVisible
+        ? {
+            show: true,
+            lineStyle: {
+              color: labelGuideColor(input.renderTokens),
+              type: 'dashed',
+              width: 1,
+            },
+          }
+        : undefined,
+      labelLayout: buildLabelLayout({
+        visible: labelVisible,
+        seriesIndex: index,
+        type,
+        orientation: isHorizontal ? 'horizontal' : 'vertical',
+        solver: labelLayoutSolver,
+      }),
+      label: {
+        show: labelVisible,
+        position: labelPosition,
+        distance: type === 'line' ? 8 : 4,
+        formatter: labelFormatter,
+        color: labelToken?.color ?? input.renderTokens?.text.secondary,
+        fontSize: dataLabelFontSize,
+      },
+    };
+  };
+
+  const series = seriesRoles.map((role) => makeSeries(
+    role.measure,
+    role.colorIndex,
+    role.type,
+    role.yAxisIndex,
+  ));
+  const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
+  const legendBottom = visuallyCompact ? 4 : 6;
+  const formatCategory = (value: unknown) => String(value ?? '');
+  return {
+    backgroundColor: input.renderTokens?.surface?.plot,
+    color: colors,
+    title: { show: false },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: input.renderTokens?.tooltip.background,
+      textStyle: input.renderTokens ? { color: input.renderTokens.tooltip.text } : undefined,
+      borderColor: input.renderTokens?.tooltip.border,
+      formatter: (params: any) => {
+        const items = Array.isArray(params) ? params : [params];
+        const titleText = items[0]?.axisValueLabel || items[0]?.name || '';
+        const lines = items.map((item: any) => {
+          const measure = seriesMeasures[item.seriesIndex] || seriesMeasures.find((entry) => item.seriesName === measureLabel(entry)) || seriesMeasures[0];
+          const rawValue = item.value ?? (item.data && typeof item.data === 'object' ? item.data.value : item.data);
+          return String(item.marker || '') + item.seriesName + ': ' + formatOptionalMeasureValue(rawValue, measure, formatValue);
+        });
+        return [titleText, ...lines].filter(Boolean).join('<br/>');
+      },
+    },
+    legend: showLegend ? {
+      bottom: legendBottom,
+      type: 'scroll',
+      data: series.map((item: any) => item.name),
+      itemWidth: legendToken?.itemWidth,
+      itemHeight: legendToken?.itemHeight,
+      inactiveColor: legendToken?.inactiveColor,
+      textStyle: { fontSize: axisFontSize, color: legendToken?.color ?? input.renderTokens?.text.secondary },
+    } : { show: false },
+    grid: viewport.grid,
+    ...(viewport.navigator.enabled ? { dataZoom: [viewport.navigator.option] } : {}),
+    xAxis: {
+      ...axisVisual,
+      show: showCartesianAxis,
+      type: isHorizontal ? 'value' : 'category',
+      name: config.xAxisName || '',
+      data: isHorizontal ? undefined : categories,
+      axisLabel: {
+        show: showXAxisLabels,
+        fontSize: viewport.axes.x.fontSize,
+        color: input.renderTokens?.text.secondary,
+        rotate: 0,
+        margin: viewport.axes.x.margin,
+        inside: viewport.axes.x.inside,
+        interval: isHorizontal ? undefined : 0,
+        hideOverlap: isHorizontal,
+        align: isHorizontal ? 'right' : undefined,
+        formatter: isHorizontal ? axisLabelFormatter(config.yFields) : formatCategory,
+      },
+    },
+    yAxis: config.chartType === 'combo' && config.lineMeasures.length > 0
+      ? [
+        { ...axisVisual, show: showCartesianAxis, type: 'value', splitNumber: visuallyCompact ? 3 : undefined, name: leftAxisName, nameLocation: 'middle', nameGap: -20, nameTextStyle: { fontSize: axisFontSize, color: input.renderTokens?.text.secondary }, axisLabel: { show: true, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(leftAxisMeasures) } },
+        {
+          ...axisVisual,
+          show: showCartesianAxis,
+          type: 'value',
+          splitNumber: visuallyCompact ? 3 : undefined,
+          name: rightAxisName,
+          nameLocation: 'middle',
+          nameGap: -20,
+          nameTextStyle: { fontSize: axisFontSize, color: input.renderTokens?.text.secondary },
+          position: 'right',
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: { show: true, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
+        },
+      ]
+      : {
+        ...axisVisual,
+        show: showCartesianAxis,
+        type: isHorizontal ? 'category' : 'value',
+        splitNumber: !isHorizontal && visuallyCompact ? 3 : undefined,
+        name: config.leftYAxisName || config.xAxisName || '',
+        data: isHorizontal ? categories : undefined,
+        axisLabel: isHorizontal
+          ? { show: isMiniTrend ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
+          : { show: isMiniTrend ? false : true, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
+        inverse: isHorizontal || undefined,
+      },
+    series,
+  };
+}
+
+function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartViewConfig): any {
+  const rows = input.rows || [];
+  const size = axisOptionSize(input.size);
+  const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
+  const measure = config.yFields[0] || { field: '' };
+  const data = rows.map((row, index) => ({
+    name: categoryLabel(row, config.xField) || `阶段${index + 1}`,
+    value: readValue(row, measure),
+  }));
+  const funnelDataLabelsVisible = true;
+  return {
+    backgroundColor: input.renderTokens?.surface?.plot,
+    color: colors,
+    title: { show: false },
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: input.renderTokens?.tooltip.background,
+      textStyle: input.renderTokens ? { color: input.renderTokens.tooltip.text } : undefined,
+      borderColor: input.renderTokens?.tooltip.border,
+      formatter: (params: any) =>
+        `${params.name}: ${formatOptionalMeasureValue(params.value, measure, input.formatValue || formatMeasureValue)}`,
+    },
+    legend: data.length > 1 && !size.tiny
+      ? {
+          bottom: 0,
+          type: 'scroll',
+          itemWidth: input.renderTokens?.chart.legend?.itemWidth,
+          itemHeight: input.renderTokens?.chart.legend?.itemHeight,
+          inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
+          textStyle: { fontSize: size.compact ? 9 : 10, color: input.renderTokens?.chart.legend?.color ?? input.renderTokens?.text.secondary },
+        }
+      : { show: false },
+    series: [
+      {
+        type: 'funnel',
+        top: size.compact ? 10 : 28,
+        left: size.compact ? 8 : 18,
+        right: size.compact ? 8 : 18,
+        bottom: data.length > 1 && !size.tiny ? 28 : 10,
+        minSize: '28%',
+        maxSize: '92%',
+        sort: config.funnelSort || 'descending',
+        gap: 4,
+        data,
+        itemStyle: {
+          borderColor: input.renderTokens?.border.subtle,
+          borderWidth: input.renderTokens ? 1 : 0,
+          shadowColor: input.renderTokens?.chart.bar?.glow,
+          shadowBlur: input.renderTokens?.chart.bar?.glow ? 8 : 0,
+        },
+        label: {
+          show: funnelDataLabelsVisible,
+          color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
+          fontSize: input.renderTokens?.chart.label?.fontSize,
+          formatter: (params: any) =>
+            `${params.name} ${formatOptionalMeasureValue(params.value, measure, input.formatValue || formatMeasureValue)}`,
+        },
+        emphasis: { focus: 'self' },
+      },
+    ],
+  };
+}
+
+function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChartViewConfig): any {
+  const rows = input.rows || [];
+  const size = axisOptionSize(input.size);
+  const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
+  const xField = config.xField[0] || '';
+  const yMeasure = config.yFields[0] || { field: '' };
+  const sizeMeasure = config.yFields[1] || null;
+  const isBubble = config.chartType === 'bubble';
+  const xValues = rows.map((row, index) => {
+    const value = xField ? Number(row[xField]) : index + 1;
+    return Number.isFinite(value) ? value : index + 1;
+  });
+  const yValues = rows.map((row) => readValue(row, yMeasure));
+  const bubbleValues = rows.map((row) => sizeMeasure ? Math.max(0, readValue(row, sizeMeasure) ?? 0) : 0);
+  const minBubble = bubbleValues.length ? Math.min(...bubbleValues) : 0;
+  const maxBubble = bubbleValues.length ? Math.max(...bubbleValues) : 0;
+  const bubbleSize = (rawValue: unknown) => {
+    const value = Array.isArray(rawValue) ? Number(rawValue[2]) : Number(rawValue);
+    if (!isBubble) return size.compact ? 7 : 10;
+    if (!Number.isFinite(value) || maxBubble <= minBubble) return size.compact ? 12 : 18;
+    const ratio = (value - minBubble) / (maxBubble - minBubble);
+    return Math.round((size.compact ? 10 : 14) + ratio * (size.compact ? 16 : 24));
+  };
+  const axisColor = input.renderTokens?.chart.axis || '#d7dde8';
+  const splitLineColor = input.renderTokens?.chart.grid || '#e9edf3';
+  const axisVisual = {
+    axisLine: { show: true, lineStyle: { color: axisColor, width: 1 } },
+    axisTick: { show: true, lineStyle: { color: axisColor, width: 1 } },
+    splitLine: { show: true, lineStyle: { color: splitLineColor, width: 1, type: 'dashed' } },
+  };
+  const scatterDataLabelsVisible = true;
+  const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
+  const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  const dataLabelFontSize = readableLogicalFontSize(
+    Math.max(6, Number(input.renderTokens?.chart.label?.fontSize) || Math.max(8, size.compact ? 8 : 9)),
+    renderScale,
+  );
+  const viewport = resolveChartViewport({
+    chartType: config.chartType,
+    logicalSize: { width: size.width, height: size.height },
+    renderScale,
+    title: { visible: false, height: 0 },
+    legend: { visible: false, position: 'none', height: 0 },
+    axes: {
+      x: { visible: true, type: 'value', labels: numericAxisLabels(xValues), fontSize: axisFontSize },
+      yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, [yMeasure]), fontSize: axisFontSize },
+    },
+    dataLabels: {
+      visible: scatterDataLabelsVisible,
+      placement: 'inside',
+      labels: !scatterDataLabelsVisible
+        ? []
+        : rows.map((row) => formatOptionalMeasureValue(
+            readValue(row, yMeasure),
+            yMeasure,
+            input.formatValue || formatMeasureValue,
+          )),
+      fontSize: dataLabelFontSize,
+      laneCount: 1,
+    },
+    topOverlay: {
+      visible: Number(input.viewportTopInset) > 0,
+      height: Math.max(0, Number(input.viewportTopInset) || 0),
+    },
+  });
+  return {
+    backgroundColor: input.renderTokens?.surface?.plot,
+    title: { show: false },
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: input.renderTokens?.tooltip.background,
+      textStyle: input.renderTokens ? { color: input.renderTokens.tooltip.text } : undefined,
+      borderColor: input.renderTokens?.tooltip.border,
+      formatter: (params: any) => {
+        const value = Array.isArray(params.value) ? params.value : [];
+        const titleText = String(value[3] || params.name || '');
+        return [
+          titleText,
+          `${xField || 'X'}: ${value[0] ?? ''}`,
+          `${measureLabel(yMeasure)}: ${formatOptionalMeasureValue(value[1], yMeasure, input.formatValue || formatMeasureValue)}`,
+          isBubble && sizeMeasure ? `${measureLabel(sizeMeasure)}: ${formatOptionalMeasureValue(value[2], sizeMeasure, input.formatValue || formatMeasureValue)}` : '',
+        ].filter(Boolean).join('<br/>');
+      },
+    },
+    grid: viewport.grid,
+    xAxis: {
+      ...axisVisual,
+      type: 'value',
+      axisLabel: { show: true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.x.margin },
+    },
+    yAxis: {
+      ...axisVisual,
+      type: 'value',
+      axisLabel: { show: true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter([yMeasure]) },
+    },
+    series: [
+      {
+        name: measureLabel(yMeasure),
+        type: 'scatter',
+        data: rows.map((row, index) => [
+          xValues[index],
+          yValues[index],
+          bubbleValues[index],
+          categoryLabel(row, config.xField.slice(1)) || String(row.name ?? row.shop ?? row.category ?? `项${index + 1}`),
+        ]),
+        symbolSize: isBubble ? bubbleSize : (size.compact ? 7 : 10),
+        itemStyle: {
+          color: colors[0],
+          opacity: isBubble ? 0.76 : 0.84,
+          shadowColor: input.renderTokens?.chart.line?.glow,
+          shadowBlur: input.renderTokens?.chart.line?.glow ? 10 : 0,
+        },
+        label: {
+          show: scatterDataLabelsVisible,
+          color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
+          fontSize: dataLabelFontSize,
+          formatter: (params: any) => {
+            const value = Array.isArray(params.value) ? params.value : [];
+            const titleText = String(value[3] || params.name || '');
+            const formattedValue = formatOptionalMeasureValue(value[1], yMeasure, input.formatValue || formatMeasureValue);
+            return titleText ? `${titleText}: ${formattedValue}` : formattedValue;
+          },
+        },
+        emphasis: { focus: 'series' },
+      },
+    ],
+  };
+}
+
+export function buildDashboardChartOption(input: AxisOptionInput): any {
+  const config = normalizeChartViewConfig(input.config);
+  if (config.chartType === 'funnel') return buildFunnelChartOption(input, config);
+  if (isScatterLikeChartType(config.chartType)) return buildScatterChartOption(input, config);
+  if (config.chartType === 'pie') {
+    const rows = input.rows || [];
+    const size = axisOptionSize(input.size);
+    const measure = config.yFields[0] || { field: '' };
+    const showLegend = rows.length > 1 && !size.tiny;
+    const data = rows.map((row, index) => ({
+      name: categoryLabel(row, config.xField) || `项${index + 1}`,
+      value: readValue(row, measure),
+    }));
+    const pieDataLabelsVisible = true;
+    return {
+      backgroundColor: input.renderTokens?.surface?.plot,
+      title: { show: false },
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: input.renderTokens?.tooltip.background,
+        textStyle: input.renderTokens ? { color: input.renderTokens.tooltip.text } : undefined,
+        borderColor: input.renderTokens?.tooltip.border,
+        formatter: (params: any) =>
+          `${params.name}: ${formatOptionalMeasureValue(params.value, measure, input.formatValue || formatMeasureValue)}`,
+      },
+      legend: showLegend
+        ? {
+            bottom: 0,
+            type: 'scroll',
+            itemWidth: input.renderTokens?.chart.legend?.itemWidth ?? 10,
+            itemHeight: input.renderTokens?.chart.legend?.itemHeight ?? 8,
+            inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
+            textStyle: { fontSize: 10, color: input.renderTokens?.chart.legend?.color ?? input.renderTokens?.text.secondary },
+          }
+        : { show: false },
+      color: input.renderTokens?.chart.palette,
+      series: [
+        {
+          type: 'pie',
+          data,
+          radius: size.compact || size.dashboardTight ? ['34%', '82%'] : ['34%', '72%'],
+          center: ['50%', size.compact || size.dashboardTight ? '50%' : '52%'],
+          itemStyle: {
+            borderColor: input.renderTokens?.border.subtle,
+            borderWidth: input.renderTokens ? 1 : 0,
+          },
+          label: {
+            show: pieDataLabelsVisible,
+            color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
+            fontSize: input.renderTokens?.chart.label?.fontSize,
+            formatter: (params: any) =>
+              `${params.name}: ${formatOptionalMeasureValue(params.value, measure, input.formatValue || formatMeasureValue)}`,
+          },
+        },
+      ],
+    };
+  }
+  if (config.chartType === 'gauge' || config.chartType === 'gaugeFull') {
+    const rows = input.rows || [];
+    const row = rows[0] || {};
+    const measures = config.yFields;
+    const valueMeasure = measures[0];
+    const targetMeasure = measures[1];
+    const value = valueMeasure ? readValue(row, valueMeasure) ?? 0 : 0;
+    const targetValue = targetMeasure ? readValue(row, targetMeasure) ?? 0 : 0;
+    const gaugeOption = buildResponsiveGaugeOption({
+      chartType: config.chartType === 'gaugeFull' ? 'gaugeFull' : 'gauge',
+      title: '',
+      value,
+      targetValue,
+      format: {
+        unit: valueMeasure?.unit ?? config.customStyle?.valueUnit,
+        unitSuffix: valueMeasure?.unitSuffix,
+        decimalPlaces: valueMeasure?.decimalPlaces ?? config.customStyle?.decimalPlaces,
+      },
+      displayMode: config.gaugeDisplayMode,
+      percentLabel: config.gaugePercentLabel,
+      size: input.size,
+      color: valueMeasure?.color,
+      renderTokens: input.renderTokens,
+    });
+    return { ...gaugeOption, backgroundColor: input.renderTokens?.surface?.plot };
+  }
+  return buildAxisChartOption(input);
+}

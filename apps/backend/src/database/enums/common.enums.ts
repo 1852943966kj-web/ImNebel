@@ -20,5 +20,6 @@ export enum DatasetStatus {
 export enum SyncTaskStatus {
   RUNNING = 'running',
   SUCCESS = 'success',
+  PARTIAL = 'partial',
   FAILED = 'failed',
 }

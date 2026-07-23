@@ -19,7 +19,7 @@ export class AnalysisTableEntity extends AppBaseEntity {
 
   // 处理链路配置: [{stepId, stepType, config}]
   @Column({ name: 'flow_config', type: 'jsonb', default: [] })
-  flowConfig!: Array<Record<string, unknown>>;
+  flowConfig!: Array<Record<string, unknown>> | Record<string, unknown>;
 
   // 图表定义: [{chartCode, chartType, title, xField, yFields, legendField, displayFormat}]
   @Column({ name: 'chart_defs', type: 'jsonb', default: [] })

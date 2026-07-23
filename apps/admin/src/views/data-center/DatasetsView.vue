@@ -3,7 +3,7 @@
     <PageHeader title="数据集管理" description="管理所有数据集，配置表结构和SQL查询" />
 
     <a-card :bordered="false">
-      <div class="toolbar">
+      <div class="toolbar product-filter-bar">
         <a-input-search
           v-model:value="searchKeyword"
           placeholder="搜索"
@@ -16,19 +16,28 @@
         </a-button>
       </div>
 
-      <a-table
-        :data-source="datasetList"
-        :columns="columns"
-        :loading="loading"
-        :pagination="pagination"
-        row-key="id"
-        @change="handleTableChange"
+      <PageStatePanel
+        :state="pageState"
+        @action="handleEmptyAction"
+        @retry="retryPage"
+        @login="handleLogin"
       >
+        <a-table
+          class="product-table"
+          :data-source="datasetList"
+          :columns="columns"
+          :pagination="pagination"
+          row-key="id"
+          @change="handleTableChange"
+        >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
             <a-tag :color="record.status === 'active' ? 'green' : record.status === 'draft' ? 'default' : 'orange'">
               {{ record.status === 'active' ? '正常' : record.status === 'draft' ? '草稿' : '停用' }}
             </a-tag>
+          </template>
+          <template v-if="column.key === 'latestDataAt'">
+            {{ formatLocalDateTime(record.latestDataAt) }}
           </template>
           <template v-if="column.key === 'action'">
             <a-space>
@@ -43,14 +52,12 @@
             </a-space>
           </template>
         </template>
-        <template #emptyText>
-          <a-empty description="管理所有数据集，配置表结构和SQL查询" />
-        </template>
-      </a-table>
+        </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑数据集' : '新增数据集'"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -77,7 +84,7 @@
     </a-modal>
 
     <a-drawer
-      :visible="previewVisible"
+      :open="previewVisible"
       title="数据集管理"
       placement="right"
       width="640"
@@ -114,6 +121,7 @@
           </div>
           <h4>字段列表 <span v-if="selectedTable" style="color:#999;font-size:12px">（{{ selectedTable }}）</span></h4>
           <a-table
+            class="product-table"
             :data-source="previewData!.fields"
             :columns="fieldColumns"
             :pagination="false"
@@ -126,12 +134,16 @@
           </a-table>
           <h4 style="margin-top: 16px">示例数据</h4>
           <a-table
+            class="product-table"
             :data-source="previewData!.rows"
             :columns="previewRowColumns"
             :pagination="false"
             size="small"
             row-key="(_, idx) => idx"
           >
+            <template #bodyCell="{ column, record }">
+              {{ formatPreviewCell(record[column.dataIndex as string], column.dataIndex as string) }}
+            </template>
             <template #emptyText>
               <a-empty description="管理所有数据集，配置表结构和SQL查询" />
             </template>
@@ -151,11 +163,29 @@ import type { Dataset, DatasetForm, DatasetPreview, DataSource } from '@/types/d
 import { listDatasets, createDataset, updateDataset, toggleDatasetStatus, getDatasetPreview, deleteDataset } from '@/services/dataCenter';
 import { listDataSources } from '@/services/dataCenter';
 import PageHeader from '../components/PageHeader.vue';
+import { formatFieldValue, formatLocalDateTime } from '@/utils/fieldFormat';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
-const loading = ref(false);
+const loading = ref(true);
 const searchKeyword = ref('');
+const appliedSearchKeyword = ref('');
 
 const datasetList = ref<Dataset[]>([]);
+const listError = ref<unknown>();
+const pageState = computed(() => {
+  const hasActiveQuery = appliedSearchKeyword.value.length > 0;
+  return resolvePageState({
+    pending: loading.value,
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: listError.value,
+    itemCount: pagination.total,
+    hasActiveQuery,
+    emptyTitle: hasActiveQuery ? '未找到匹配的数据集' : '暂无数据集',
+    emptyDescription: hasActiveQuery ? '请调整搜索关键词后重试' : '新增数据集后即可配置表结构和业务字段',
+    emptyActionLabel: hasActiveQuery ? '清除搜索' : '新增数据集',
+  });
+});
 const dataSourceOptions = ref<DataSource[]>([]);
 const pagination = reactive({
   current: 1,
@@ -185,11 +215,12 @@ const fieldColumns = [
 
 const previewRowColumns = computed(() => {
   if (!previewData.value) return [];
+  const fieldMap = buildPreviewFieldMap();
   // 如果有数据行，用第一行的keys作为列定义
   const rows = previewData.value.rows;
   if (Array.isArray(rows) && rows.length > 0) {
     return Object.keys(rows[0] as Record<string, unknown>).map((key) => ({
-      title: key,
+      title: fieldMap.get(key)?.businessFieldName || key,
       dataIndex: key,
       key,
     }));
@@ -204,6 +235,21 @@ const previewRowColumns = computed(() => {
   }
   return [];
 });
+let latestRequestId = 0;
+
+function buildPreviewFieldMap() {
+  const map = new Map<string, DatasetPreview['fields'][number]>();
+  for (const field of previewData.value?.fields || []) {
+    map.set(field.physicalFieldName, field);
+    if (field.businessFieldCode) map.set(field.businessFieldCode, field);
+    if (field.businessFieldName) map.set(field.businessFieldName, field);
+  }
+  return map;
+}
+
+function formatPreviewCell(value: unknown, key: string): string {
+  return formatFieldValue(value, buildPreviewFieldMap().get(key));
+}
 
 const modalVisible = ref(false);
 const modalLoading = ref(false);
@@ -256,36 +302,67 @@ async function handleTableSelect(tableName: string) {
 }
 
 async function fetchData() {
+  const requestId = ++latestRequestId;
   loading.value = true;
+  listError.value = undefined;
   try {
-    const result = await listDatasets(searchKeyword.value || undefined, undefined, pagination.current, pagination.pageSize);
+    const result = await listDatasets(appliedSearchKeyword.value || undefined, undefined, pagination.current, pagination.pageSize);
+    if (requestId !== latestRequestId) return;
     datasetList.value = result.list;
     pagination.total = result.total;
   } catch (error) {
-    message.error('操作失败');
+    if (requestId !== latestRequestId) return;
+    listError.value = error;
+    message.error(error instanceof Error ? error.message : '加载数据集列表失败');
   } finally {
-    loading.value = false;
+    if (requestId === latestRequestId) loading.value = false;
   }
 }
 
 async function fetchDataSources() {
   try {
-    const result = await listDataSources(undefined, 1, 100);
+    const result = await listDataSources(undefined, 1, 500);
     dataSourceOptions.value = result.list;
+    return result.list;
   } catch (error) {
-    // silently fail
+    return dataSourceOptions.value;
   }
 }
 
+function retryPage() {
+  void fetchData();
+}
+
+function handleEmptyAction() {
+  if (appliedSearchKeyword.value) {
+    searchKeyword.value = '';
+    appliedSearchKeyword.value = '';
+    pagination.current = 1;
+    void fetchData();
+    return;
+  }
+  void showAddModal();
+}
+
+function hasDataSourceOption(sourceId: string) {
+  return dataSourceOptions.value.some((source) => source.id === sourceId);
+}
+
 const router2 = useRouter();
+
+function handleLogin() {
+  void router2.push('/login');
+}
 
 function goToDetail(record: Dataset) {
   router2.push('/data-center/datasets/' + record.id);
 }
 
 function handleSearch() {
+  searchKeyword.value = searchKeyword.value.trim();
+  appliedSearchKeyword.value = searchKeyword.value.trim();
   pagination.current = 1;
-  fetchData();
+  void fetchData();
 }
 
 function handleTableChange(pag: { current: number; pageSize: number }) {
@@ -294,7 +371,7 @@ function handleTableChange(pag: { current: number; pageSize: number }) {
   fetchData();
 }
 
-function showAddModal() {
+async function showAddModal() {
   isEditing.value = false;
   editingId.value = null;
   formState.datasetCode = '';
@@ -302,9 +379,10 @@ function showAddModal() {
   formState.sourceId = undefined as unknown as string;
   formState.description = '';
   modalVisible.value = true;
+  await fetchDataSources();
 }
 
-function handleEdit(record: Dataset) {
+async function handleEdit(record: Dataset) {
   isEditing.value = true;
   editingId.value = record.id;
   formState.datasetCode = record.datasetCode;
@@ -312,12 +390,23 @@ function handleEdit(record: Dataset) {
   formState.sourceId = record.sourceId;
   formState.description = record.description || '';
   modalVisible.value = true;
+  await fetchDataSources();
+  if (formState.sourceId && !hasDataSourceOption(formState.sourceId)) {
+    message.warning('当前数据集关联的数据源已不存在，请重新选择数据源');
+    formState.sourceId = undefined as unknown as string;
+  }
 }
 
 async function handleModalOk() {
   try {
     await formRef.value?.validate();
     modalLoading.value = true;
+    await fetchDataSources();
+    if (!hasDataSourceOption(formState.sourceId)) {
+      message.error('当前选择的数据源已不存在或已刷新，请重新选择数据源');
+      formState.sourceId = undefined as unknown as string;
+      return;
+    }
     const form: DatasetForm = {
       datasetCode: formState.datasetCode,
       datasetName: formState.datasetName,
@@ -418,5 +507,9 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   margin-bottom: 16px;
+}
+
+.datasets-view {
+  color: var(--product-text-primary);
 }
 </style>

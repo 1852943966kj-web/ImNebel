@@ -17,4 +17,12 @@ export class QueryUsersDto {
   @IsOptional()
   @IsString()
   keyword?: string;
+
+  @IsOptional()
+  @IsString()
+  deptId?: string;
+
+  @IsOptional()
+  @IsString()
+  status?: string;
 }

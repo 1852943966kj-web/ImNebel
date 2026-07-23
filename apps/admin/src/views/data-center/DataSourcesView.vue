@@ -3,10 +3,10 @@
     <PageHeader title="数据源管理" description="管理所有数据连接，支持数据库和文件导入" />
 
     <a-card :bordered="false">
-      <div class="toolbar">
+      <div class="toolbar product-filter-bar">
         <a-input-search
           v-model:value="searchKeyword"
-          placeholder="请输入"
+          placeholder="搜索数据源名称/编码/类型"
           style="width: 300px"
           @search="handleSearch"
         />
@@ -16,17 +16,32 @@
         </a-button>
       </div>
 
-      <a-table
-        :data-source="dataSourceList"
-        :columns="columns"
-        :loading="loading"
-        :pagination="pagination"
-        row-key="id"
-        @change="handleTableChange"
+      <PageStatePanel
+        :state="pageState"
+        @action="handleEmptyAction"
+        @retry="retryPage"
+        @login="handleLogin"
       >
+        <a-table
+          class="product-table"
+          :data-source="dataSourceList"
+          :columns="columns"
+          :pagination="pagination"
+          row-key="id"
+          @change="handleTableChange"
+        >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'sourceType'">
             <a-tag>{{ record.sourceType }}</a-tag>
+          </template>
+          <template v-if="column.key === 'connectionMode'">
+            {{ displayConnectionMode(record) }}
+          </template>
+          <template v-if="column.key === 'syncMode'">
+            {{ displaySyncMode(record) }}
+          </template>
+          <template v-if="column.key === 'lastSyncAt'">
+            {{ formatLocalDateTime(record.lastSyncAt) }}
           </template>
           <template v-if="column.key === 'status'">
             <a-tag :color="record.status === 'active' ? 'green' : 'red'">
@@ -50,14 +65,12 @@
             </a-space>
           </template>
         </template>
-        <template #emptyText>
-          <a-empty description="管理所有数据连接，支持数据库和文件导入" />
-        </template>
-      </a-table>
+        </a-table>
+      </PageStatePanel>
     </a-card>
 
     <a-modal
-      v-model:visible="modalVisible"
+      v-model:open="modalVisible"
       :title="isEditing ? '编辑数据源' : '新增数据源'"
       :confirm-loading="modalLoading"
       @ok="handleModalOk"
@@ -65,10 +78,10 @@
     >
       <a-form :model="formState" :rules="formRules" layout="vertical" ref="formRef">
         <a-form-item label="数据源编码" name="sourceCode">
-          <a-input v-model:value="formState.sourceCode" placeholder="搜索" :disabled="isEditing" />
+          <a-input v-model:value="formState.sourceCode" placeholder="请输入数据源编码" :disabled="isEditing" />
         </a-form-item>
         <a-form-item label="数据源名称" name="sourceName">
-          <a-input v-model:value="formState.sourceName" placeholder="搜索" />
+          <a-input v-model:value="formState.sourceName" placeholder="请输入数据源名称" />
         </a-form-item>
         <a-form-item label="数据源类型" name="sourceType">
           <a-select v-model:value="formState.sourceType" placeholder="搜索">
@@ -107,8 +120,8 @@
           <a-form-item label="用户名" name="username">
             <a-input v-model:value="formState.username" placeholder="如 postgres" />
           </a-form-item>
-          <a-form-item label="密码" name="password">
-            <a-input-password v-model:value="formState.password" placeholder="搜索" />
+        <a-form-item label="密码" name="password">
+            <a-input-password v-model:value="formState.password" placeholder="请输入数据库密码" />
           </a-form-item>
         </template>
       
@@ -136,21 +149,22 @@
   
     <!-- Table Selection Sync Modal -->
     <a-modal
-      v-model:visible="syncModalVisible"
-      title="Select Tables to Sync"
+      v-model:open="syncModalVisible"
+      title="手动同步"
       @ok="confirmSync"
       :confirm-loading="syncSubmitting"
-      :ok-text="syncSubmitting ? 'Syncing...' : 'Start Sync'"
+      :ok-text="syncSubmitting ? '同步中...' : '开始同步'"
+      cancel-text="关闭"
       width="500px"
     >
-      <a-spin :spinning="syncConnecting" tip="Testing connection...">
+      <a-spin :spinning="syncConnecting" tip="正在检查数据源...">
         <a-checkbox-group v-model:value="selectedTables" style="width: 100%">
           <div v-for="tbl in syncTables" :key="tbl" style="margin-bottom: 8px;">
             <a-checkbox :value="tbl">{{ tbl }}</a-checkbox>
           </div>
         </a-checkbox-group>
         <div style="margin-top: 12px; color: #999; font-size: 12px;">
-          {{ selectedTables.length }} / {{ syncTables.length }} tables selected
+          已选择 {{ selectedTables.length }} / {{ syncTables.length }} 个表或工作表
         </div>
         <a-progress
           v-if="syncSubmitting"
@@ -158,6 +172,9 @@
           :status="syncProgress === 100 ? 'success' : 'active'"
           style="margin-top: 12px;"
         />
+        <div v-if="syncSubmitting || syncProgressMessage" class="sync-status">
+          {{ syncProgressMessage || '等待同步任务返回进度...' }}
+        </div>
       </a-spin>
     </a-modal>
 
@@ -165,7 +182,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue';
+import { computed, ref, reactive, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import type { UploadProps } from 'ant-design-vue';
 import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
@@ -173,11 +191,30 @@ import { UploadOutlined } from '@ant-design/icons-vue';
 import type { DataSource, DataSourceForm } from '@/types/data-center';
 import { listDataSources, createDataSource, updateDataSource, toggleDataSourceStatus, testDataSourceConnection, syncDataSource, getSyncTask, deleteDataSource, uploadDataSourceFile } from '@/services/dataCenter';
 import PageHeader from '../components/PageHeader.vue';
+import { formatLocalDateTime } from '@/utils/fieldFormat';
+import PageStatePanel from '@shared/components/PageStatePanel.vue';
+import { resolvePageState } from '@shared/pageState';
 
-const loading = ref(false);
+const router = useRouter();
+const loading = ref(true);
 const searchKeyword = ref('');
+const appliedSearchKeyword = ref('');
 
 const dataSourceList = ref<DataSource[]>([]);
+const listError = ref<unknown>();
+const pageState = computed(() => {
+  const hasActiveQuery = appliedSearchKeyword.value.length > 0;
+  return resolvePageState({
+    pending: loading.value,
+    authorized: Boolean(localStorage.getItem('accessToken')),
+    error: listError.value,
+    itemCount: pagination.total,
+    hasActiveQuery,
+    emptyTitle: hasActiveQuery ? '未找到匹配的数据源' : '暂无数据源',
+    emptyDescription: hasActiveQuery ? '请调整搜索关键词后重试' : '新增数据源后即可连接数据库或导入文件',
+    emptyActionLabel: hasActiveQuery ? '清除搜索' : '新增数据源',
+  });
+});
 const pagination = reactive({
   current: 1,
   pageSize: 20,
@@ -185,6 +222,7 @@ const pagination = reactive({
   showSizeChanger: true,
   showTotal: (total: number) => `共 ${total} 条`,
 });
+let latestRequestId = 0;
 
 const columns = [
   { title: '编码', dataIndex: 'sourceCode', key: 'sourceCode' },
@@ -235,22 +273,46 @@ const formRules: Record<string, any> = {
   sourceType: [{ required: true, message: '请选择类型', trigger: 'change' }],
 };
 
+function normalizeDisplayMode(value: unknown): string {
+  const text = String(value ?? '').trim();
+  return !text || ['undefined', 'null'].includes(text.toLowerCase()) ? '' : text;
+}
+
+function isFileSource(record: DataSource): boolean {
+  return ['excel', 'csv'].includes(String(record.sourceType || '').trim().toLowerCase());
+}
+
+function displayConnectionMode(record: DataSource): string {
+  return normalizeDisplayMode(record.connectionMode) || (isFileSource(record) ? '文件' : '-');
+}
+
+function displaySyncMode(record: DataSource): string {
+  return normalizeDisplayMode(record.syncMode) || (isFileSource(record) ? '手动' : '-');
+}
+
 async function fetchData() {
+  const requestId = ++latestRequestId;
   loading.value = true;
+  listError.value = undefined;
   try {
-    const result = await listDataSources(searchKeyword.value || undefined, pagination.current, pagination.pageSize);
+    const result = await listDataSources(appliedSearchKeyword.value || undefined, pagination.current, pagination.pageSize);
+    if (requestId !== latestRequestId) return;
     dataSourceList.value = result.list;
     pagination.total = result.total;
   } catch (error: any) {
+    if (requestId !== latestRequestId) return;
+    listError.value = error;
     message.error(error?.message || '加载数据源列表失败');
   } finally {
-    loading.value = false;
+    if (requestId === latestRequestId) loading.value = false;
   }
 }
 
 function handleSearch() {
+  searchKeyword.value = searchKeyword.value.trim();
+  appliedSearchKeyword.value = searchKeyword.value.trim();
   pagination.current = 1;
-  fetchData();
+  void fetchData();
 }
 
 function handleTableChange(pag: { current: number; pageSize: number }) {
@@ -308,8 +370,8 @@ async function handleModalOk() {
       fd.append('sourceCode', formState.sourceCode);
       fd.append('sourceName', formState.sourceName);
       fd.append('sourceType', formState.sourceType);
-      fd.append('connectionMode', formState.connectionMode);
-      fd.append('syncMode', formState.syncMode);
+      fd.append('connectionMode', formState.connectionMode || 'file');
+      fd.append('syncMode', formState.syncMode || 'manual');
       await uploadDataSourceFile(fd);
       uploadedFile.value = null;
     } else {
@@ -350,16 +412,35 @@ async function handleTest(record: DataSource) {
     const result = await testDataSourceConnection(record.id);
     if (result.success) {
       const tableInfo = result.tableCount !== undefined
-        ? `数据库 ${result.database || ''} 中有 ${result.tableCount} 张表`
+        ? `，识别到 ${result.tableCount} 个表/工作表${result.database ? `（${result.database}）` : ''}`
         : '';
-      message.success({ content: `连接成功！${tableInfo}`, key: 'test', duration: 5 });
+      message.success({ content: `${result.message || '连接成功'}${tableInfo}`, key: 'test', duration: 5 });
     } else {
-      message.error({ content: result.message || '---', key: 'test', duration: 5 });
+      message.error({ content: result.message || '连接失败', key: 'test', duration: 5 });
     }
   } catch (error: unknown) {
     const err = error as { response?: { data?: { message?: string } }; message?: string };
-    message.error({ content: err?.response?.data?.message || err?.message || '---', key: 'test' });
+    message.error({ content: err?.response?.data?.message || err?.message || '连接失败', key: 'test' });
   }
+}
+
+function retryPage() {
+  void fetchData();
+}
+
+function handleLogin() {
+  void router.push('/login');
+}
+
+function handleEmptyAction() {
+  if (appliedSearchKeyword.value) {
+    searchKeyword.value = '';
+    appliedSearchKeyword.value = '';
+    pagination.current = 1;
+    void fetchData();
+    return;
+  }
+  showAddModal();
 }
 
 async function handleDelete(record: DataSource) {
@@ -378,10 +459,15 @@ const selectedTables = ref<string[]>([]);
 const syncConnecting = ref(false);
 const syncSubmitting = ref(false);
 const syncProgress = ref(0);
+const syncProgressMessage = ref('');
 const syncingSourceId = ref('');
 
 async function handleSync(record: DataSource) {
   syncConnecting.value = true;
+  syncProgress.value = 0;
+  syncProgressMessage.value = '';
+  selectedTables.value = [];
+  syncTables.value = [];
   try {
     const result = await testDataSourceConnection(record.id);
     if (result.success && result.tables && result.tables.length > 0) {
@@ -390,10 +476,10 @@ async function handleSync(record: DataSource) {
       syncingSourceId.value = record.id;
       syncModalVisible.value = true;
     } else {
-      message.error(result.message || 'No tables found');
+      message.error(result.message || '没有可同步的表或工作表');
     }
   } catch (error: any) {
-    message.error(error?.response?.data?.message || error?.message || 'Connection failed');
+    message.error(error?.response?.data?.message || error?.message || '连接失败');
   } finally {
     syncConnecting.value = false;
   }
@@ -401,35 +487,54 @@ async function handleSync(record: DataSource) {
 
 async function confirmSync() {
   if (selectedTables.value.length === 0) {
-    message.warning('Please select at least one table');
+    message.warning('请至少选择一个表或工作表');
     return;
   }
   syncSubmitting.value = true;
   syncProgress.value = 0;
-  // Simulate progress during sync
-  const progressTimer = setInterval(() => {
-    if (syncProgress.value < 90) syncProgress.value += 10;
-  }, 300);
+  syncProgressMessage.value = '正在创建同步任务...';
   try {
     const result = await syncDataSource(syncingSourceId.value, selectedTables.value);
-    clearInterval(progressTimer);
-    syncProgress.value = 100;
-    if (result.status === 'success') {
-      message.success('Sync complete: ' + selectedTables.value.length + ' table(s)');
+    const finalTask = await pollSyncTask(result.id);
+    if (finalTask.status === 'success') {
+      syncProgress.value = 100;
+      syncProgressMessage.value = String(finalTask.progressMessage || '同步完成');
+      message.success('同步完成：' + selectedTables.value.length + ' 个表/工作表');
+    } else if (finalTask.status === 'partial') {
+      syncProgress.value = 100;
+      syncProgressMessage.value = String(finalTask.errorMessage || finalTask.progressMessage || '同步部分成功');
+      message.warning(syncProgressMessage.value || '同步部分成功，请查看失败表详情');
     } else {
-      message.warning('Sync task running: ' + result.id);
+      syncProgress.value = 0;
+      syncProgressMessage.value = String(finalTask.errorMessage || finalTask.progressMessage || '同步失败');
+      message.error(syncProgressMessage.value);
+      return;
     }
     setTimeout(() => {
       syncModalVisible.value = false;
       fetchData();
     }, 800);
   } catch (error: any) {
-    clearInterval(progressTimer);
     syncProgress.value = 0;
-    message.error(error?.response?.data?.message || error?.message || 'Sync failed');
+    syncProgressMessage.value = '';
+    message.error(error?.response?.data?.message || error?.message || '同步失败');
   } finally {
     syncSubmitting.value = false;
   }
+}
+
+async function pollSyncTask(taskId: string) {
+  let lastMessage = '';
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    const task = await getSyncTask(taskId);
+    const status = String(task.status || '');
+    lastMessage = String(task.progressMessage || lastMessage || '同步任务运行中...');
+    syncProgressMessage.value = lastMessage;
+    if (status === 'success' || status === 'partial' || status === 'failed') return task;
+    syncProgress.value = Math.min(95, Math.max(5, Math.round(((attempt + 1) / 300) * 95)));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error('同步任务超时，请稍后在数据源列表查看最后同步时间');
 }
 
 async function handleToggleStatus(record: DataSource) {
@@ -462,5 +567,13 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   margin-bottom: 16px;
+}
+
+.sync-status {
+  margin-top: 8px;
+  color: var(--product-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
 }
 </style>

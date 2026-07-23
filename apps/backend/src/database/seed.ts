@@ -22,13 +22,45 @@ import { DashboardEntity } from './entities/dashboard/dashboard.entity';
 import { DashboardVersionEntity } from './entities/dashboard/dashboard-version.entity';
 import { DashboardPublishEntity } from './entities/publish/dashboard-publish.entity';
 import { DashboardScopeRuleEntity } from './entities/publish/dashboard-scope-rule.entity';
-import { CommonStatus, DashboardStatus, DatasetStatus } from './enums/common.enums';
+import {
+  CommonStatus,
+  DashboardStatus,
+  DatasetStatus,
+} from './enums/common.enums';
+import { EnvironmentSecretKeyProvider } from '../modules/security/secret-protection/secret-key.provider';
+import { SecretProtectionService } from '../modules/security/secret-protection/secret-protection.service';
 
 const SALT_ROUNDS = 10;
 
+function requiredEnv(name: string) {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`[Seed] ${name} must be set before running seed`);
+  }
+  return value;
+}
+
+const seedDatabaseUrl = requiredEnv('DATABASE_URL');
+const secretProtectionService = new SecretProtectionService(
+  new EnvironmentSecretKeyProvider(),
+);
+
+function connectionConfigFromUrl(value: string) {
+  const parsed = new URL(value);
+  return {
+    host: parsed.hostname,
+    database: parsed.pathname.replace(/^\//, ''),
+    port: Number(parsed.port || 5432),
+    username: decodeURIComponent(parsed.username),
+    ...(parsed.password
+      ? { password: decodeURIComponent(parsed.password) }
+      : {}),
+  };
+}
+
 const AppDataSource = new DataSource({
   type: 'postgres',
-  url: process.env.DATABASE_URL || 'postgresql://postgres:123456@localhost:5432/sanqingqi_bi',
+  url: seedDatabaseUrl,
   entities: [
     DepartmentEntity,
     UserEntity,
@@ -58,7 +90,10 @@ async function seed() {
   const userRepo = AppDataSource.getRepository(UserEntity);
   const existingUserCount = await userRepo.count();
   if (existingUserCount > 0) {
-    console.log('[Seed] Seed data already exists, skipping. (Found %d existing users)', existingUserCount);
+    console.log(
+      '[Seed] Seed data already exists, skipping. (Found %d existing users)',
+      existingUserCount,
+    );
     await AppDataSource.destroy();
     return;
   }
@@ -89,11 +124,31 @@ async function seed() {
   // ========================================================================
   const deptRepo = AppDataSource.getRepository(DepartmentEntity);
   const departments = await deptRepo.save([
-    deptRepo.create({ deptCode: 'admin_center', deptName: '管理中心', status: CommonStatus.ACTIVE }),
-    deptRepo.create({ deptCode: 'sales', deptName: '销售部', status: CommonStatus.ACTIVE }),
-    deptRepo.create({ deptCode: 'marketing', deptName: '市场部', status: CommonStatus.ACTIVE }),
-    deptRepo.create({ deptCode: 'finance', deptName: '财务中心', status: CommonStatus.ACTIVE }),
-    deptRepo.create({ deptCode: 'east_china', deptName: '华东区', status: CommonStatus.ACTIVE }),
+    deptRepo.create({
+      deptCode: 'admin_center',
+      deptName: '管理中心',
+      status: CommonStatus.ACTIVE,
+    }),
+    deptRepo.create({
+      deptCode: 'sales',
+      deptName: '销售部',
+      status: CommonStatus.ACTIVE,
+    }),
+    deptRepo.create({
+      deptCode: 'marketing',
+      deptName: '市场部',
+      status: CommonStatus.ACTIVE,
+    }),
+    deptRepo.create({
+      deptCode: 'finance',
+      deptName: '财务中心',
+      status: CommonStatus.ACTIVE,
+    }),
+    deptRepo.create({
+      deptCode: 'east_china',
+      deptName: '华东区',
+      status: CommonStatus.ACTIVE,
+    }),
   ]);
   console.log('[Seed] Departments created: %d', departments.length);
 
@@ -102,10 +157,30 @@ async function seed() {
   // ========================================================================
   const roleRepo = AppDataSource.getRepository(RoleEntity);
   const roles = await roleRepo.save([
-    roleRepo.create({ roleCode: 'super_admin', roleName: '超级管理员', roleType: 'system', status: CommonStatus.ACTIVE }),
-    roleRepo.create({ roleCode: 'admin', roleName: '管理员', roleType: 'system', status: CommonStatus.ACTIVE }),
-    roleRepo.create({ roleCode: 'builder', roleName: '报表制作者', roleType: 'system', status: CommonStatus.ACTIVE }),
-    roleRepo.create({ roleCode: 'user', roleName: '普通用户', roleType: 'system', status: CommonStatus.ACTIVE }),
+    roleRepo.create({
+      roleCode: 'super_admin',
+      roleName: '超级管理员',
+      roleType: 'system',
+      status: CommonStatus.ACTIVE,
+    }),
+    roleRepo.create({
+      roleCode: 'admin',
+      roleName: '管理员',
+      roleType: 'system',
+      status: CommonStatus.ACTIVE,
+    }),
+    roleRepo.create({
+      roleCode: 'builder',
+      roleName: '报表制作者',
+      roleType: 'system',
+      status: CommonStatus.ACTIVE,
+    }),
+    roleRepo.create({
+      roleCode: 'user',
+      roleName: '普通用户',
+      roleType: 'system',
+      status: CommonStatus.ACTIVE,
+    }),
   ]);
   console.log('[Seed] Roles created: %d', roles.length);
 
@@ -177,11 +252,26 @@ async function seed() {
   // ========================================================================
   const userRoleRepo = AppDataSource.getRepository(UserRoleRelEntity);
   await userRoleRepo.save([
-    userRoleRepo.create({ userId: userMap.get('admin')!.id, roleId: roleMap.get('super_admin')!.id }),
-    userRoleRepo.create({ userId: userMap.get('manager')!.id, roleId: roleMap.get('admin')!.id }),
-    userRoleRepo.create({ userId: userMap.get('builder')!.id, roleId: roleMap.get('builder')!.id }),
-    userRoleRepo.create({ userId: userMap.get('user_a')!.id, roleId: roleMap.get('user')!.id }),
-    userRoleRepo.create({ userId: userMap.get('user_b')!.id, roleId: roleMap.get('user')!.id }),
+    userRoleRepo.create({
+      userId: userMap.get('admin')!.id,
+      roleId: roleMap.get('super_admin')!.id,
+    }),
+    userRoleRepo.create({
+      userId: userMap.get('manager')!.id,
+      roleId: roleMap.get('admin')!.id,
+    }),
+    userRoleRepo.create({
+      userId: userMap.get('builder')!.id,
+      roleId: roleMap.get('builder')!.id,
+    }),
+    userRoleRepo.create({
+      userId: userMap.get('user_a')!.id,
+      roleId: roleMap.get('user')!.id,
+    }),
+    userRoleRepo.create({
+      userId: userMap.get('user_b')!.id,
+      roleId: roleMap.get('user')!.id,
+    }),
   ]);
   console.log('[Seed] User-Role associations created');
 
@@ -190,19 +280,104 @@ async function seed() {
   // ========================================================================
   const permRepo = AppDataSource.getRepository(PermissionEntity);
   const permissions = await permRepo.save([
-    permRepo.create({ permissionCode: 'dashboard:view', permissionName: '查看仪表板', moduleCode: 'dashboard', permissionType: 'menu', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dashboard:create', permissionName: '创建仪表板', moduleCode: 'dashboard', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dashboard:edit', permissionName: '编辑仪表板', moduleCode: 'dashboard', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dashboard:delete', permissionName: '删除仪表板', moduleCode: 'dashboard', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dashboard:publish', permissionName: '发布仪表板', moduleCode: 'dashboard', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dataset:view', permissionName: '查看数据集', moduleCode: 'dataset', permissionType: 'menu', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dataset:create', permissionName: '创建数据集', moduleCode: 'dataset', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dataset:edit', permissionName: '编辑数据集', moduleCode: 'dataset', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'dataset:delete', permissionName: '删除数据集', moduleCode: 'dataset', permissionType: 'button', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'data-source:manage', permissionName: '管理数据源', moduleCode: 'dataset', permissionType: 'menu', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'system:settings', permissionName: '系统设置', moduleCode: 'system', permissionType: 'menu', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'user:manage', permissionName: '用户管理', moduleCode: 'system', permissionType: 'menu', status: CommonStatus.ACTIVE }),
-    permRepo.create({ permissionCode: 'role:manage', permissionName: '角色管理', moduleCode: 'system', permissionType: 'menu', status: CommonStatus.ACTIVE }),
+    permRepo.create({
+      permissionCode: 'dashboard:view',
+      permissionName: '查看仪表板',
+      moduleCode: 'dashboard',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dashboard:create',
+      permissionName: '创建仪表板',
+      moduleCode: 'dashboard',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dashboard:edit',
+      permissionName: '编辑仪表板',
+      moduleCode: 'dashboard',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dashboard:delete',
+      permissionName: '删除仪表板',
+      moduleCode: 'dashboard',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dashboard:publish',
+      permissionName: '发布仪表板',
+      moduleCode: 'dashboard',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dataset:view',
+      permissionName: '查看数据集',
+      moduleCode: 'dataset',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dataset:create',
+      permissionName: '创建数据集',
+      moduleCode: 'dataset',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dataset:edit',
+      permissionName: '编辑数据集',
+      moduleCode: 'dataset',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'dataset:delete',
+      permissionName: '删除数据集',
+      moduleCode: 'dataset',
+      permissionType: 'button',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'data-source:manage',
+      permissionName: '管理数据源',
+      moduleCode: 'dataset',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'system:settings',
+      permissionName: '系统设置',
+      moduleCode: 'system',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'ai-provider:manage',
+      permissionName: 'AI API 配置',
+      moduleCode: 'system',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'user:manage',
+      permissionName: '用户管理',
+      moduleCode: 'system',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
+    permRepo.create({
+      permissionCode: 'role:manage',
+      permissionName: '角色管理',
+      moduleCode: 'system',
+      permissionType: 'menu',
+      status: CommonStatus.ACTIVE,
+    }),
   ]);
   console.log('[Seed] Permissions created: %d', permissions.length);
 
@@ -217,26 +392,49 @@ async function seed() {
 
   // super_admin: all permissions
   for (const perm of permissions) {
-    await rolePermRepo.save(rolePermRepo.create({ roleId: superAdminRole.id, permissionId: perm.id }));
+    await rolePermRepo.save(
+      rolePermRepo.create({ roleId: superAdminRole.id, permissionId: perm.id }),
+    );
   }
 
   // admin: all dashboard + dataset permissions
   const adminPerms = permissions.filter((p) =>
-    ['dashboard:view', 'dashboard:create', 'dashboard:edit', 'dashboard:delete', 'dashboard:publish',
-     'dataset:view', 'dataset:create', 'dataset:edit', 'dataset:delete',
-     'user:manage', 'role:manage'].includes(p.permissionCode),
+    [
+      'dashboard:view',
+      'dashboard:create',
+      'dashboard:edit',
+      'dashboard:delete',
+      'dashboard:publish',
+      'dataset:view',
+      'dataset:create',
+      'dataset:edit',
+      'dataset:delete',
+      'user:manage',
+      'role:manage',
+      'ai-provider:manage',
+    ].includes(p.permissionCode),
   );
   for (const perm of adminPerms) {
-    await rolePermRepo.save(rolePermRepo.create({ roleId: adminRole.id, permissionId: perm.id }));
+    await rolePermRepo.save(
+      rolePermRepo.create({ roleId: adminRole.id, permissionId: perm.id }),
+    );
   }
 
   // builder: dashboard + dataset view/create/edit
   const builderPerms = permissions.filter((p) =>
-    ['dashboard:view', 'dashboard:create', 'dashboard:edit',
-     'dataset:view', 'dataset:create', 'dataset:edit'].includes(p.permissionCode),
+    [
+      'dashboard:view',
+      'dashboard:create',
+      'dashboard:edit',
+      'dataset:view',
+      'dataset:create',
+      'dataset:edit',
+    ].includes(p.permissionCode),
   );
   for (const perm of builderPerms) {
-    await rolePermRepo.save(rolePermRepo.create({ roleId: builderRole.id, permissionId: perm.id }));
+    await rolePermRepo.save(
+      rolePermRepo.create({ roleId: builderRole.id, permissionId: perm.id }),
+    );
   }
 
   // user: dashboard + dataset view only
@@ -244,7 +442,9 @@ async function seed() {
     ['dashboard:view', 'dataset:view'].includes(p.permissionCode),
   );
   for (const perm of userPerms) {
-    await rolePermRepo.save(rolePermRepo.create({ roleId: userRole.id, permissionId: perm.id }));
+    await rolePermRepo.save(
+      rolePermRepo.create({ roleId: userRole.id, permissionId: perm.id }),
+    );
   }
   console.log('[Seed] Role-Permission associations created');
 
@@ -253,8 +453,18 @@ async function seed() {
   // ========================================================================
   const catalogRepo = AppDataSource.getRepository(CatalogEntity);
   const catalogs = await catalogRepo.save([
-    catalogRepo.create({ catalogCode: 'operations_overview', catalogName: '经营看板总览', sortNo: 1, status: CommonStatus.ACTIVE }),
-    catalogRepo.create({ catalogCode: 'finance_analysis_center', catalogName: '财务分析中心', sortNo: 2, status: CommonStatus.ACTIVE }),
+    catalogRepo.create({
+      catalogCode: 'operations_overview',
+      catalogName: '经营看板总览',
+      sortNo: 1,
+      status: CommonStatus.ACTIVE,
+    }),
+    catalogRepo.create({
+      catalogCode: 'finance_analysis_center',
+      catalogName: '财务分析中心',
+      sortNo: 2,
+      status: CommonStatus.ACTIVE,
+    }),
   ]);
   console.log('[Seed] Catalogs created: %d', catalogs.length);
 
@@ -268,8 +478,18 @@ async function seed() {
   // ========================================================================
   const categoryRepo = AppDataSource.getRepository(CategoryEntity);
   const categories = await categoryRepo.save([
-    categoryRepo.create({ categoryCode: 'sales_analysis', categoryName: '销售分析', sortNo: 1, status: CommonStatus.ACTIVE }),
-    categoryRepo.create({ categoryCode: 'expense_analysis', categoryName: '费用分析', sortNo: 2, status: CommonStatus.ACTIVE }),
+    categoryRepo.create({
+      categoryCode: 'sales_analysis',
+      categoryName: '销售分析',
+      sortNo: 1,
+      status: CommonStatus.ACTIVE,
+    }),
+    categoryRepo.create({
+      categoryCode: 'expense_analysis',
+      categoryName: '费用分析',
+      sortNo: 2,
+      status: CommonStatus.ACTIVE,
+    }),
   ]);
   console.log('[Seed] Categories created: %d', categories.length);
 
@@ -282,13 +502,19 @@ async function seed() {
   // 9. DataSources
   // ========================================================================
   const dataSourceRepo = AppDataSource.getRepository(DataSourceEntity);
+  const erpSalesConfig = await secretProtectionService.protectSensitiveValues(
+    connectionConfigFromUrl(
+      process.env.SEED_ERP_DATABASE_URL || seedDatabaseUrl,
+    ),
+    { scope: 'data-source:erp_sales_db' },
+  );
   const dataSources = await dataSourceRepo.save([
     dataSourceRepo.create({
       sourceCode: 'erp_sales_db',
       sourceName: 'ERP销售数据库',
       sourceType: 'postgresql',
       connectionMode: 'database',
-      configJson: { host: 'localhost', database: 'sanqingqi_bi', port: 5432, username: 'postgres', password: '123456' },
+      configJson: erpSalesConfig,
       status: CommonStatus.ACTIVE,
     }),
     dataSourceRepo.create({
@@ -522,24 +748,83 @@ async function seed() {
   // 12. AnalysisTables
   // ========================================================================
   const analysisTableRepo = AppDataSource.getRepository(AnalysisTableEntity);
-  await analysisTableRepo.save([
+  const analysisTables = await analysisTableRepo.save([
     analysisTableRepo.create({
       tableCode: 'sales_trend_analysis',
       tableName: '销售趋势分析表',
       datasetId: datasetMap.get('sales_analysis')!.id,
       flowConfig: [
         { stepId: 'step_filter', stepType: 'filter', config: {} },
-        { stepId: 'step_group', stepType: 'group', config: { field: 'orderDate' } },
-      ],
-      chartDefs: [
         {
-          chartCode: 'chart_sales_line',
+          stepId: 'step_group',
+          stepType: 'group',
+          config: { field: 'orderDate' },
+        },
+        {
+          stepId: 'chart_sales_line',
+          stepType: 'chart',
+          inputNodeId: 'step_group',
           chartType: 'line',
-          title: '销售额趋势',
-          xField: 'orderDate',
-          yFields: ['salesAmount'],
-          legendField: null,
-          displayFormat: null,
+          config: {
+            chartType: 'line',
+            title: '销售额趋势',
+            xField: ['orderDate'],
+            yFields: [
+              {
+                field: 'salesAmount',
+                aggregation: 'SUM',
+                alias: 'salesAmount',
+              },
+            ],
+            roles: {
+              dimensions: ['orderDate'],
+              measures: [
+                {
+                  field: 'salesAmount',
+                  aggregation: 'SUM',
+                  alias: 'salesAmount',
+                },
+              ],
+            },
+          },
+        },
+      ],
+      status: CommonStatus.ACTIVE,
+    }),
+    analysisTableRepo.create({
+      tableCode: 'expense_monthly_analysis_table',
+      tableName: '费用月度分析表',
+      datasetId: datasetMap.get('expense_monthly_analysis')!.id,
+      flowConfig: [
+        { stepId: 'step_filter', stepType: 'filter', config: {} },
+        { stepId: 'step_group', stepType: 'group', config: { field: 'month' } },
+        {
+          stepId: 'chart_expense_bar',
+          stepType: 'chart',
+          inputNodeId: 'step_group',
+          chartType: 'bar',
+          config: {
+            chartType: 'bar',
+            title: '费用月度对比',
+            xField: ['month'],
+            yFields: [
+              {
+                field: 'actualExpense',
+                aggregation: 'SUM',
+                alias: 'actualExpense',
+              },
+            ],
+            roles: {
+              dimensions: ['month'],
+              measures: [
+                {
+                  field: 'actualExpense',
+                  aggregation: 'SUM',
+                  alias: 'actualExpense',
+                },
+              ],
+            },
+          },
         },
       ],
       status: CommonStatus.ACTIVE,
@@ -550,23 +835,49 @@ async function seed() {
       datasetId: datasetMap.get('regional_sales')!.id,
       flowConfig: [
         { stepId: 'step_filter', stepType: 'filter', config: {} },
-        { stepId: 'step_group', stepType: 'group', config: { field: 'region' } },
-      ],
-      chartDefs: [
         {
-          chartCode: 'chart_regional_bar',
+          stepId: 'step_group',
+          stepType: 'group',
+          config: { field: 'region' },
+        },
+        {
+          stepId: 'chart_regional_bar',
+          stepType: 'chart',
+          inputNodeId: 'step_group',
           chartType: 'bar',
-          title: '区域销售额对比',
-          xField: 'region',
-          yFields: ['salesAmount'],
-          legendField: null,
-          displayFormat: null,
+          config: {
+            chartType: 'bar',
+            title: '区域销售额对比',
+            xField: ['region'],
+            yFields: [
+              {
+                field: 'salesAmount',
+                aggregation: 'SUM',
+                alias: 'salesAmount',
+              },
+            ],
+            roles: {
+              dimensions: ['region'],
+              measures: [
+                {
+                  field: 'salesAmount',
+                  aggregation: 'SUM',
+                  alias: 'salesAmount',
+                },
+              ],
+            },
+          },
         },
       ],
       status: CommonStatus.ACTIVE,
     }),
   ]);
-  console.log('[Seed] AnalysisTables created: 2');
+  console.log('[Seed] AnalysisTables created: %d', analysisTables.length);
+
+  const analysisTableMap = new Map<string, AnalysisTableEntity>();
+  for (const table of analysisTables) {
+    analysisTableMap.set(table.tableCode, table);
+  }
 
   // ========================================================================
   // 13. Dashboards
@@ -615,20 +926,29 @@ async function seed() {
     layout: [],
     components: [
       {
+        id: 'chart_sales_trend',
         componentCode: 'chart_sales_trend',
         componentType: 'chart',
         title: '销售趋势',
-        chartType: 'line',
-        datasetId: datasetMap.get('sales_analysis')!.id,
-        fields: ['date', 'amount'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('sales_trend_analysis')!.id,
+          chartType: 'line',
+          xField: ['orderDate'],
+          yFields: [
+            { field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' },
+          ],
+        },
       },
       {
+        id: 'table_sales_detail',
         componentCode: 'table_sales_detail',
-        componentType: 'table',
+        componentType: 'chart',
         title: '销售明细',
-        chartType: 'table',
-        datasetId: datasetMap.get('sales_analysis')!.id,
-        fields: ['date', 'product', 'amount', 'region'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('sales_trend_analysis')!.id,
+          chartType: 'table',
+          tableFields: ['orderDate', 'productName', 'salesAmount', 'region'],
+        },
       },
     ],
     filters: [],
@@ -641,20 +961,37 @@ async function seed() {
     layout: [],
     components: [
       {
+        id: 'chart_expense_bar',
         componentCode: 'chart_expense_bar',
         componentType: 'chart',
         title: '费用月度对比',
-        chartType: 'bar',
-        datasetId: datasetMap.get('expense_monthly_analysis')!.id,
-        fields: ['month', 'amount', 'category'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get(
+            'expense_monthly_analysis_table',
+          )!.id,
+          chartType: 'bar',
+          xField: ['month'],
+          yFields: [
+            {
+              field: 'actualExpense',
+              aggregation: 'SUM',
+              alias: 'actualExpense',
+            },
+          ],
+        },
       },
       {
+        id: 'table_expense_detail',
         componentCode: 'table_expense_detail',
-        componentType: 'table',
+        componentType: 'chart',
         title: '费用明细',
-        chartType: 'table',
-        datasetId: datasetMap.get('expense_monthly_analysis')!.id,
-        fields: ['month', 'category', 'amount', 'department'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get(
+            'expense_monthly_analysis_table',
+          )!.id,
+          chartType: 'table',
+          tableFields: ['month', 'department', 'actualExpense', 'budgetAmount'],
+        },
       },
     ],
     filters: [],
@@ -667,20 +1004,34 @@ async function seed() {
     layout: [],
     components: [
       {
+        id: 'chart_regional_bar',
         componentCode: 'chart_regional_bar',
         componentType: 'chart',
         title: '区域销售对比',
-        chartType: 'bar',
-        datasetId: datasetMap.get('regional_sales')!.id,
-        fields: ['region', 'amount'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('regional_compare_analysis')!
+            .id,
+          chartType: 'bar',
+          xField: ['region'],
+          yFields: [
+            { field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' },
+          ],
+        },
       },
       {
+        id: 'chart_regional_pie',
         componentCode: 'chart_regional_pie',
         componentType: 'chart',
         title: '区域占比',
-        chartType: 'pie',
-        datasetId: datasetMap.get('regional_sales')!.id,
-        fields: ['region', 'amount'],
+        viewConfig: {
+          analysisTableId: analysisTableMap.get('regional_compare_analysis')!
+            .id,
+          chartType: 'pie',
+          xField: ['region'],
+          yFields: [
+            { field: 'salesAmount', aggregation: 'SUM', alias: 'salesAmount' },
+          ],
+        },
       },
     ],
     filters: [],
@@ -821,9 +1172,13 @@ async function seed() {
   console.log('[Seed]   user_b  / user123    (user)');
   console.log('[Seed]');
   console.log('[Seed] DataSources: ERP销售数据库, 财务月报Excel导入');
-  console.log('[Seed] Datasets: 销售经营分析数据集, 费用月度分析数据集, 区域销售数据集');
+  console.log(
+    '[Seed] Datasets: 销售经营分析数据集, 费用月度分析数据集, 区域销售数据集',
+  );
   console.log('[Seed] AnalysisTables: 销售趋势分析表, 区域对比分析表');
-  console.log('[Seed] Dashboards: 销售经营总览, 费用月度分析看板, 区域销售业绩对比');
+  console.log(
+    '[Seed] Dashboards: 销售经营总览, 费用月度分析看板, 区域销售业绩对比',
+  );
   console.log('[Seed] Catalogs: 经营看板总览, 财务分析中心');
   console.log('[Seed] Categories: 销售分析, 费用分析');
   console.log('[Seed] ========================================');

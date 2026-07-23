@@ -1,16 +1,16 @@
 ﻿/* === 三青漆BI 全局设计令牌 === */
 
 :root {
-  --color-primary: #6366f1;
-  --color-primary-hover: #5558e6;
-  --color-bg-page: #f8f9fa;
-  --color-bg-card: #ffffff;
-  --color-bg-sidebar: #fafbfc;
-  --color-border: #eef0f2;
-  --color-border-light: #f2f3f5;
-  --color-text: #1a1a2e;
-  --color-text-secondary: #6b7280;
-  --radius: 6px;
+  --color-primary: var(--product-color-primary);
+  --color-primary-hover: var(--product-color-primary-hover);
+  --color-bg-page: var(--product-glass-page-background);
+  --color-bg-card: var(--product-glass-panel-background);
+  --color-bg-sidebar: var(--product-glass-sidebar-background);
+  --color-border: var(--product-glass-border);
+  --color-border-light: var(--product-glass-border);
+  --color-text: var(--product-text-primary);
+  --color-text-secondary: var(--product-text-secondary);
+  --radius: var(--product-radius-panel);
 }
 
 * {
@@ -21,20 +21,64 @@
 
 body {
   margin: 0;
-  background: var(--color-bg-page);
-  font-family: 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: var(--product-glass-page-background);
+  color: var(--product-text-primary);
+  font-family: var(--product-font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* === Ant Design 全局覆盖 === */
-
-.ant-card {
-  border-radius: var(--radius) !important;
-  border: 1px solid var(--color-border) !important;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04) !important;
-  margin-bottom: 16px;
+html,
+body,
+#app {
+  min-width: 1024px;
+  min-height: 100vh;
 }
+
+body {
+  overflow: auto;
+}
+
+/* === Shared glass UI contract === */
+
+.product-glass-shell {
+  min-height: 100vh;
+  background: var(--product-glass-shell-background);
+  box-shadow: var(--product-glass-shadow-shell);
+}
+
+.product-glass-header,
+.product-glass-sidebar,
+.product-glass-content,
+.product-glass-panel {
+  border: 1px solid var(--product-glass-border);
+  box-shadow: var(--product-glass-shadow-panel);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+.product-glass-header {
+  background: transparent;
+}
+
+.product-glass-sidebar {
+  background: var(--product-glass-sidebar-background);
+}
+
+.product-glass-content,
+.product-glass-panel {
+  background: var(--product-glass-panel-background);
+  border-radius: var(--product-glass-radius-panel);
+}
+
+.product-glass-control {
+  background: var(--product-glass-control-background);
+  border: 1px solid var(--product-glass-border);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+}
+
+/* === Ant Design 应用级覆盖 === */
 
 .ant-btn-primary {
   background-color: var(--color-primary) !important;
@@ -51,6 +95,27 @@ body {
   color: var(--color-primary) !important;
 }
 
+a {
+  color: var(--product-color-primary);
+}
+
+a:hover,
+a:focus-visible {
+  color: var(--product-color-primary-hover);
+}
+
+.ant-btn-link,
+.ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--product-color-primary) !important;
+}
+
+.ant-btn-link:not(:disabled):hover,
+.ant-btn-link:not(:disabled):focus-visible,
+.ant-tabs-tab:not(.ant-tabs-tab-disabled):hover .ant-tabs-tab-btn,
+.ant-tabs-tab:not(.ant-tabs-tab-disabled):focus-visible .ant-tabs-tab-btn {
+  color: var(--product-color-primary-hover) !important;
+}
+
 .ant-tag {
   border-radius: 4px !important;
   font-size: 12px !important;
@@ -58,41 +123,14 @@ body {
   padding: 0 7px !important;
 }
 
-.ant-table-thead > tr > th {
-  background: #fafbfc !important;
-  color: var(--color-text-secondary) !important;
-  font-weight: 500 !important;
-  font-size: 13px !important;
-  border-bottom: 1px solid var(--color-border) !important;
-}
-
-.ant-table-tbody > tr > td {
-  border-bottom: 1px solid var(--color-border-light) !important;
+.ant-tag-green {
+  color: var(--product-text-positive) !important;
+  background: var(--product-color-positive-soft) !important;
+  border-color: var(--product-color-positive) !important;
 }
 
 .ant-tabs-nav {
   margin-bottom: 20px !important;
-}
-
-.ant-modal-content {
-  border-radius: var(--radius) !important;
-}
-
-.ant-input,
-.ant-select-selector,
-.ant-picker {
-  border-radius: var(--radius) !important;
-}
-
-/* === 布局辅助 === */
-
-.app-layout .ant-layout {
-  margin-left: 240px;
-  transition: margin-left 0.2s;
-}
-
-.app-layout .ant-layout-sider-collapsed + .ant-layout {
-  margin-left: 80px;
 }
 
 .table-operations {
@@ -112,12 +150,97 @@ body {
   gap: 8px;
 }
 
+.product-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px;
+  background: var(--product-glass-control-background);
+  border: 1px solid var(--product-glass-border);
+  border-radius: var(--product-radius-control);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+}
+
+.ant-layout,
+.ant-layout-header,
+.ant-layout-content,
+.ant-layout-sider,
+.ant-menu,
+.ant-menu-submenu-popup .ant-menu {
+  background: transparent !important;
+}
+
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-picker,
+.ant-input-number,
+.ant-select:not(.ant-select-customize-input) .ant-select-selector {
+  border-color: var(--product-glass-inner-border) !important;
+  border-radius: var(--product-radius-control) !important;
+  background: var(--product-glass-input-background) !important;
+}
+
+.ant-btn-default,
+.ant-btn-dashed {
+  border-color: var(--product-glass-inner-border) !important;
+  border-radius: var(--product-radius-control) !important;
+  background: var(--product-glass-control-background) !important;
+  color: var(--product-text-secondary) !important;
+}
+
+.product-filter-bar > .ant-input,
+.product-filter-bar > .ant-input-affix-wrapper,
+.product-filter-bar > .ant-select,
+.product-filter-bar > .ant-picker {
+  min-width: min(220px, 100%);
+}
+
+.product-table {
+  width: 100%;
+}
+
+.product-table .ant-table {
+  color: var(--product-text-primary);
+}
+
+.product-table .ant-table-cell {
+  padding-block: 12px !important;
+}
+
+@media (max-width: 720px) {
+  .product-filter-bar {
+    align-items: stretch;
+  }
+
+  .product-filter-bar > .ant-input,
+  .product-filter-bar > .ant-input-affix-wrapper,
+  .product-filter-bar > .ant-select,
+  .product-filter-bar > .ant-picker,
+  .product-filter-bar > .ant-btn {
+    width: 100%;
+  }
+
+  .product-table {
+    overflow-x: auto;
+  }
+
+  .product-table .ant-table-content > table {
+    min-width: 720px;
+  }
+}
+
 .search-form {
   margin-bottom: 16px;
   padding: 24px;
-  background: var(--color-bg-card);
+  background: var(--product-glass-panel-background);
   border-radius: var(--radius);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--product-glass-border);
+  box-shadow: var(--product-glass-shadow-panel);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
 .detail-title {
@@ -139,10 +262,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d1d5db;
+  background: var(--product-border-strong);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
+  background: var(--product-text-muted);
 }

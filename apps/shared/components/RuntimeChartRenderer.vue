@@ -1,0 +1,668 @@
+<template>
+  <div class="runtime-chart-renderer-shell" :style="rootStyle">
+    <MetricCardRenderer
+      v-if="isMetricChart && metricReady"
+      :items="resolvedMetricPayload.items"
+      :metrics="resolvedMetricPayload.metrics"
+      :layout="resolvedMetricPayload.layout"
+      :typography="resolvedMetricPayload.typography"
+      :tokens="tokens"
+      :render-state="effectiveRenderState"
+    />
+
+    <DashboardComponentState
+      v-else
+      :render-state="effectiveRenderState"
+      :tokens="tokens"
+      kind="chart"
+      @retry="$emit('retry')"
+      @repair="$emit('repair')"
+    >
+      <div
+        class="runtime-chart-renderer"
+        :data-chart-type="spec.chartType"
+        :data-chart-has-category-navigator="hasCategoryNavigator ? 'true' : undefined"
+        :data-runtime-chart-option="serializedChartOption"
+      >
+        <div v-if="runtimeTitleText" class="runtime-chart-title" :title="runtimeTitleText">
+          {{ runtimeTitleText }}
+        </div>
+
+        <div ref="plotRef" class="runtime-chart-plot">
+          <slot name="overlay" />
+
+          <a-table
+            v-if="isTableChart"
+            class="runtime-chart-table"
+            :columns="resolvedTableColumns"
+            :data-source="resolvedTableRows"
+            :pagination="tablePagination"
+            :scroll="tableScroll"
+            size="small"
+            row-key="__idx"
+          />
+
+          <v-chart
+            v-else-if="hasChartData"
+            :key="renderKey"
+            class="runtime-chart-echarts"
+            :option="chartOption"
+            autoresize
+            @click="handleChartClick"
+          />
+
+          <slot v-else name="empty">
+            <div class="runtime-chart-empty">当前条件下暂无数据</div>
+          </slot>
+
+          <slot name="footer" />
+        </div>
+      </div>
+    </DashboardComponentState>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import VChart from 'vue-echarts';
+import { use } from 'echarts/core';
+import { CanvasRenderer } from 'echarts/renderers';
+import { BarChart, FunnelChart, GaugeChart, LineChart, PieChart, ScatterChart } from 'echarts/charts';
+import {
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  TitleComponent,
+  TooltipComponent,
+} from 'echarts/components';
+import type { ChartDataResult, ChartSpec } from '@sanqingqi/schemas';
+import { buildRuntimeChartOption, type RuntimeChartContainer, type RuntimeChartSelection } from '../chartRuntimeOption';
+import type { DashboardThemeRuntime } from '../dashboardThemeRuntime';
+import { buildChartPresentationResult, resolvePresentationSourceIndex } from '../chartPresentation';
+import { DASHBOARD_CATEGORY_NAVIGATOR_ID } from '../categoryNavigator';
+import type { ComponentRenderState } from '../dashboardVisualState';
+import { resolveDashboardComponentRenderState } from '../dashboardVisualState';
+import type { MetricDisplayParts } from '../dashboardValueFormat';
+import { resolveMetricDisplayParts } from '../dashboardValueFormat';
+import {
+  metricDisplayNumber,
+  resolveMetricConditionalStyle,
+  resolveMetricRowValue,
+  solveMetricCardLayout,
+  solveMetricTypography,
+  type MetricLayoutSolution,
+} from '../metricCard';
+import type { RenderMetrics } from '../renderMetrics';
+import { createRenderMetrics } from '../renderMetrics';
+import MetricCardRenderer from './MetricCardRenderer.vue';
+import DashboardComponentState from './DashboardComponentState.vue';
+
+use([
+  CanvasRenderer,
+  BarChart,
+  FunnelChart,
+  LineChart,
+  PieChart,
+  ScatterChart,
+  GaugeChart,
+  GridComponent,
+  DataZoomComponent,
+  TooltipComponent,
+  LegendComponent,
+  TitleComponent,
+]);
+
+type MetricRenderItem = {
+  id: string;
+  label: string;
+  displayParts: MetricDisplayParts;
+  statusText?: string;
+  ariaLabel?: string;
+};
+
+type MetricTypography = {
+  titleFontSize: number;
+  valueFontSize: number;
+  unitFontSize: number;
+  statusFontSize: number;
+};
+
+type RuntimeTableColumn = {
+  title: unknown;
+  dataIndex?: string;
+  key?: string;
+  width?: number;
+  ellipsis?: boolean;
+};
+
+type RuntimeChartPresentation = {
+  enabled?: boolean;
+  renderScale?: number;
+  fontWeight?: number;
+};
+
+const props = withDefaults(defineProps<{
+  spec: ChartSpec;
+  result: ChartDataResult;
+  theme: DashboardThemeRuntime;
+  container?: RuntimeChartContainer;
+  renderState?: ComponentRenderState;
+  selection?: RuntimeChartSelection;
+  formatValue?: (value: number, measure: { field: string }) => string;
+  tableRows?: Array<Record<string, unknown>>;
+  tableColumns?: RuntimeTableColumn[];
+  tablePagination?: false | Record<string, unknown>;
+  tableScroll?: Record<string, unknown>;
+  metric?: {
+    items: MetricRenderItem[];
+    metrics: RenderMetrics;
+    layout: MetricLayoutSolution;
+    typography: MetricTypography[];
+  };
+  presentation?: RuntimeChartPresentation;
+  renderKey?: string | number;
+}>(), {
+  container: () => ({ width: 360, height: 240, role: 'panel', density: 'normal' }),
+  tableRows: () => [],
+  tableColumns: () => [],
+  tablePagination: () => ({ pageSize: 50, size: 'small' }),
+  tableScroll: () => ({ x: 'max-content', y: 240 }),
+  presentation: () => ({ enabled: false }),
+});
+
+const emit = defineEmits<{
+  'chart-click': [payload: { params: unknown; row: Record<string, unknown> | null; sourceIndex: number }];
+  retry: [];
+  repair: [];
+}>();
+const tokens = computed(() => props.theme.tokens);
+const plotRef = ref<HTMLElement | null>(null);
+const observedPlotSize = ref<{ width: number; height: number } | null>(null);
+let plotResizeObserver: ResizeObserver | null = null;
+
+watch(plotRef, (element) => {
+  plotResizeObserver?.disconnect();
+  plotResizeObserver = null;
+  observedPlotSize.value = null;
+  if (!element || typeof ResizeObserver === 'undefined') return;
+  plotResizeObserver = new ResizeObserver(([entry]) => {
+    const width = Math.round(Number(entry?.contentRect.width || 0));
+    const height = Math.round(Number(entry?.contentRect.height || 0));
+    if (!(width > 0) || !(height > 0)) return;
+    const current = observedPlotSize.value;
+    if (current?.width === width && current.height === height) return;
+    observedPlotSize.value = { width, height };
+  });
+  plotResizeObserver.observe(element);
+}, { immediate: true });
+
+onBeforeUnmount(() => plotResizeObserver?.disconnect());
+
+const isMetricChart = computed(() => props.spec.chartType === 'metricCard');
+const isTableChart = computed(() => props.spec.chartType === 'table');
+const runtimeTitleText = computed(() =>
+  props.spec.chartType === 'miniTrend' ? '' : String(props.spec.title || '').trim(),
+);
+const presentationConfig = computed(() => props.presentation || {});
+const presentationRenderScale = computed(() =>
+  presentationConfig.value.enabled
+    ? Math.max(0.01, Number(presentationConfig.value.renderScale) || 1)
+    : 1,
+);
+const runtimeTitleMetrics = computed(() => {
+  const scale = Math.max(0.4, Math.min(1, presentationRenderScale.value));
+  const fontSize = Math.ceil(13 / scale);
+  const lineHeight = Math.ceil(17 / scale);
+  const minHeight = Math.ceil(24 / scale);
+  const paddingTop = Math.ceil(7 / scale);
+  const paddingX = Math.ceil(10 / scale);
+  const paddingBottom = Math.ceil(2 / scale);
+  const height = Math.max(minHeight, lineHeight + paddingTop + paddingBottom);
+  return {
+    fontSize,
+    lineHeight,
+    minHeight,
+    height,
+    padding: `${paddingTop}px ${paddingX}px ${paddingBottom}px`,
+    fontWeight: String(Math.max(650, Number(presentationConfig.value.fontWeight) || 750)),
+  };
+});
+const normalizedContainer = computed<RuntimeChartContainer>(() => ({
+  width: props.container?.width ?? 360,
+  height: props.container?.height ?? 240,
+  role: props.container?.role ?? props.spec.visual?.themeRole ?? (isTableChart.value ? 'table' : isMetricChart.value ? 'metric' : 'panel'),
+  density: props.container?.density ?? 'normal',
+  renderScale: presentationRenderScale.value,
+}));
+
+const chartPlotContainer = computed<RuntimeChartContainer>(() => ({
+  ...normalizedContainer.value,
+  width: observedPlotSize.value?.width ?? normalizedContainer.value.width,
+  height: observedPlotSize.value?.height ?? Math.max(
+      60,
+      Number(normalizedContainer.value.height || 240) - (runtimeTitleText.value ? runtimeTitleMetrics.value.height : 0),
+    ),
+}));
+
+const containerSize = computed(() => ({
+  width: Number(normalizedContainer.value.width) || 360,
+  height: Number(normalizedContainer.value.height) || 240,
+}));
+const renderMetrics = computed(() =>
+  createRenderMetrics(containerSize.value, presentationRenderScale.value, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1),
+);
+
+function metricItemValue(row: Record<string, unknown>, measure: ChartSpec['measures'][number], index: number) {
+  const seriesValue = props.result.series[index]?.data?.[0];
+  if (measure.kind === 'ratio') return resolveMetricRowValue(row, { field: measure.id, displayName: measure.displayName }, seriesValue);
+  return resolveMetricRowValue(row, {
+    field: measure.field,
+    displayName: measure.displayName,
+    aggregation: measure.aggregation,
+    unit: measure.format?.unit,
+    unitSuffix: measure.format?.unitSuffix,
+    decimalPlaces: measure.format?.decimalPlaces,
+    color: measure.color,
+    colorOpacity: measure.colorOpacity,
+  }, seriesValue);
+}
+
+const fallbackMetricMetrics = computed(() =>
+  renderMetrics.value,
+);
+
+const fallbackMetricItems = computed<MetricRenderItem[]>(() => {
+  const row = props.result.rows[0] || {};
+  const encodedIds = props.spec.encodings.metrics?.length
+    ? props.spec.encodings.metrics
+    : props.spec.measures.map((measure) => measure.id);
+  return encodedIds
+    .map((id) => props.spec.measures.find((measure) => measure.id === id))
+    .filter((measure): measure is ChartSpec['measures'][number] => Boolean(measure))
+    .map((measure, index) => {
+      const rawValue = metricItemValue(row, measure, index);
+      const itemConfig = measure.kind === 'ratio'
+        ? {
+            field: measure.id,
+            displayName: measure.displayName,
+            aggregation: 'RATIO',
+            unit: measure.format.unit,
+            unitSuffix: measure.format.unitSuffix,
+            decimalPlaces: measure.format.decimalPlaces,
+            color: measure.color,
+            colorOpacity: measure.colorOpacity,
+          }
+        : {
+            field: measure.field,
+            displayName: measure.displayName,
+            aggregation: measure.aggregation,
+            unit: measure.format?.unit,
+            unitSuffix: measure.format?.unitSuffix,
+            decimalPlaces: measure.format?.decimalPlaces,
+            color: measure.color,
+            colorOpacity: measure.colorOpacity,
+          };
+      const displayNumber = metricDisplayNumber(rawValue, itemConfig);
+      const conditional = resolveMetricConditionalStyle(displayNumber, []);
+      const displayParts = resolveMetricDisplayParts(rawValue, {}, itemConfig);
+      return {
+        id: measure.id,
+        label: measure.displayName || (measure.kind === 'value' ? measure.field : measure.id),
+        displayParts,
+        statusText: conditional.icon
+          ? conditional.icon === 'arrow-up'
+            ? '↑'
+            : conditional.icon === 'arrow-down'
+              ? '↓'
+              : '—'
+          : undefined,
+      };
+    });
+});
+
+const fallbackMetricLayout = computed(() =>
+  solveMetricCardLayout({
+    layout: props.spec.visual?.metric?.layout === 'equal-pair'
+      || props.spec.visual?.metric?.layout === 'equal-strip'
+      || props.spec.visual?.metric?.layout === 'default-flow'
+      || props.spec.visual?.metric?.layout === 'hero-support-1'
+      || props.spec.visual?.metric?.layout === 'hero-support-2'
+      || props.spec.visual?.metric?.layout === 'hero-support-3'
+      ? props.spec.visual.metric.layout
+      : 'hero-support-2',
+    itemCount: fallbackMetricItems.value.length,
+    metrics: fallbackMetricMetrics.value,
+    spacing: tokens.value.metric.itemGap,
+  }),
+);
+
+const fallbackMetricTypography = computed(() =>
+  solveMetricTypography({
+    metrics: fallbackMetricMetrics.value,
+    itemRects: fallbackMetricLayout.value.itemRects,
+    items: fallbackMetricItems.value.map((item) => ({
+      label: item.label,
+      fullText: item.displayParts.fullText,
+      unit: item.displayParts.unit,
+      status: item.statusText,
+    })),
+    unitRatio: tokens.value.metric.unitRatio,
+    measureText: ({ text, size }) => String(text || '').length * size * 0.56,
+  }),
+);
+
+const fallbackMetricPayload = computed(() => ({
+  items: fallbackMetricItems.value,
+  metrics: fallbackMetricMetrics.value,
+  layout: fallbackMetricLayout.value,
+  typography: fallbackMetricTypography.value,
+}));
+
+const metricReady = computed(() => Boolean(
+  isMetricChart.value &&
+    resolvedMetricPayload.value.items.length > 0 &&
+    resolvedMetricPayload.value.metrics &&
+    resolvedMetricPayload.value.layout &&
+    resolvedMetricPayload.value.typography.length > 0,
+));
+const resolvedMetricPayload = computed(() => {
+  if (
+    props.metric &&
+    props.metric.items?.length &&
+    props.metric.metrics &&
+    props.metric.layout &&
+    props.metric.typography?.length
+  ) {
+    return props.metric;
+  }
+  return fallbackMetricPayload.value;
+});
+
+const resolvedTableRows = computed(() =>
+  (props.tableRows?.length ? props.tableRows : props.result.rows).map((row, index) => ({
+    ...row,
+    __idx: (row as Record<string, unknown>).__idx ?? index,
+  })),
+);
+
+const resolvedTableColumns = computed(() => {
+  if (props.tableColumns?.length) return props.tableColumns;
+  const explicitColumns = props.result.columns || [];
+  if (explicitColumns.length) {
+    return explicitColumns.map((column) => ({
+      title: column.title,
+      dataIndex: column.key,
+      key: column.key,
+      width: 120,
+      ellipsis: true,
+    }));
+  }
+  const firstRow = props.result.rows[0];
+  if (!firstRow) return [];
+  return Object.keys(firstRow).map((key) => ({
+    title: props.result.fieldDisplayNames?.[key] || key,
+    dataIndex: key,
+    key,
+    width: 120,
+    ellipsis: true,
+  }));
+});
+
+const contentRows = computed(() => isTableChart.value ? resolvedTableRows.value : props.result.rows);
+const hasChartData = computed(() =>
+  !isMetricChart.value &&
+  (props.result.state === 'ready' || props.result.state === 'stale-data') &&
+    (props.result.series.length > 0 || props.result.rows.length > 0),
+);
+const effectiveRenderState = computed(() =>
+  props.renderState || resolveDashboardComponentRenderState({
+    configured: true,
+    rows: contentRows.value,
+    hasLastSuccess: hasChartData.value || contentRows.value.length > 0,
+    runtimeState: props.result.state,
+  }),
+);
+
+function buildBaseChartOption(container: RuntimeChartContainer) {
+  if (isTableChart.value || isMetricChart.value) return {};
+  return buildRuntimeChartOption({
+    spec: props.spec,
+    result: props.result,
+    container,
+    theme: props.theme,
+    formatValue: props.formatValue,
+    selection: props.selection,
+  });
+}
+
+const initialBaseChartOption = computed(() => buildBaseChartOption(chartPlotContainer.value));
+
+function buildPresentation(option: Record<string, any>) {
+  if (isTableChart.value || isMetricChart.value) {
+    return {
+      option,
+      sourceIndexMap: props.result.rows.map((_, index) => index),
+    };
+  }
+  if (!presentationConfig.value.enabled) {
+    return {
+      option,
+      sourceIndexMap: props.result.rows.map((_, index) => index),
+    };
+  }
+  const displayScale = Math.max(0.4, Math.min(1, presentationRenderScale.value));
+  const axisFontSize = Math.max(12, Math.min(16, Math.round(12 / displayScale)));
+  const labelFontSize = Math.max(12, Math.min(14, axisFontSize - 1));
+  return buildChartPresentationResult(option, {
+    mode: 'presentation',
+    textColor: tokens.value.text.primary,
+    fontWeight: presentationConfig.value.fontWeight ?? 650,
+    axisFontSize,
+    labelFontSize,
+    renderScale: displayScale,
+    logicalWidth: Number(chartPlotContainer.value.width) || 360,
+    logicalHeight: Number(chartPlotContainer.value.height) || 240,
+  });
+}
+
+const chartPresentation = computed(() =>
+  buildPresentation(initialBaseChartOption.value as Record<string, any>),
+);
+
+function suppressInternalChartTitle(option: Record<string, any>): Record<string, any> {
+  const title = option.title;
+  return {
+    ...option,
+    title: Array.isArray(title)
+      ? title.map((item) => ({ ...(item || {}), show: false }))
+      : { ...(title || {}), show: false },
+  };
+}
+
+const chartOption = computed(() =>
+  suppressInternalChartTitle(chartPresentation.value.option as Record<string, any>),
+);
+
+const hasCategoryNavigator = computed(() => {
+  const dataZoom = chartOption.value.dataZoom;
+  const items = Array.isArray(dataZoom) ? dataZoom : dataZoom ? [dataZoom] : [];
+  return items.some((item: any) => (
+    item?.id === DASHBOARD_CATEGORY_NAVIGATOR_ID && item?.type === 'slider'
+  ));
+});
+
+function serializableChartOption(value: unknown): unknown {
+  if (typeof value === 'function') return undefined;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => serializableChartOption(item))
+      .filter((item) => item !== undefined);
+  }
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).flatMap(([key, item]) => {
+      const next = serializableChartOption(item);
+      return next === undefined ? [] : [[key, next]];
+    }),
+  );
+}
+
+const serializedChartOption = computed(() => {
+  try {
+    return JSON.stringify(serializableChartOption(chartOption.value));
+  } catch {
+    return '{}';
+  }
+});
+
+const rootStyle = computed(() => ({
+  color: tokens.value.text.primary,
+  fontFamily: tokens.value.font.family,
+  '--runtime-surface-plot': tokens.value.surface.plot,
+  '--runtime-surface-tint': tokens.value.surface.tint,
+  '--runtime-text-primary': tokens.value.text.primary,
+  '--runtime-text-secondary': tokens.value.text.secondary,
+  '--runtime-border-divider': tokens.value.border.divider,
+  '--runtime-table-header-surface': tokens.value.table.headerBackground,
+  '--runtime-table-row-surface': tokens.value.table.rowBackground,
+  '--runtime-table-zebra-surface': tokens.value.table.zebraBackground,
+  '--runtime-table-border': tokens.value.table.border,
+  '--runtime-table-text': tokens.value.text.primary,
+  '--runtime-table-pagination-surface': tokens.value.table.zebraBackground,
+  '--runtime-title-font-size': `${runtimeTitleMetrics.value.fontSize}px`,
+  '--runtime-title-line-height': `${runtimeTitleMetrics.value.lineHeight}px`,
+  '--runtime-title-min-height': `${runtimeTitleMetrics.value.minHeight}px`,
+  '--runtime-title-height': `${runtimeTitleMetrics.value.height}px`,
+  '--runtime-title-padding': runtimeTitleMetrics.value.padding,
+  '--runtime-title-font-weight': runtimeTitleMetrics.value.fontWeight,
+}));
+
+function sourceIndexForParams(params: any) {
+  return resolvePresentationSourceIndex(chartPresentation.value.sourceIndexMap, params?.dataIndex);
+}
+
+function handleChartClick(params: unknown) {
+  const sourceIndex = sourceIndexForParams(params as any);
+  const row = sourceIndex >= 0 ? props.result.rows[sourceIndex] || null : null;
+  emit('chart-click', { params, row, sourceIndex });
+}
+</script>
+
+<style scoped>
+.runtime-chart-renderer-shell {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+}
+
+.runtime-chart-renderer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  align-items: stretch;
+  justify-content: stretch;
+  overflow: hidden;
+  color: var(--runtime-text-primary);
+  background: var(--runtime-surface-plot);
+}
+
+.runtime-chart-title {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  height: var(--runtime-title-height);
+  min-height: var(--runtime-title-min-height);
+  padding: var(--runtime-title-padding);
+  overflow: hidden;
+  color: var(--runtime-text-primary);
+  font-size: var(--runtime-title-font-size);
+  font-weight: var(--runtime-title-font-weight);
+  line-height: var(--runtime-title-line-height);
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.runtime-chart-plot {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--runtime-surface-plot);
+}
+
+.runtime-chart-echarts {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.runtime-chart-empty {
+  color: var(--runtime-text-secondary);
+  font-size: 13px;
+}
+
+.runtime-chart-table,
+.runtime-chart-plot :deep(.ant-table),
+.runtime-chart-plot :deep(.ant-table-container),
+.runtime-chart-plot :deep(.ant-table-content) {
+  width: 100%;
+  background: var(--runtime-table-row-surface);
+  color: var(--runtime-table-text);
+}
+
+.runtime-chart-plot :deep(.ant-table-wrapper) {
+  width: 100%;
+  height: 100%;
+}
+
+.runtime-chart-plot :deep(.ant-table-thead > tr > th) {
+  background: var(--runtime-table-header-surface);
+  color: var(--runtime-table-text);
+  border-color: var(--runtime-table-border);
+}
+
+.runtime-chart-plot :deep(.ant-table-tbody > tr > td) {
+  background: var(--runtime-table-row-surface);
+  color: var(--runtime-table-text);
+  border-color: var(--runtime-table-border);
+}
+
+.runtime-chart-plot :deep(.ant-table-tbody > tr:nth-child(even) > td) {
+  background: var(--runtime-table-zebra-surface);
+}
+
+.runtime-chart-plot :deep(.ant-table-tbody > tr.ant-table-row:hover > td) {
+  background: var(--runtime-table-zebra-surface);
+}
+
+.runtime-chart-plot :deep(.ant-pagination-item),
+.runtime-chart-plot :deep(.ant-pagination-prev .ant-pagination-item-link),
+.runtime-chart-plot :deep(.ant-pagination-next .ant-pagination-item-link) {
+  background: var(--runtime-table-pagination-surface);
+  border-color: var(--runtime-table-border);
+}
+
+.runtime-chart-plot :deep(.ant-pagination-item a),
+.runtime-chart-plot :deep(.ant-pagination-prev button),
+.runtime-chart-plot :deep(.ant-pagination-next button) {
+  color: var(--runtime-table-text);
+}
+
+.runtime-chart-plot :deep(.ant-pagination-item-active) {
+  background: var(--runtime-surface-tint);
+  border-color: var(--runtime-border-divider);
+}
+</style>

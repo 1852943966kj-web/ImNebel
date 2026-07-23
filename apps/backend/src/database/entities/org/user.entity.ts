@@ -20,6 +20,9 @@ export class UserEntity extends AppBaseEntity {
   @Column({ name: 'password_hash', type: 'varchar', length: 255, nullable: true, select: false })
   passwordHash!: string | null;
 
+  @Column({ name: 'initial_password', type: 'varchar', length: 128, nullable: true })
+  initialPassword!: string | null;
+
   @Column({ name: 'dept_id', type: 'bigint', nullable: true })
   deptId!: string | null;
 

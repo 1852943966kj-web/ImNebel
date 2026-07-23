@@ -7,11 +7,21 @@ export class CreateUserOwnerRelationDto {
   @IsString()
   ownerType!: string;
 
+  @IsOptional()
   @IsString()
-  ownerObjectCode!: string;
+  ownerObjectCode?: string;
 
+  @IsOptional()
   @IsString()
-  ownerObjectName!: string;
+  ownerObjectName?: string;
+
+  @IsOptional()
+  @IsString()
+  ownerCode?: string;
+
+  @IsOptional()
+  @IsString()
+  ownerName?: string;
 
   @IsOptional()
   @IsString()
@@ -20,4 +30,12 @@ export class CreateUserOwnerRelationDto {
   @IsOptional()
   @IsString()
   effectiveTo?: string;
+
+  @IsOptional()
+  @IsString()
+  validFrom?: string;
+
+  @IsOptional()
+  @IsString()
+  validTo?: string;
 }
