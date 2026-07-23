@@ -733,6 +733,12 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const resolvedBarMaxWidth = configuredBarMaxWidth === undefined
     ? automaticBarMaxWidth
     : Math.min(configuredBarMaxWidth, automaticBarMaxWidth);
+  const constrainedRightLabelWidth = isHorizontal
+    && resolvedLabelPosition === 'right'
+    && viewport.dataLabels.rightTextMaxWidth !== undefined
+    && viewport.dataLabels.rightTextMaxWidth < estimatedLabelWidth - 0.5
+    ? Math.max(1, viewport.dataLabels.rightTextMaxWidth)
+    : undefined;
   const verticalLabelTopClearance = !isHorizontal
     && showCartesianAxis
     && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
@@ -854,6 +860,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           : undefined,
         textBorderWidth: isHorizontal ? 2 : undefined,
         fontSize: dataLabelFontSize,
+        width: constrainedRightLabelWidth,
+        overflow: constrainedRightLabelWidth === undefined ? undefined : 'breakAll',
       },
     };
   };

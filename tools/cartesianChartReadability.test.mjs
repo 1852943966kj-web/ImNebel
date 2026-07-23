@@ -1325,6 +1325,31 @@ function overlappingLabelPairs(labels) {
   return pairs;
 }
 
+function collectComponentTextSpans(chart, mainType, componentIndex = 0) {
+  const model = chart.getModel().getComponent(mainType, componentIndex);
+  const view = model ? chart.getViewOfComponentModel(model) : null;
+  const textElements = new Set();
+  const spans = [];
+  view?.group?.traverse?.((element) => {
+    const textElement = element?.type === 'text' ? element : element?.getTextContent?.();
+    if (!textElement || textElements.has(textElement)) return;
+    textElements.add(textElement);
+    actualTextSpans(textElement).forEach((tspan) => {
+      spans.push({
+        text: String(tspan.style?.text ?? ''),
+        rect: transformedRect(tspan),
+      });
+    });
+  });
+  return spans;
+}
+
+function collectComponentRect(chart, mainType, componentIndex = 0) {
+  const model = chart.getModel().getComponent(mainType, componentIndex);
+  const view = model ? chart.getViewOfComponentModel(model) : null;
+  return view?.group ? transformedRect(view.group) : null;
+}
+
 function collectActualCartesianLabels(option, size, dataZoomRange) {
   option.animation = false;
   const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: size.width, height: size.height });
@@ -1376,7 +1401,12 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
         });
       }
     });
-    return { plotRect: { x: plotRect.x, y: plotRect.y, width: plotRect.width, height: plotRect.height }, labels };
+    return {
+      plotRect: { x: plotRect.x, y: plotRect.y, width: plotRect.width, height: plotRect.height },
+      labels,
+      categoryTextSpans: collectComponentTextSpans(chart, 'yAxis', 0),
+      navigatorRect: option.dataZoom?.length ? collectComponentRect(chart, 'dataZoom', 0) : null,
+    };
   } finally {
     chart.dispose();
   }
@@ -1734,6 +1764,109 @@ test('400x240 explicit right horizontal labels reserve a complete SVG text band'
     true,
     '右侧安全带必须覆盖完整标签宽度与 label distance',
   );
+});
+
+test('100x100 explicit right horizontal labels keep category identity separate from the vertical slider', () => {
+  const size = { width: 100, height: 100 };
+  const rows = Array.from({ length: 21 }, (_, index) => ({
+    category: `超长类目名称-${index + 1}`,
+    value: 99999999,
+  }));
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '销售额', decimalPlaces: 2, unitSuffix: '万元' }],
+      labelPosition: 'right',
+    },
+    rows,
+    renderTokens: tokens,
+    size,
+  });
+  const navigator = systemNavigator(option);
+
+  assert.equal(option.yAxis.data.length, rows.length, '类目轴必须保留全部源类目');
+  assert.equal(option.series.length, 1, '显式 right 修复不得删除源系列');
+  assert.equal(option.series[0].data.length, rows.length, '系列必须保留全部源值');
+  assert.equal(navigator.orient, 'vertical', '横条图必须保留 vertical slider');
+  assert.equal(
+    Number(navigator.endValue) - Number(navigator.startValue) + 1,
+    1,
+    'right 标签必须换行时，micro 横条图应把当前窗口降为一个完整可读类目',
+  );
+
+  const layoutFailures = [];
+  for (const range of [
+    { startValue: 0, endValue: 0, expectedIndex: 0 },
+    { startValue: rows.length - 1, endValue: rows.length - 1, expectedIndex: rows.length - 1 },
+  ]) {
+    const evidence = collectActualCartesianLabels(option, size, range);
+    const dataLabel = evidence.labels.find((label) => label.dataIndex === range.expectedIndex);
+    const visibleCategorySpans = evidence.categoryTextSpans.filter((span) => (
+      span.rect.x + span.rect.width > 0.5
+      && span.rect.x < size.width - 0.5
+      && span.rect.y + span.rect.height > 0.5
+      && span.rect.y < size.height - 0.5
+    ));
+    assert.equal(
+      evidence.plotRect.width > 0 && evidence.plotRect.height > 0,
+      true,
+      `首尾窗口都必须保留非空 plot: ${JSON.stringify({ range, grid: option.grid, plotRect: evidence.plotRect })}`,
+    );
+    assert.ok(evidence.navigatorRect, '真实 ECharts SSR 必须绘制 vertical slider');
+    assert.ok(dataLabel, `窗口必须渲染当前源数据标签: ${JSON.stringify(range)}`);
+    assert.equal(dataLabel.sourceText, '99,999,999.00万元', '当前格式化值必须保持完整');
+    assert.equal(dataLabel.paintedText.replaceAll('\n', ''), dataLabel.sourceText, 'micro 换行不得丢失格式化值文字');
+    const categoryText = evidence.categoryTextSpans.map((span) => span.text).join('');
+    assert.equal(categoryText, rows[range.expectedIndex].category, '当前类目身份文字必须保持完整');
+    const categorySpansInsideCanvas = evidence.categoryTextSpans.every((span) => (
+      span.rect.x >= -0.5
+      && span.rect.x + span.rect.width <= size.width + 0.5
+      && span.rect.y >= -0.5
+      && span.rect.y + span.rect.height <= size.height + 0.5
+    ));
+    if (visibleCategorySpans.length === 0 || !categorySpansInsideCanvas) {
+      layoutFailures.push({
+        type: 'category-outside-svg',
+        range,
+        grid: option.grid,
+        spans: evidence.categoryTextSpans,
+      });
+    }
+    if (
+      dataLabel.labelRect.x < -0.5
+      || dataLabel.labelRect.x + dataLabel.labelRect.width > size.width + 0.5
+      || dataLabel.labelRect.y < -0.5
+      || dataLabel.labelRect.y + dataLabel.labelRect.height > size.height + 0.5
+    ) {
+      layoutFailures.push({
+        type: 'data-label-outside-svg',
+        range,
+        grid: option.grid,
+        labelRect: dataLabel.labelRect,
+      });
+    }
+    const horizontalOverlap = Math.min(
+      dataLabel.labelRect.x + dataLabel.labelRect.width,
+      evidence.navigatorRect.x + evidence.navigatorRect.width,
+    ) - Math.max(dataLabel.labelRect.x, evidence.navigatorRect.x);
+    const verticalOverlap = Math.min(
+      dataLabel.labelRect.y + dataLabel.labelRect.height,
+      evidence.navigatorRect.y + evidence.navigatorRect.height,
+    ) - Math.max(dataLabel.labelRect.y, evidence.navigatorRect.y);
+    if (horizontalOverlap > 0.5 && verticalOverlap > 0.5) {
+      layoutFailures.push({
+        type: 'data-label-overlaps-slider',
+        range,
+        grid: option.grid,
+        labelRect: dataLabel.labelRect,
+        navigatorRect: evidence.navigatorRect,
+        horizontalOverlap,
+        verticalOverlap,
+      });
+    }
+  }
+  assert.deepEqual(layoutFailures, [], '类目身份与 right 数据标签必须分别位于 slider 外部的独立可读区域');
 });
 
 test('real SVG keeps every visible 163 horizontal-bar label inside the plot including zero values', () => {

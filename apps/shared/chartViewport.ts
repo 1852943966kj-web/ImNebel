@@ -80,6 +80,9 @@ export type ChartViewport = {
     mode: 'plain' | 'scroll';
     band: number;
   };
+  dataLabels: {
+    rightTextMaxWidth?: number;
+  };
   plotAreaRatio: number;
   mode: ChartAdaptiveMode;
   safePlot: {
@@ -113,20 +116,33 @@ function widestVisualLabel(axis: ChartViewportAxis | undefined, fontSize: number
   return Math.max(...labels.map((label) => estimateTextWidth(label, fontSize)), fontSize * 1.4);
 }
 
-function rightDataLabelReserve(
+type RightDataLabelMetrics = {
+  reserve: number;
+  textWidth: number;
+  distance: number;
+  measurementSafety: number;
+};
+
+function rightDataLabelMetrics(
   dataLabels: ChartViewportDataLabels,
   isHorizontalBar: boolean,
   scale: number,
-): number {
-  if (!isHorizontalBar || !dataLabels.visible || dataLabels.placement !== 'right') return 0;
+): RightDataLabelMetrics {
+  const empty = { reserve: 0, textWidth: 0, distance: 0, measurementSafety: 0 };
+  if (!isHorizontalBar || !dataLabels.visible || dataLabels.placement !== 'right') return empty;
   const labels = dataLabels.labels?.length ? dataLabels.labels : [];
-  if (labels.length === 0) return 0;
+  if (labels.length === 0) return empty;
   const fontSize = finitePositive(dataLabels.fontSize, 10) * scale;
-  const widestLabel = Math.max(...labels.map((label) => estimateTextWidth(label, fontSize)));
+  const textWidth = Math.max(...labels.map((label) => estimateTextWidth(label, fontSize)));
   const rawDistance = Number(dataLabels.distance);
   const distance = (Number.isFinite(rawDistance) ? Math.max(0, rawDistance) : 4) * scale;
   const measurementSafety = Math.max(2, fontSize * 0.5);
-  return widestLabel + measurementSafety + distance;
+  return {
+    reserve: textWidth + measurementSafety + distance,
+    textWidth,
+    distance,
+    measurementSafety,
+  };
 }
 
 function logicalPixels(visualPixels: number, scale: number): number {
@@ -279,18 +295,34 @@ function fitVerticalInsets(top: number, bottom: number, visualHeight: number, ed
   };
 }
 
-function fitHorizontalInsetsPreservingRightLabels(
-  left: number,
-  right: number,
-  visualWidth: number,
-) {
+function fitHorizontalInsetsWithRightLabelBand(input: {
+  left: number;
+  minimumLeft: number;
+  fixedRight: number;
+  requestedRightLabelBand: number;
+  verticalNavigatorBand: number;
+  visualWidth: number;
+}) {
+  const {
+    fixedRight,
+    requestedRightLabelBand,
+    verticalNavigatorBand,
+    visualWidth,
+  } = input;
   const minimumPlotWidth = Math.min(visualWidth * 0.5, Math.max(8, visualWidth * 0.08));
   const maximumInsets = Math.max(0, visualWidth - minimumPlotWidth);
-  if (left + right <= maximumInsets) return { left, right };
-  const fittedRight = Math.min(right, maximumInsets);
+  const fixedRightBands = Math.min(maximumInsets, fixedRight + verticalNavigatorBand);
+  const flexibleBudget = Math.max(0, maximumInsets - fixedRightBands);
+  const minimumLeft = Math.min(input.left, input.minimumLeft, flexibleBudget);
+  const rightLabelBand = Math.min(
+    requestedRightLabelBand,
+    Math.max(0, flexibleBudget - minimumLeft),
+  );
+  const remainingLeftBudget = Math.max(0, flexibleBudget - rightLabelBand);
   return {
-    left: Math.min(left, Math.max(0, maximumInsets - fittedRight)),
-    right: fittedRight,
+    left: Math.min(input.left, Math.max(minimumLeft, remainingLeftBudget)),
+    right: fixedRightBands + rightLabelBand,
+    rightLabelBand,
   };
 }
 
@@ -310,7 +342,8 @@ function resolveChartViewportWithAdaptiveLayout(
   const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
   const axisGap = compact ? 4 : 6;
   const isHorizontalBar = input.chartType === 'horizontalBar';
-  const externalRightLabelReserve = rightDataLabelReserve(input.dataLabels, isHorizontalBar, scale);
+  const rightLabelMetrics = rightDataLabelMetrics(input.dataLabels, isHorizontalBar, scale);
+  const externalRightLabelReserve = rightLabelMetrics.reserve;
   const legendVisible = Boolean(input.legend.visible && adaptiveLayout.legend.visible);
   const legendPosition = legendVisible ? adaptiveLayout.legend.position : 'none';
   const requestedLegendBand = legendVisible
@@ -344,15 +377,26 @@ function resolveChartViewportWithAdaptiveLayout(
     const categoryBandCap = Math.min(visualWidth * 0.31, 220);
     left = Math.min(categoryBandCap, leftLabelWidth + axisGap + edge);
   }
-  let right = edge
+  const minimumLeft = isHorizontalBar && leftAxis.visible && leftAxis.type === 'category'
+    ? Math.min(left, edge + axisGap + leftAxisFontSize)
+    : Math.min(left, edge);
+  const fixedRight = edge
     + (!isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
       && rightLabelWidth > 0
       ? rightLabelWidth + axisGap
       : 0)
-    + rightLegendBand
-    + externalRightLabelReserve;
+    + rightLegendBand;
+  let fittedExternalRightLabelReserve = externalRightLabelReserve;
+  let right = fixedRight + fittedExternalRightLabelReserve;
   if (externalRightLabelReserve > 0) {
-    ({ left, right } = fitHorizontalInsetsPreservingRightLabels(left, right, visualWidth));
+    ({ left, right, rightLabelBand: fittedExternalRightLabelReserve } = fitHorizontalInsetsWithRightLabelBand({
+      left,
+      minimumLeft,
+      fixedRight,
+      requestedRightLabelBand: externalRightLabelReserve,
+      verticalNavigatorBand: 0,
+      visualWidth,
+    }));
   }
   const initialPlotVisualWidth = Math.max(1, visualWidth - left - right);
 
@@ -397,6 +441,11 @@ function resolveChartViewportWithAdaptiveLayout(
   const rightBoundaryClearance = !isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
     ? rightLabelWidth + axisGap
     : 0;
+  const rightLabelNeedsWrapping = mode === 'micro'
+    && externalRightLabelReserve > fittedExternalRightLabelReserve + 0.5;
+  const minimumCategorySpan = rightLabelNeedsWrapping
+    ? Math.max(adaptiveLayout.navigator.minimumCategorySpan, plotVisualHeight)
+    : adaptiveLayout.navigator.minimumCategorySpan;
   const navigatorCandidate = navigation
     ? buildCategoryNavigator({
       chartType: input.chartType,
@@ -404,7 +453,7 @@ function resolveChartViewportWithAdaptiveLayout(
       plotWidth: plotVisualWidth,
       plotHeight: plotVisualHeight,
       longestValueLabelWidth: navigation.longestValueLabelWidth * scale,
-      minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+      minimumCategorySpan,
       leftBoundaryClearance,
       rightBoundaryClearance,
     })
@@ -426,11 +475,24 @@ function resolveChartViewportWithAdaptiveLayout(
     left = Math.min(categoryBandCap, wrappedLabelWidth + axisGap + edge);
   }
   const navigator = navigatorCandidate;
-  let finalRight = right + (
-    navigator.enabled && navigator.orientation === 'vertical' ? navigator.band : 0
-  );
+  const verticalNavigatorBand = navigator.enabled && navigator.orientation === 'vertical'
+    ? navigator.band
+    : 0;
+  let finalRight = right + verticalNavigatorBand;
   if (externalRightLabelReserve > 0) {
-    ({ left, right: finalRight } = fitHorizontalInsetsPreservingRightLabels(left, finalRight, visualWidth));
+    const verticalNavigatorClearance = verticalNavigatorBand > 0 ? 4 : 0;
+    ({
+      left,
+      right: finalRight,
+      rightLabelBand: fittedExternalRightLabelReserve,
+    } = fitHorizontalInsetsWithRightLabelBand({
+      left,
+      minimumLeft,
+      fixedRight,
+      requestedRightLabelBand: externalRightLabelReserve,
+      verticalNavigatorBand: verticalNavigatorBand + verticalNavigatorClearance,
+      visualWidth,
+    }));
   }
   let finalXLabelCount = navigator.enabled
     && navigator.orientation === 'horizontal'
@@ -532,6 +594,24 @@ function resolveChartViewportWithAdaptiveLayout(
         legendPosition === 'right' ? rightLegendBand : bottomLegendBand,
         scale,
       ),
+    },
+    dataLabels: {
+      ...(fittedExternalRightLabelReserve > 0
+        ? {
+            rightTextMaxWidth: logicalMeasurement(
+              Math.min(
+                rightLabelMetrics.textWidth,
+                Math.max(
+                  0,
+                  fittedExternalRightLabelReserve
+                    - rightLabelMetrics.distance
+                    - rightLabelMetrics.measurementSafety,
+                ),
+              ),
+              scale,
+            ),
+          }
+        : {}),
     },
     plotAreaRatio: (plotWidth * plotHeight) / (width * height),
     mode,
