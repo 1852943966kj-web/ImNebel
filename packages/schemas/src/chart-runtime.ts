@@ -110,7 +110,9 @@ export type ChartVisualSpec = {
   }>;
   bar?: {
     radius?: number;
-    maxWidth?: number;
+    maxWidth?: number | 'auto';
+    gapPercent?: number;
+    categoryGapPercent?: number;
     fillMode?: 'solid' | 'gradient' | 'glass';
   };
   line?: {
@@ -256,6 +258,18 @@ function optionalFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
+function optionalClampedNumber(value: unknown, minimum: number, maximum: number): number | undefined {
+  const number = optionalFiniteNumber(value);
+  return number === undefined ? undefined : Math.max(minimum, Math.min(maximum, number));
+}
+
+function optionalPercent(value: unknown, maximum: number): number | undefined {
+  const text = cleanText(value);
+  if (!text) return undefined;
+  const number = Number(text.endsWith('%') ? text.slice(0, -1).trim() : text);
+  return Number.isFinite(number) ? Math.max(0, Math.min(maximum, number)) : undefined;
+}
+
 function optionalBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
@@ -272,7 +286,16 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
   const rightYName = cleanText(viewConfig.rightYAxisName ?? customStyle.rightYAxisName) || undefined;
   const roundedBars = optionalBoolean(viewConfig.roundedBars ?? customStyle.roundedBars);
   const barRadius = optionalFiniteNumber(viewConfig.barRadius ?? customStyle.barRadius);
-  const barMaxWidth = optionalFiniteNumber(viewConfig.barMaxWidth ?? customStyle.barMaxWidth);
+  const rawBarMaxWidth = viewConfig.barMaxWidth ?? customStyle.barMaxWidth;
+  const barWidthMode = cleanText(viewConfig.barWidthMode ?? customStyle.barWidthMode).toLowerCase();
+  const barMaxWidth = barWidthMode === 'auto' || cleanText(rawBarMaxWidth).toLowerCase() === 'auto'
+    ? 'auto'
+    : optionalClampedNumber(rawBarMaxWidth, 8, 96);
+  const barGapPercent = optionalPercent(viewConfig.barGap ?? customStyle.barGap, 100);
+  const barCategoryGapPercent = optionalPercent(
+    viewConfig.barCategoryGap ?? customStyle.barCategoryGap,
+    80,
+  );
   const lineSmooth = optionalBoolean(viewConfig.lineSmooth ?? customStyle.lineSmooth);
   const visual: ChartVisualSpec = {
     themeRole: 'panel',
@@ -291,6 +314,8 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
     bar: {
       radius: barRadius,
       maxWidth: barMaxWidth,
+      gapPercent: barGapPercent,
+      categoryGapPercent: barCategoryGapPercent,
       fillMode: cleanText(viewConfig.barFillMode ?? customStyle.barFillMode) === 'glass'
         ? 'glass'
         : cleanText(viewConfig.barFillMode ?? customStyle.barFillMode) === 'solid'

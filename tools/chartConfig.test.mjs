@@ -24,6 +24,19 @@ const {
   buildDashboardChartOption,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
 
+const adaptiveOutfile = new URL('chartAdaptiveLayout.mjs', outdir);
+await build({
+  entryPoints: ['apps/shared/chartAdaptiveLayout.ts'],
+  outfile: fileURLToPath(adaptiveOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { resolveChartAdaptiveLayout } = await import(
+  pathToFileURL(fileURLToPath(adaptiveOutfile)).href
+);
+
 const runtimeOutfile = new URL('chartRuntimeOption.mjs', outdir);
 await build({
   entryPoints: ['apps/shared/chartRuntimeOption.ts'],
@@ -245,6 +258,132 @@ for (const chartType of ['bar', 'combo']) {
   assert.equal(sixCategoryOption.xAxis.data.length, 6);
   assert.equal(sixCategoryOption.series.every((series) => series.data.length === 6), true);
 }
+
+function geometryOption({
+  chartType = 'bar',
+  categories,
+  width,
+  height,
+  seriesCount = 1,
+  barWidthMode,
+  barMaxWidth,
+}) {
+  const rows = Array.from({ length: categories }, (_, index) => ({
+    category: `C${index + 1}`,
+    ...Object.fromEntries(Array.from({ length: seriesCount }, (_unused, seriesIndex) => [
+      `value${seriesIndex + 1}`,
+      (index + 1) * (seriesIndex + 2),
+    ])),
+  }));
+  const customStyle = barMaxWidth === undefined ? {} : { barMaxWidth };
+  return buildAxisChartOption({
+    config: {
+      chartType,
+      xField: ['category'],
+      yFields: Array.from({ length: seriesCount }, (_unused, index) => ({ field: `value${index + 1}` })),
+      barGap: '12%',
+      barCategoryGap: '8%',
+      barWidthMode,
+      customStyle,
+    },
+    rows,
+    size: { width, height },
+  });
+}
+
+function expectedAutomaticBarWidth(option, {
+  chartType,
+  categories,
+  width,
+  height,
+  seriesCount,
+}) {
+  const plotWidth = width - option.grid.left - option.grid.right;
+  const plotHeight = height - option.grid.top - option.grid.bottom;
+  const visibleCategoryCount = option.dataZoom?.[0]
+    ? option.dataZoom[0].endValue - option.dataZoom[0].startValue + 1
+    : categories;
+  const adaptive = resolveChartAdaptiveLayout({
+    chartType,
+    categoryAxis: chartType === 'horizontalBar' ? 'y' : 'x',
+    visualWidth: width,
+    visualHeight: height,
+    plotWidth,
+    plotHeight,
+    categoryCount: categories,
+    seriesCount,
+    longestCategoryWidth: 0,
+    longestValueLabelWidth: 0,
+  });
+  const categoryPlotSpan = chartType === 'horizontalBar' ? plotHeight : plotWidth;
+  const slotWidth = categoryPlotSpan / Math.max(1, visibleCategoryCount);
+  const groupWidth = slotWidth * adaptive.bar.targetOccupancy;
+  return Math.max(adaptive.bar.minimumWidth, groupWidth / Math.max(1, seriesCount));
+}
+
+const wideSixGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 1 });
+const mediumTwentyOneGeometry = geometryOption({ categories: 21, width: 560, height: 360, seriesCount: 1 });
+const narrowHorizontalGeometry = geometryOption({
+  chartType: 'horizontalBar',
+  categories: 163,
+  width: 180,
+  height: 128,
+  seriesCount: 1,
+});
+for (const [option, axisKey, count] of [
+  [wideSixGeometry, 'xAxis', 6],
+  [mediumTwentyOneGeometry, 'xAxis', 21],
+  [narrowHorizontalGeometry, 'yAxis', 163],
+]) {
+  assert.equal(option[axisKey].data.length, count, '自适应柱宽不得裁剪类目源数组');
+  assert.equal(option.series.every((series) => series.data.length === count), true, '自适应柱宽不得裁剪系列源数组');
+  assert.equal(Number.isFinite(option.series[0].barMaxWidth), true);
+  assert.equal(option.series[0].barGap, '12%');
+  assert.equal(option.series[0].barCategoryGap, '8%');
+}
+const wideExpectedAutoWidth = expectedAutomaticBarWidth(wideSixGeometry, {
+  chartType: 'bar', categories: 6, width: 960, height: 420, seriesCount: 1,
+});
+const mediumExpectedAutoWidth = expectedAutomaticBarWidth(mediumTwentyOneGeometry, {
+  chartType: 'bar', categories: 21, width: 560, height: 360, seriesCount: 1,
+});
+const narrowExpectedAutoWidth = expectedAutomaticBarWidth(narrowHorizontalGeometry, {
+  chartType: 'horizontalBar', categories: 163, width: 180, height: 128, seriesCount: 1,
+});
+assert.equal(Math.abs(wideSixGeometry.series[0].barMaxWidth - wideExpectedAutoWidth) < 1e-9, true);
+assert.equal(Math.abs(mediumTwentyOneGeometry.series[0].barMaxWidth - mediumExpectedAutoWidth) < 1e-9, true);
+assert.equal(Math.abs(narrowHorizontalGeometry.series[0].barMaxWidth - narrowExpectedAutoWidth) < 1e-9, true);
+assert.equal(wideSixGeometry.series[0].barMaxWidth > 44, true, '6 类目宽图不应继续固定为 44px');
+assert.notEqual(wideSixGeometry.series[0].barMaxWidth, mediumTwentyOneGeometry.series[0].barMaxWidth);
+
+const fixedTwentyFourGeometry = geometryOption({
+  categories: 6,
+  width: 960,
+  height: 420,
+  seriesCount: 1,
+  barWidthMode: 'fixed',
+  barMaxWidth: 24,
+});
+assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= 24, true);
+assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= wideSixGeometry.series[0].barMaxWidth, true);
+
+const twoSeriesGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 2 });
+assert.equal(twoSeriesGeometry.series.every((series) => series.barMaxWidth === twoSeriesGeometry.series[0].barMaxWidth), true);
+assert.equal(twoSeriesGeometry.series[0].barMaxWidth < wideSixGeometry.series[0].barMaxWidth, true);
+
+const nonBarSeries = buildAxisChartOption({
+  config: {
+    chartType: 'line',
+    xField: ['category'],
+    yFields: [{ field: 'value' }],
+    barGap: '12%',
+    barCategoryGap: '8%',
+  },
+  rows: [{ category: 'A', value: 1 }],
+  size: { width: 360, height: 240 },
+}).series[0];
+assert.equal(nonBarSeries.barGap, undefined);
+assert.equal(nonBarSeries.barCategoryGap, undefined);
 
 assert.doesNotMatch(
   JSON.stringify(denseAdaptiveCombo),
@@ -690,7 +829,7 @@ const option = buildAxisChartOption({
 });
 
 assert.equal(option.series[0].type, 'bar');
-assert.equal(option.series[0].barGap, '-45%');
+assert.equal(option.series[0].barGap, '0%');
 assert.equal(option.series[0].barCategoryGap, '28%');
 assert.equal(option.series[1].type, 'line');
 assert.equal(option.series[1].yAxisIndex, 1);
@@ -819,7 +958,7 @@ const ratioOption = buildAxisChartOption({
   ],
 });
 
-assert.equal(ratioOption.series[0].barGap, '-100%');
+assert.equal(ratioOption.series[0].barGap, '0%');
 assert.equal(ratioOption.series[0].barCategoryGap, '24%');
 assert.equal(ratioOption.series[0].itemStyle.opacity, 0.55);
 assert.equal(ratioOption.series[1].itemStyle.opacity, 0.7);

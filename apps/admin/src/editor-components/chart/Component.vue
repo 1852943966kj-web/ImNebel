@@ -175,6 +175,9 @@ function mergeChartVisual(...layers: Array<Partial<ChartVisualSpec> | undefined>
 
 function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, any>): Partial<ChartVisualSpec> {
   const visual: Partial<ChartVisualSpec> = {};
+  const customStyle = viewConfig.customStyle && typeof viewConfig.customStyle === 'object'
+    ? viewConfig.customStyle as Record<string, any>
+    : {};
   if (hasOwn(viewConfig, 'showLabel')) {
     const visible = resolveChartLabelVisibility(viewConfig.showLabel);
     visual.showLabel = visible;
@@ -204,9 +207,36 @@ function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, any>): 
     visual.axis = { ...(visual.axis || {}), softenAxis };
   }
   if (hasOwn(viewConfig, 'roundedBars')) visual.roundedBars = viewConfig.roundedBars !== false;
-  if (hasOwn(viewConfig, 'barRadius')) {
-    const radius = Number(viewConfig.barRadius);
-    if (Number.isFinite(radius)) visual.bar = { ...(visual.bar || {}), radius };
+  const barRadiusText = String(viewConfig.barRadius ?? customStyle.barRadius ?? '').trim();
+  const barRadius = Number(barRadiusText);
+  if (barRadiusText && Number.isFinite(barRadius)) {
+    visual.bar = { ...(visual.bar || {}), radius: Math.max(0, barRadius) };
+  }
+  const barGapText = String(viewConfig.barGap ?? customStyle.barGap ?? '').trim();
+  const barGap = Number(barGapText.replace('%', ''));
+  if (barGapText && Number.isFinite(barGap)) {
+    visual.bar = { ...(visual.bar || {}), gapPercent: Math.max(0, Math.min(100, barGap)) };
+  }
+  const barCategoryGapText = String(
+    viewConfig.barCategoryGap ?? customStyle.barCategoryGap ?? '',
+  ).trim();
+  const barCategoryGap = Number(barCategoryGapText.replace('%', ''));
+  if (barCategoryGapText && Number.isFinite(barCategoryGap)) {
+    visual.bar = {
+      ...(visual.bar || {}),
+      categoryGapPercent: Math.max(0, Math.min(80, barCategoryGap)),
+    };
+  }
+  const barWidthMode = String(viewConfig.barWidthMode ?? customStyle.barWidthMode ?? '').trim();
+  const barMaxWidth = Number(viewConfig.barMaxWidth ?? customStyle.barMaxWidth);
+  if (barWidthMode === 'auto') {
+    visual.bar = { ...(visual.bar || {}), maxWidth: 'auto' };
+  } else if (Number.isFinite(barMaxWidth)) {
+    visual.bar = { ...(visual.bar || {}), maxWidth: Math.max(8, Math.min(96, barMaxWidth)) };
+  }
+  const barFillMode = String(viewConfig.barFillMode ?? customStyle.barFillMode ?? '').trim();
+  if (barFillMode === 'solid' || barFillMode === 'gradient' || barFillMode === 'glass') {
+    visual.bar = { ...(visual.bar || {}), fillMode: barFillMode };
   }
   if (hasOwn(viewConfig, 'lineSmooth')) {
     const smooth = viewConfig.lineSmooth !== false;

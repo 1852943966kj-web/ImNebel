@@ -78,12 +78,20 @@
               <a-select-option v-for="f in effectiveYFields" :key="fieldCode(f)" :value="fieldCode(f)">{{ fieldLabel(fieldCode(f)) }}</a-select-option>
             </a-select>
           </a-form-item>
-          <a-form-item v-if="vc.chartType === 'bar' || vc.chartType === 'combo'" label="柱形间距">
-            <a-space direction="vertical" style="width:100%">
-              <a-input-number :value="percentToNumber(vc.barGap, 30)" :min="-100" :max="100" addon-after="%" style="width:100%" @change="setBarGapPercent" />
+          <template v-if="['bar', 'horizontalBar', 'combo'].includes(vc.chartType)">
+            <a-form-item label="类目组间距">
               <a-input-number :value="percentToNumber(vc.barCategoryGap, 20)" :min="0" :max="80" addon-after="%" style="width:100%" @change="setBarCategoryGapPercent" />
-            </a-space>
-          </a-form-item>
+            </a-form-item>
+            <a-form-item label="组内系列间距">
+              <a-input-number :value="percentToNumber(vc.barGap, 30)" :min="0" :max="100" addon-after="%" style="width:100%" @change="setBarGapPercent" />
+            </a-form-item>
+            <a-form-item label="柱宽模式">
+              <a-segmented v-model:value="barWidthMode" :options="barWidthModeOptions" block />
+            </a-form-item>
+            <a-form-item v-if="barWidthMode === 'fixed'" label="最大柱宽">
+              <a-input-number :value="barFixedWidth" :min="8" :max="96" addon-after="px" style="width:100%" @change="setBarFixedWidth" />
+            </a-form-item>
+          </template>
         </a-form>
       </a-collapse-panel>
 
@@ -629,11 +637,55 @@ function setPercentConfig(key: 'barGap' | 'barCategoryGap', value: unknown, min:
 }
 
 function setBarGapPercent(value: unknown) {
-  setPercentConfig('barGap', value, -100, 100);
+  setPercentConfig('barGap', value, 0, 100);
 }
 
 function setBarCategoryGapPercent(value: unknown) {
   setPercentConfig('barCategoryGap', value, 0, 80);
+}
+
+const barWidthModeOptions = [
+  { value: "auto", label: "自动" },
+  { value: "fixed", label: "固定" },
+];
+
+const barWidthMode = computed<'auto' | 'fixed'>({
+  get() {
+    const explicitMode = (vc.value as any).barWidthMode;
+    if (explicitMode === 'auto' || explicitMode === 'fixed') return explicitMode;
+    const configuredWidth = Number((vc.value as any).customStyle?.barMaxWidth);
+    return Number.isFinite(configuredWidth) ? 'fixed' : 'auto';
+  },
+  set(mode) {
+    const viewConfig = vc.value as any;
+    viewConfig.customStyle = { ...(viewConfig.customStyle || {}) };
+    viewConfig.barWidthMode = mode;
+    if (mode === 'auto') {
+      delete viewConfig.customStyle.barMaxWidth;
+    } else {
+      const configuredWidth = Number(viewConfig.customStyle.barMaxWidth);
+      viewConfig.customStyle.barMaxWidth = Number.isFinite(configuredWidth)
+        ? Math.max(8, Math.min(96, configuredWidth))
+        : 24;
+    }
+    onChange();
+  },
+});
+
+const barFixedWidth = computed(() => {
+  const configuredWidth = Number((vc.value as any).customStyle?.barMaxWidth);
+  return Number.isFinite(configuredWidth) ? Math.max(8, Math.min(96, configuredWidth)) : 24;
+});
+
+function setBarFixedWidth(value: unknown) {
+  const viewConfig = vc.value as any;
+  const numeric = Number(value);
+  viewConfig.customStyle = { ...(viewConfig.customStyle || {}) };
+  viewConfig.barWidthMode = 'fixed';
+  viewConfig.customStyle.barMaxWidth = Number.isFinite(numeric)
+    ? Math.max(8, Math.min(96, numeric))
+    : 24;
+  onChange();
 }
 
 

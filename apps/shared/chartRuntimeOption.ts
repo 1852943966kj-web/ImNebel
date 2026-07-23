@@ -47,6 +47,17 @@ function measuresForIds(
     .filter((measure): measure is LegacyChartMeasure => Boolean(measure));
 }
 
+function clampedFiniteNumber(value: unknown, minimum: number, maximum: number): number | undefined {
+  if (value === undefined || value === null || String(value).trim() === '') return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(minimum, Math.min(maximum, number)) : undefined;
+}
+
+function percentString(value: unknown, maximum: number): string | undefined {
+  const number = clampedFiniteNumber(value, 0, maximum);
+  return number === undefined ? undefined : `${number}%`;
+}
+
 export type RuntimeChartSelection = {
   field: string;
   value: unknown;
@@ -149,7 +160,20 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   }
   const visual = spec.visual || {};
   const visualCustomStyle: Record<string, unknown> = {};
-  if (visual.bar?.radius !== undefined) visualCustomStyle.barRadius = visual.bar.radius;
+  const barRadius = clampedFiniteNumber(visual.bar?.radius, 0, Number.MAX_SAFE_INTEGER);
+  if (barRadius !== undefined) visualCustomStyle.barRadius = barRadius;
+  const barMaxWidth = visual.bar?.maxWidth === 'auto'
+    ? undefined
+    : clampedFiniteNumber(visual.bar?.maxWidth, 8, 96);
+  if (barMaxWidth !== undefined) visualCustomStyle.barMaxWidth = barMaxWidth;
+  if (visual.bar?.fillMode === 'solid' || visual.bar?.fillMode === 'gradient' || visual.bar?.fillMode === 'glass') {
+    visualCustomStyle.barFillMode = visual.bar.fillMode;
+  }
+  const barWidthMode = visual.bar?.maxWidth === 'auto'
+    ? 'auto'
+    : barMaxWidth !== undefined
+      ? 'fixed'
+      : undefined;
   const nestedLabelVisibility = visual.label?.visible;
   const showLabel = resolveChartLabelVisibility(
     nestedLabelVisibility === undefined ? visual.showLabel : nestedLabelVisibility,
@@ -166,6 +190,9 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     lineMeasures: measuresForIds(spec.encodings.line, measuresById),
     showLabel,
     labelPosition,
+    barGap: percentString(visual.bar?.gapPercent, 100),
+    barCategoryGap: percentString(visual.bar?.categoryGapPercent, 80),
+    barWidthMode,
     showXAxisLabels: true,
     xAxisName: visual.axis?.xName,
     leftYAxisName: visual.axis?.leftYName,

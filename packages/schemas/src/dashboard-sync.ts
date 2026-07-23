@@ -602,6 +602,7 @@ function analysisVisualDefaults(
     "gaugePercentLabel",
     "barGap",
     "barCategoryGap",
+    "barWidthMode",
     "xAxisName",
     "leftYAxisName",
     "rightYAxisName",

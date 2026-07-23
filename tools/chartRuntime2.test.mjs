@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import ts from 'typescript';
@@ -118,6 +118,118 @@ const ratioLegacyConfig = runtimeSpecToLegacyChartConfig(ratioSpec);
 assert.equal(ratioLegacyConfig.xAxisName, '店铺');
 assert.equal(ratioLegacyConfig.leftYAxisName, '销售额（元）');
 assert.equal(ratioLegacyConfig.rightYAxisName, '完成率（%）');
+
+const migratedBarGeometrySpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'legacy-bar-geometry',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    barGap: '12%',
+    barCategoryGap: '8%',
+    barWidthMode: 'fixed',
+    customStyle: { barMaxWidth: 72 },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(migratedBarGeometrySpec.visual.bar.gapPercent, 12);
+assert.equal(migratedBarGeometrySpec.visual.bar.categoryGapPercent, 8);
+assert.equal(migratedBarGeometrySpec.visual.bar.maxWidth, 72);
+
+const legacyBarGeometryConfig = runtimeSpecToLegacyChartConfig({
+  ...migratedBarGeometrySpec,
+  visual: {
+    ...migratedBarGeometrySpec.visual,
+    bar: {
+      radius: 6,
+      maxWidth: 72,
+      gapPercent: 12,
+      categoryGapPercent: 8,
+      fillMode: 'glass',
+    },
+  },
+});
+assert.equal(legacyBarGeometryConfig.barGap, '12%');
+assert.equal(legacyBarGeometryConfig.barCategoryGap, '8%');
+assert.equal(legacyBarGeometryConfig.barWidthMode, 'fixed');
+assert.equal(legacyBarGeometryConfig.customStyle.barMaxWidth, 72);
+assert.equal(legacyBarGeometryConfig.customStyle.barRadius, 6);
+assert.equal(legacyBarGeometryConfig.customStyle.barFillMode, 'glass');
+
+const automaticBarGeometryConfig = runtimeSpecToLegacyChartConfig({
+  ...migratedBarGeometrySpec,
+  visual: {
+    ...migratedBarGeometrySpec.visual,
+    bar: { ...migratedBarGeometrySpec.visual.bar, maxWidth: 'auto' },
+  },
+});
+assert.equal(automaticBarGeometryConfig.barWidthMode, 'auto');
+assert.equal(automaticBarGeometryConfig.customStyle?.barMaxWidth, undefined);
+
+for (const [barGap, categoryGap, expectedGap, expectedCategoryGap] of [
+  ['-45%', '-100%', 0, 0],
+  ['140%', '95%', 100, 80],
+]) {
+  const boundarySpec = runtime.migrateLegacyChartConfigToSpec({
+    chartId: `bar-geometry-${barGap}-${categoryGap}`,
+    viewConfig: {
+      chartType: 'bar',
+      xField: ['月份'],
+      yFields: [{ field: '销售额', aggregation: 'SUM' }],
+      barGap,
+      barCategoryGap: categoryGap,
+    },
+    dataSource: { kind: 'analysis', analysisTableId: '20' },
+  });
+  assert.equal(boundarySpec.visual.bar.gapPercent, expectedGap);
+  assert.equal(boundarySpec.visual.bar.categoryGapPercent, expectedCategoryGap);
+}
+
+const invalidBarGeometrySpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'invalid-bar-geometry',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    barGap: 'Infinity%',
+    barCategoryGap: 'not-a-percent',
+    customStyle: { barMaxWidth: Number.POSITIVE_INFINITY },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(invalidBarGeometrySpec.visual.bar.gapPercent, undefined);
+assert.equal(invalidBarGeometrySpec.visual.bar.categoryGapPercent, undefined);
+assert.equal(invalidBarGeometrySpec.visual.bar.maxWidth, undefined);
+assert.doesNotMatch(JSON.stringify(invalidBarGeometrySpec), /Infinity|NaN/);
+
+const clampedLegacyGeometry = runtimeSpecToLegacyChartConfig({
+  ...migratedBarGeometrySpec,
+  visual: {
+    ...migratedBarGeometrySpec.visual,
+    bar: {
+      ...migratedBarGeometrySpec.visual.bar,
+      gapPercent: -25,
+      categoryGapPercent: 120,
+      maxWidth: Number.POSITIVE_INFINITY,
+    },
+  },
+});
+assert.equal(clampedLegacyGeometry.barGap, '0%');
+assert.equal(clampedLegacyGeometry.barCategoryGap, '80%');
+assert.equal(clampedLegacyGeometry.customStyle?.barMaxWidth, undefined);
+assert.doesNotMatch(JSON.stringify(clampedLegacyGeometry), /Infinity|NaN/);
+
+const blankLegacyGeometry = runtimeSpecToLegacyChartConfig({
+  ...migratedBarGeometrySpec,
+  visual: {
+    ...migratedBarGeometrySpec.visual,
+    bar: { gapPercent: null, categoryGapPercent: '', maxWidth: null },
+  },
+});
+assert.equal(blankLegacyGeometry.barGap, undefined);
+assert.equal(blankLegacyGeometry.barCategoryGap, undefined);
+assert.equal(blankLegacyGeometry.barWidthMode, undefined);
+assert.equal(blankLegacyGeometry.customStyle, undefined);
 
 function migrateSingleRatioMeasure(overrides = {}) {
   return runtime.migrateLegacyChartConfigToSpec({
@@ -642,6 +754,28 @@ assert.equal(typedVisualSpec.visual.bar.radius, 8);
 assert.equal(typedVisualSpec.visual.line.smooth, true);
 assert.equal(typedVisualSpec.visual.themeRole, 'panel');
 assert.equal(typedVisualSpec.visual.showLabel, true, '旧版 showLabel 仍需保留，避免现有渲染链断裂');
+
+const [chartAttrSource, chartComponentSource] = await Promise.all([
+  readFile('apps/admin/src/editor-components/chart/Attr.vue', 'utf8'),
+  readFile('apps/admin/src/editor-components/chart/Component.vue', 'utf8'),
+]);
+assert.match(chartAttrSource, /类目组间距/);
+assert.match(chartAttrSource, /组内系列间距/);
+assert.match(chartAttrSource, /柱宽模式/);
+assert.match(chartAttrSource, /value:\s*["']auto["'][\s\S]*label:\s*["']自动["']/);
+assert.match(chartAttrSource, /value:\s*["']fixed["'][\s\S]*label:\s*["']固定["']/);
+assert.match(chartAttrSource, /barWidthMode\s*===\s*["']fixed["']/);
+assert.match(chartAttrSource, /:min=["']0["'][^>]*:max=["']100["'][^>]*@change=["']setBarGapPercent["']/);
+assert.match(chartAttrSource, /:min=["']0["'][^>]*:max=["']80["'][^>]*@change=["']setBarCategoryGapPercent["']/);
+assert.match(chartAttrSource, /:min=["']8["'][^>]*:max=["']96["'][^>]*addon-after=["']px["']/);
+assert.doesNotMatch(chartAttrSource, /@change=["']setBarGapPercent["'][\s\S]{0,160}:min=["']-100["']/);
+assert.match(chartComponentSource, /gapPercent/);
+assert.match(chartComponentSource, /categoryGapPercent/);
+assert.match(chartComponentSource, /maxWidth/);
+assert.match(chartComponentSource, /if \(barRadiusText && Number\.isFinite\(barRadius\)\)/);
+assert.match(chartComponentSource, /if \(barGapText && Number\.isFinite\(barGap\)\)/);
+assert.match(chartComponentSource, /if \(barCategoryGapText && Number\.isFinite\(barCategoryGap\)\)/);
+assert.match(chartComponentSource, /if \(layer\.bar\) merged\.bar = \{ \.\.\.\(merged\.bar \|\| \{\}\), \.\.\.layer\.bar \}/);
 
 const nestedVisualOnlySpec = {
   ...typedVisualSpec,

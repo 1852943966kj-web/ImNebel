@@ -1,4 +1,5 @@
 import { buildResponsiveGaugeOption } from './gaugeDisplay';
+import { resolveChartAdaptiveLayout } from './chartAdaptiveLayout';
 import { resolveChartViewport } from './chartViewport';
 import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
 
@@ -31,6 +32,7 @@ export type ChartViewConfigLike = {
   lineSmooth?: boolean;
   barGap?: string;
   barCategoryGap?: string;
+  barWidthMode?: 'auto' | 'fixed';
   labelPosition?: string;
   showXAxisLabels?: boolean;
   gaugeDisplayMode?: 'value' | 'percent' | 'both';
@@ -147,6 +149,13 @@ function normalizedOptionalText(value: unknown): string | undefined {
   return text || undefined;
 }
 
+function normalizedPercentString(value: unknown, maximum: number, fallback: number): string {
+  const text = String(value ?? '').trim();
+  const numeric = Number(text.endsWith('%') ? text.slice(0, -1).trim() : text);
+  const resolved = Number.isFinite(numeric) ? Math.max(0, Math.min(maximum, numeric)) : fallback;
+  return `${resolved}%`;
+}
+
 export function normalizeMeasure(input: ChartMeasure | string | undefined | null): ChartMeasure | null {
   if (!input) return null;
   if (typeof input === 'string') {
@@ -254,6 +263,7 @@ export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): Normali
     'lineSmooth',
     'barGap',
     'barCategoryGap',
+    'barWidthMode',
     'labelPosition',
     'showXAxisLabels',
     'gaugeDisplayMode',
@@ -281,8 +291,8 @@ export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): Normali
     yFields,
     barMeasures,
     lineMeasures,
-    barGap: raw.barGap ?? '30%',
-    barCategoryGap: raw.barCategoryGap ?? '20%',
+    barGap: normalizedPercentString(raw.barGap, 100, 30),
+    barCategoryGap: normalizedPercentString(raw.barCategoryGap, 80, 20),
   };
 }
 
@@ -661,6 +671,35 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     },
   });
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || rows.length);
+  const barSeriesCount = Math.max(1, seriesRoles.filter((role) => role.type === 'bar').length);
+  const adaptive = resolveChartAdaptiveLayout({
+    chartType: config.chartType,
+    categoryAxis: isHorizontal ? 'y' : 'x',
+    visualWidth: size.width,
+    visualHeight: size.height,
+    plotWidth: viewport.safePlot.width,
+    plotHeight: viewport.safePlot.height,
+    categoryCount: rows.length,
+    seriesCount: seriesRoles.length,
+    longestCategoryWidth,
+    longestValueLabelWidth: estimatedLabelWidth,
+  });
+  const categoryPlotSpan = isHorizontal ? viewport.safePlot.height : viewport.safePlot.width;
+  const slotWidth = categoryPlotSpan / visibleCategoryCount;
+  const groupWidth = slotWidth * adaptive.bar.targetOccupancy;
+  const automaticBarMaxWidth = Math.max(
+    adaptive.bar.minimumWidth,
+    groupWidth / barSeriesCount,
+  );
+  const rawConfiguredBarMaxWidth = config.barWidthMode === 'auto'
+    ? undefined
+    : normalizedOptionalFiniteNumber(customStyle.barMaxWidth ?? barToken?.maxWidth);
+  const configuredBarMaxWidth = rawConfiguredBarMaxWidth === undefined
+    ? undefined
+    : Math.max(8, Math.min(96, rawConfiguredBarMaxWidth));
+  const resolvedBarMaxWidth = configuredBarMaxWidth === undefined
+    ? automaticBarMaxWidth
+    : Math.min(configuredBarMaxWidth, automaticBarMaxWidth);
   const verticalLabelTopClearance = !isHorizontal
     && showCartesianAxis
     && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
@@ -713,7 +752,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       yAxisIndex,
       barGap: type === 'bar' ? config.barGap : undefined,
       barCategoryGap: type === 'bar' ? config.barCategoryGap : undefined,
-      barMaxWidth: type === 'bar' ? (barToken?.maxWidth ?? (size.compact ? 28 : 44)) : undefined,
+      barMaxWidth: type === 'bar' ? resolvedBarMaxWidth : undefined,
       lineStyle: type === 'line' ? {
         color: themedSeriesColor,
         width: config.line?.width ?? lineToken?.width ?? 2,
