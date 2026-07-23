@@ -458,7 +458,7 @@ function normalizeLabelPosition(chartType: string, rawPosition: unknown): string
   const raw = String(rawPosition || 'auto');
   const position = raw === 'none' && requiresVisibleCartesianLabels(chartType) ? 'auto' : raw;
   if (position === 'none') return position;
-  if (position === 'auto') return chartType === 'horizontalBar' ? 'inside' : 'top';
+  if (position === 'auto') return chartType === 'horizontalBar' ? 'auto' : 'top';
   if (chartType === 'horizontalBar' && (position === 'top' || position === 'bottom')) return 'inside';
   return position;
 }
@@ -561,12 +561,16 @@ function buildLabelLayout(input: {
   type: 'bar' | 'line';
   orientation: 'horizontal' | 'vertical';
   solver: ReturnType<typeof createCartesianLabelLayoutSolver>;
+  values: unknown[];
+  distance: number;
 }) {
   if (!input.visible) return { hideOverlap: false };
   return input.solver.layoutForSeries({
     seriesIndex: input.seriesIndex,
     type: input.type,
     orientation: input.orientation,
+    values: input.values,
+    labelDistance: input.distance,
   });
 }
 
@@ -631,11 +635,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     ...categories.map((text) => estimateCartesianLabelTextWidth(text, axisFontSize)),
   );
   const resolvedLabelPosition = normalizeLabelPosition(config.chartType, config.labelPosition);
-  const viewportLabelPlacement: 'above' | 'inside' | 'right' = resolvedLabelPosition === 'right'
-    ? 'right'
-    : resolvedLabelPosition === 'inside' || resolvedLabelPosition === 'insideRight' || resolvedLabelPosition === 'bottom'
-      ? 'inside'
-      : 'above';
+  const viewportLabelPlacement: 'above' | 'inside' | 'right' = isHorizontal && resolvedLabelPosition === 'auto'
+    ? 'inside'
+    : resolvedLabelPosition === 'right'
+      ? 'right'
+      : resolvedLabelPosition === 'inside' || resolvedLabelPosition === 'insideRight' || resolvedLabelPosition === 'bottom'
+        ? 'inside'
+        : 'above';
   const viewport = resolveChartViewport({
     chartType: config.chartType,
     logicalSize: { width: size.width, height: size.height },
@@ -745,6 +751,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const makeSeries = (measure: ChartMeasure, index: number, type: 'bar' | 'line', yAxisIndex = 0) => {
     const labelPosition = resolvedLabelPosition;
     const labelVisible = dataLabelsVisible && labelPosition !== 'none';
+    const labelDistance = type === 'line' ? 8 : 4;
+    const seriesData = rows.map((row) => readValue(row, measure));
     const labelFormatter = (params: any) => {
       return formatOptionalMeasureValue(params?.value, measure, formatValue);
     };
@@ -765,7 +773,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       __dashboardHorizontalBarLabelLayout: isHorizontal,
       __dashboardEstimatedLabelWidth: estimatedLabelWidth,
       __dashboardEstimatedLabelHeight: estimatedLabelHeight,
-      data: rows.map((row) => readValue(row, measure)),
+      data: seriesData,
       smooth: type === 'line' ? (config.line?.smooth ?? config.lineSmooth !== false) : undefined,
       yAxisIndex,
       barGap: type === 'bar' ? config.barGap : undefined,
@@ -819,13 +827,21 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         type,
         orientation: isHorizontal ? 'horizontal' : 'vertical',
         solver: labelLayoutSolver,
+        values: seriesData,
+        distance: labelDistance,
       }),
       label: {
         show: labelVisible,
         position: labelPosition,
-        distance: type === 'line' ? 8 : 4,
+        distance: labelDistance,
         formatter: labelFormatter,
-        color: labelToken?.color ?? input.renderTokens?.text.secondary,
+        color: isHorizontal
+          ? (input.renderTokens?.text.primary ?? '#172433')
+          : (labelToken?.color ?? input.renderTokens?.text.secondary),
+        textBorderColor: isHorizontal
+          ? (input.renderTokens?.tooltip.background ?? '#ffffff')
+          : undefined,
+        textBorderWidth: isHorizontal ? 2 : undefined,
         fontSize: dataLabelFontSize,
       },
     };

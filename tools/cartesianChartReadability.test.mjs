@@ -31,7 +31,10 @@ await build({
   format: 'esm',
   target: 'node20',
 });
-const { createCartesianLabelLayoutSolver } = await import(`${pathToFileURL(labelLayoutOutfile).href}?v=${Date.now()}`);
+const {
+  createCartesianLabelLayoutSolver,
+  resolveHorizontalBarLabelPlacement,
+} = await import(`${pathToFileURL(labelLayoutOutfile).href}?v=${Date.now()}`);
 
 const presentationOutfile = resolve(outdir, 'chartPresentation.mjs');
 await build({
@@ -79,6 +82,105 @@ const rows = Array.from({ length: 18 }, (_, index) => ({
   target: 150 + index * 7,
   rate: 0.72 + index * 0.01,
 }));
+
+const horizontalLabelPlot = { left: 40, right: 300, top: 10, bottom: 180 };
+
+test('horizontal bar labels use outside-end for short bars and inside-end for long bars', () => {
+  const outside = resolveHorizontalBarLabelPlacement({
+    rect: { x: 40, y: 20, width: 70, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+  });
+  assert.equal(outside.placement, 'outside-end');
+  assert.equal(outside.align, 'left');
+  assert.equal(outside.x, 114);
+
+  const inside = resolveHorizontalBarLabelPlacement({
+    rect: { x: 40, y: 20, width: 252, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+  });
+  assert.equal(inside.placement, 'inside-end');
+  assert.equal(inside.align, 'right');
+  assert.equal(inside.x <= 288, true);
+});
+
+test('horizontal bar label placement uses datum value for negative bar direction', () => {
+  const placement = resolveHorizontalBarLabelPlacement({
+    rect: { x: 40, y: 44, width: 70, height: 18 },
+    labelRect: { width: 24, height: 12 },
+    plot: { ...horizontalLabelPlot, left: 10 },
+    distance: 4,
+    value: -12,
+  });
+  assert.equal(placement.placement, 'outside-end');
+  assert.equal(placement.align, 'right');
+  assert.equal(placement.x, 36);
+});
+
+test('zero horizontal bar labels stay complete beside the zero-length mark', () => {
+  const placement = resolveHorizontalBarLabelPlacement({
+    rect: { x: 120, y: 68, width: 0, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+    value: 0,
+  });
+  assert.equal(placement.placement, 'outside-end');
+  assert.equal(placement.align, 'left');
+  assert.equal(placement.x, 124);
+});
+
+test('a label wider than its short horizontal bar uses available outside space', () => {
+  const placement = resolveHorizontalBarLabelPlacement({
+    rect: { x: 40, y: 92, width: 20, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+    value: 5,
+  });
+  assert.equal(placement.placement, 'outside-end');
+  assert.equal(placement.align, 'left');
+  assert.equal(placement.x, 64);
+});
+
+test('a horizontal bar label near the right plot boundary falls back inside without overflow', () => {
+  const placement = resolveHorizontalBarLabelPlacement({
+    rect: { x: 250, y: 116, width: 42, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+    value: 25,
+  });
+  assert.equal(placement.placement, 'inside-end');
+  assert.equal(placement.align, 'right');
+  assert.equal(placement.x, 288);
+  assert.equal(placement.x - 48 >= horizontalLabelPlot.left, true);
+  assert.equal(placement.x <= horizontalLabelPlot.right, true);
+});
+
+test('horizontal bar labels at navigator window endpoints stay inside vertical plot bounds', () => {
+  const first = resolveHorizontalBarLabelPlacement({
+    rect: { x: 40, y: 4, width: 70, height: 8 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+    value: 10,
+  });
+  const tail = resolveHorizontalBarLabelPlacement({
+    rect: { x: 40, y: 176, width: 70, height: 8 },
+    labelRect: { width: 48, height: 12 },
+    plot: horizontalLabelPlot,
+    distance: 4,
+    value: 10,
+  });
+  assert.equal(first.y - 6 >= horizontalLabelPlot.top, true);
+  assert.equal(tail.y + 6 <= horizontalLabelPlot.bottom, true);
+  assert.equal(first.placement, 'outside-end');
+  assert.equal(tail.placement, 'outside-end');
+});
 
 test('combo roles own exactly one axis and right-axis formatting belongs to line measures', () => {
   const option = buildAxisChartOption({
@@ -2208,7 +2310,7 @@ test('presentation preserves upstream horizontal bar label layout without offset
   const option = horizontalBarOption();
   const layout = option.series[0].labelLayout({ dataIndex: 0 });
   assert.equal(option.series[0].label.show, true);
-  assert.equal(option.series[0].label.position, 'inside');
+  assert.equal(option.series[0].label.position, 'auto');
   assert.equal(layout.hideOverlap, false);
   assert.equal(layout.dx, 0);
   assert.equal(layout.dy, 0);

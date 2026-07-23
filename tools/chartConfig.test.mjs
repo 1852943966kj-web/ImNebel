@@ -1017,6 +1017,54 @@ assert.equal(horizontalOption.xAxis.axisLabel.formatter(945300), '94.53万');
 assert.deepEqual(horizontalOption.series[0].itemStyle.borderRadius, [0, 4, 4, 0]);
 assert.equal(horizontalOption.grid.right <= 24, true, '条内标签不应占用右侧外部安全区');
 
+const adaptiveHorizontalLabelOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', aggregation: 'SUM', decimalPlaces: 2 }],
+    showLabel: true,
+  }),
+  rows: [
+    { category: '短条', amount: 12 },
+    { category: '长条', amount: 98 },
+  ],
+  renderTokens: unifiedTokens,
+  size: { width: 400, height: 240 },
+});
+const adaptiveHorizontalPlot = {
+  left: adaptiveHorizontalLabelOption.grid.left,
+  right: 400 - adaptiveHorizontalLabelOption.grid.right,
+  top: adaptiveHorizontalLabelOption.grid.top,
+  bottom: 240 - adaptiveHorizontalLabelOption.grid.bottom,
+};
+const adaptiveShortLayout = adaptiveHorizontalLabelOption.series[0].labelLayout({
+  dataIndex: 0,
+  seriesIndex: 0,
+  rect: { x: adaptiveHorizontalPlot.left, y: adaptiveHorizontalPlot.top + 20, width: 32, height: 18 },
+  labelRect: { width: 48, height: 12 },
+});
+const adaptiveLongLayout = adaptiveHorizontalLabelOption.series[0].labelLayout({
+  dataIndex: 1,
+  seriesIndex: 0,
+  rect: {
+    x: adaptiveHorizontalPlot.left,
+    y: adaptiveHorizontalPlot.top + 52,
+    width: adaptiveHorizontalPlot.right - adaptiveHorizontalPlot.left - 8,
+    height: 18,
+  },
+  labelRect: { width: 48, height: 12 },
+});
+
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.position, 'auto', '横条 auto 必须保留逐 datum 自适应语义');
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.color, unifiedTokens.text.primary, '横条标签必须使用稳定主文字色');
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.textBorderWidth, 2, '横条标签必须使用 2px 对比描边');
+assert.notEqual(adaptiveHorizontalLabelOption.series[0].label.textBorderColor, adaptiveHorizontalLabelOption.series[0].label.color, '横条标签描边必须与主文字色形成对比');
+assert.equal(adaptiveShortLayout.placement, 'outside-end', '短条应逐 datum 使用末端外侧空间');
+assert.equal(adaptiveShortLayout.align, 'left');
+assert.equal(adaptiveLongLayout.placement, 'inside-end', '长条在外侧空间不足时应逐 datum 回到末端内侧');
+assert.equal(adaptiveLongLayout.align, 'right');
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.formatter({ value: 98, dataIndex: 1 }), '98.00', '逐 datum 布局不得改写完整原文');
+
 const visualOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
     chartType: 'bar',

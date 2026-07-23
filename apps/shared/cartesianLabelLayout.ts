@@ -5,6 +5,22 @@ export type CartesianLabelLayoutParams = {
   labelRect?: { x?: number; y?: number; width?: number; height?: number };
 };
 
+export type HorizontalBarLabelPlacement = {
+  placement: 'outside-end' | 'inside-end';
+  x: number;
+  y: number;
+  align: 'left' | 'right';
+  verticalAlign: 'middle';
+};
+
+export type HorizontalBarLabelInput = {
+  rect: { x: number; y: number; width: number; height: number };
+  labelRect: { width: number; height: number };
+  plot: { left: number; right: number; top: number; bottom: number };
+  distance: number;
+  value?: unknown;
+};
+
 export type CartesianLabelLayoutResult = {
   x: number;
   y: number;
@@ -14,8 +30,9 @@ export type CartesianLabelLayoutResult = {
   dx: number;
   dy: number;
   hideOverlap: false;
-  align: 'center';
+  align: 'center' | 'left' | 'right';
   verticalAlign: 'middle';
+  placement?: HorizontalBarLabelPlacement['placement'];
   labelLinePoints?: number[][];
 };
 
@@ -23,6 +40,8 @@ type LayoutSeries = {
   seriesIndex: number;
   type: 'bar' | 'line';
   orientation?: 'horizontal' | 'vertical';
+  values?: unknown[];
+  labelDistance?: number;
 };
 
 function finite(value: unknown, fallback = 0): number {
@@ -33,6 +52,55 @@ function finite(value: unknown, fallback = 0): number {
 function clamp(value: number, minimum: number, maximum: number): number {
   if (maximum < minimum) return minimum;
   return Math.max(minimum, Math.min(maximum, value));
+}
+
+export function resolveHorizontalBarLabelPlacement(
+  input: HorizontalBarLabelInput,
+): HorizontalBarLabelPlacement {
+  const plotLeft = Math.min(finite(input.plot.left), finite(input.plot.right));
+  const plotRight = Math.max(finite(input.plot.left), finite(input.plot.right));
+  const plotTop = Math.min(finite(input.plot.top), finite(input.plot.bottom));
+  const plotBottom = Math.max(finite(input.plot.top), finite(input.plot.bottom));
+  const rectX = finite(input.rect.x);
+  const rectRight = rectX + finite(input.rect.width);
+  const barLeft = Math.min(rectX, rectRight);
+  const barRight = Math.max(rectX, rectRight);
+  const rectY = finite(input.rect.y);
+  const rectBottom = rectY + finite(input.rect.height);
+  const labelWidth = Math.max(0, finite(input.labelRect.width));
+  const labelHeight = Math.max(0, finite(input.labelRect.height));
+  const distance = Math.max(0, finite(input.distance));
+  const numericValue = Number(input.value);
+  const positive = input.value === undefined || !Number.isFinite(numericValue) || numericValue >= 0;
+  const end = positive ? barRight : barLeft;
+  const outsideFits = positive
+    ? end + distance + labelWidth <= plotRight
+    : end - distance - labelWidth >= plotLeft;
+  const y = clamp(
+    (Math.min(rectY, rectBottom) + Math.max(rectY, rectBottom)) / 2,
+    plotTop + labelHeight / 2,
+    plotBottom - labelHeight / 2,
+  );
+
+  if (outsideFits) {
+    return {
+      placement: 'outside-end',
+      x: positive ? end + distance : end - distance,
+      y,
+      align: positive ? 'left' : 'right',
+      verticalAlign: 'middle',
+    };
+  }
+
+  return {
+    placement: 'inside-end',
+    x: positive
+      ? clamp(end - distance, plotLeft + labelWidth, plotRight)
+      : clamp(end + distance, plotLeft, plotRight - labelWidth),
+    y,
+    align: positive ? 'right' : 'left',
+    verticalAlign: 'middle',
+  };
 }
 
 export function estimateCartesianLabelTextWidth(text: unknown, fontSize: number): number {
@@ -117,6 +185,35 @@ export function createCartesianLabelLayoutSolver(input: {
       const neighborhoodRight = markCenterX + neighborhoodRadius;
       const placedWidth = Math.min(measuredWidth, containerWidth);
       const placedHeight = Math.min(measuredHeight, containerHeight);
+      if (orientation === 'horizontal') {
+        const placement = resolveHorizontalBarLabelPlacement({
+          rect: {
+            x: finite(rect.x, originX),
+            y: finite(rect.y, originY),
+            width: finite(rect.width),
+            height: finite(rect.height),
+          },
+          labelRect: { width: placedWidth, height: placedHeight },
+          plot: {
+            left: originX,
+            right: originX + containerWidth,
+            top: originY,
+            bottom: originY + containerHeight,
+          },
+          distance: Math.max(0, finite(series.labelDistance, 4)),
+          value: series.values?.[rawDataIndex],
+        });
+        return {
+          ...placement,
+          width: placedWidth,
+          height: placedHeight,
+          fontSize,
+          dx: 0,
+          dy: 0,
+          hideOverlap: false,
+          labelLinePoints: undefined,
+        };
+      }
       const availableSideClearance = Math.max(0, containerWidth - placedWidth);
       const requestedSideClearance = requestedLeftClearance + requestedRightClearance;
       const sideClearanceScale = requestedSideClearance > availableSideClearance
