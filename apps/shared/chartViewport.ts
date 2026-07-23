@@ -259,25 +259,16 @@ function fitVerticalInsets(top: number, bottom: number, visualHeight: number, ed
   };
 }
 
-export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
+function resolveChartViewportWithAdaptiveLayout(
+  input: ChartViewportInput,
+  adaptiveLayout: ChartAdaptiveLayout,
+): ChartViewport {
   const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
   const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
   const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
   const visualWidth = width * scale;
   const visualHeight = height * scale;
   const navigation = input.categoryNavigation;
-  const adaptiveLayout = input.adaptiveLayout ?? resolveChartAdaptiveLayout({
-    chartType: input.chartType,
-    categoryAxis: input.chartType === 'horizontalBar' ? 'y' : 'x',
-    visualWidth,
-    visualHeight,
-    plotWidth: visualWidth,
-    plotHeight: visualHeight,
-    categoryCount: navigation?.categoryCount ?? 0,
-    seriesCount: 1,
-    longestCategoryWidth: (navigation?.longestCategoryWidth ?? 0) * scale,
-    longestValueLabelWidth: (navigation?.longestValueLabelWidth ?? 0) * scale,
-  });
   const mode = adaptiveLayout.mode;
   const compact = mode !== 'regular';
   const preferredEdge = compact ? 6 : 8;
@@ -481,4 +472,66 @@ export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
       height: Math.max(0, safeBottom - grid.top),
     },
   };
+}
+
+function resolveFallbackAdaptiveLayout(
+  input: ChartViewportInput,
+  visualWidth: number,
+  visualHeight: number,
+  plotWidth: number,
+  plotHeight: number,
+): ChartAdaptiveLayout {
+  const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
+  const navigation = input.categoryNavigation;
+  const isHorizontalBar = input.chartType === 'horizontalBar';
+  return resolveChartAdaptiveLayout({
+    chartType: input.chartType,
+    categoryAxis: isHorizontalBar ? 'y' : 'x',
+    visualWidth,
+    visualHeight,
+    plotWidth,
+    plotHeight,
+    categoryCount: navigation?.categoryCount ?? categoryAxisCount(input, isHorizontalBar),
+    seriesCount: 1,
+    longestCategoryWidth: (navigation?.longestCategoryWidth ?? 0) * scale,
+    longestValueLabelWidth: (navigation?.longestValueLabelWidth ?? 0) * scale,
+  });
+}
+
+export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
+  if (input.adaptiveLayout) {
+    return resolveChartViewportWithAdaptiveLayout(input, input.adaptiveLayout);
+  }
+
+  const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
+  const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
+  const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
+  const visualWidth = width * scale;
+  const visualHeight = height * scale;
+  let adaptiveLayout = resolveFallbackAdaptiveLayout(
+    input,
+    visualWidth,
+    visualHeight,
+    visualWidth,
+    visualHeight,
+  );
+  let viewport = resolveChartViewportWithAdaptiveLayout(input, adaptiveLayout);
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const measuredLayout = resolveFallbackAdaptiveLayout(
+      input,
+      visualWidth,
+      visualHeight,
+      viewport.safePlot.width * scale,
+      viewport.safePlot.height * scale,
+    );
+    const shouldDowngrade = adaptiveLayout.mode === 'regular'
+      ? measuredLayout.mode !== 'regular'
+      : adaptiveLayout.mode === 'compact' && measuredLayout.mode === 'micro';
+    if (!shouldDowngrade) return viewport;
+    adaptiveLayout = measuredLayout;
+    viewport = resolveChartViewportWithAdaptiveLayout(input, adaptiveLayout);
+  }
+
+  return viewport;
 }

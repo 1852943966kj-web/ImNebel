@@ -53,7 +53,9 @@ try {
   assert.equal(regular.axis.valueSplitNumber, 5);
   assert.equal(regular.text.axisFontSize >= 9, true);
   assert.equal(regular.text.labelFontSize >= 9, true);
-  assert.equal(regular.text.titleFontSize >= 11, true);
+  assert.equal(regular.text.titleFontSize, 13);
+  assert.deepEqual(regular.bar, { autoWidth: true, targetOccupancy: 0.68, minimumWidth: 4 });
+  assert.equal(regular.minimumVisibleCategories, 1);
   assert.deepEqual(
     { categoryAxis: regular.navigator.categoryAxis, orientation: regular.navigator.orientation },
     { categoryAxis: 'x', orientation: 'horizontal' },
@@ -64,6 +66,38 @@ try {
     denseRegular.mode,
     'regular',
     '模式必须由视觉绘图区决定，不能因固定类目数量切换',
+  );
+
+  const singleSeriesRegular = resolveChartAdaptiveLayout({ ...regularInput, seriesCount: 1 });
+  assert.equal(singleSeriesRegular.legend.visible, false, '单系列 regular 不得显示图例');
+  assert.equal(singleSeriesRegular.legend.position, 'none');
+
+  const regularBottom = resolveChartAdaptiveLayout({
+    ...regularInput,
+    visualWidth: 320,
+    visualHeight: 240,
+    plotWidth: 320,
+    plotHeight: 240,
+  });
+  assert.equal(regularBottom.mode, 'regular');
+  assert.deepEqual(regularBottom.legend, { visible: true, position: 'bottom', mode: 'plain' });
+
+  const boundaryInput = {
+    ...regularInput,
+    visualWidth: 400,
+    visualHeight: 200,
+  };
+  assert.equal(
+    resolveChartAdaptiveLayout({ ...boundaryInput, plotWidth: 95, plotHeight: 64 }).mode,
+    'micro',
+  );
+  assert.equal(
+    resolveChartAdaptiveLayout({ ...boundaryInput, plotWidth: 96, plotHeight: 64 }).mode,
+    'compact',
+  );
+  assert.equal(
+    resolveChartAdaptiveLayout({ ...boundaryInput, plotWidth: 280, plotHeight: 150 }).mode,
+    'regular',
   );
 
   const compact = resolveChartAdaptiveLayout({
@@ -80,6 +114,17 @@ try {
   assert.equal(compact.axis.valueSplitNumber, 3);
   assert.equal(compact.navigator.orientation, 'horizontal');
   assert.equal(compact.navigator.minimumCategorySpan >= 32, true);
+  assert.deepEqual(compact.bar, { autoWidth: true, targetOccupancy: 0.78, minimumWidth: 4 });
+  assert.equal(compact.minimumVisibleCategories, 1);
+
+  const singleSeriesCompact = resolveChartAdaptiveLayout({
+    ...boundaryInput,
+    plotWidth: 200,
+    plotHeight: 100,
+    seriesCount: 1,
+  });
+  assert.equal(singleSeriesCompact.legend.visible, false, '单系列 compact 不得显示图例');
+  assert.equal(singleSeriesCompact.legend.position, 'none');
 
   const micro = resolveChartAdaptiveLayout({
     ...regularInput,
@@ -91,7 +136,8 @@ try {
     seriesCount: 2,
   });
   assert.equal(micro.mode, 'micro');
-  assert.deepEqual(micro.legend, { visible: false, position: 'none', mode: 'plain' });
+  assert.deepEqual(micro.legend, { visible: false, position: 'none', mode: 'scroll' });
+  assert.deepEqual(micro.bar, { autoWidth: true, targetOccupancy: 0.82, minimumWidth: 4 });
   assert.equal(micro.minimumVisibleCategories, 1);
   assert.equal(micro.preserveAllSeries, true);
 
@@ -154,7 +200,25 @@ try {
   );
   assert.equal(Object.values(viewport.safePlot).every((value) => Number.isFinite(value) && value >= 0), true);
 
-  console.log('chart adaptive layout tests passed (7 cases)');
+  const fallbackViewport = resolveChartViewport({
+    chartType: 'combo',
+    logicalSize: { width: 598, height: 322 },
+    renderScale: 0.485,
+    title: { visible: false, height: 0 },
+    legend: { visible: true, position: 'bottom', height: 24 },
+    axes: {
+      x: { visible: true, type: 'category', labels: ['一', '二', '三'], fontSize: 10 },
+      yLeft: { visible: true, type: 'value', labels: ['0', '100'], fontSize: 10 },
+    },
+    dataLabels: { visible: false, placement: 'above', labels: [], fontSize: 10, laneCount: 1 },
+  });
+  assert.equal(
+    fallbackViewport.mode,
+    'compact',
+    '兼容 fallback 必须用最终视觉 safePlot 判档，不能用整个组件容器判档',
+  );
+
+  console.log('chart adaptive layout tests passed (14 cases)');
 } finally {
   await rm(outdir, { recursive: true, force: true });
 }
