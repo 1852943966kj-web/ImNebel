@@ -1400,11 +1400,15 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
     const plotRect = chart.getModel().getComponent('grid', 0)?.coordinateSystem?.getRect?.();
     assert.ok(plotRect, '真实 ECharts 必须暴露 grid 坐标系边界');
     const labels = [];
+    const marks = [];
     seriesModels.forEach((model, seriesIndex) => {
       const data = model.getData();
       for (let renderIndex = 0; renderIndex < data.count(); renderIndex += 1) {
         const dataIndex = data.getRawIndex(renderIndex);
         const host = data.getItemGraphicEl(renderIndex);
+        if (host) {
+          marks.push({ seriesIndex, dataIndex, renderIndex, markRect: transformedRect(host) });
+        }
         let labelHost = host?.getTextContent?.() ? host : null;
         host?.traverse?.((child) => {
           if (!labelHost && child?.getTextContent?.()) labelHost = child;
@@ -1438,6 +1442,7 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
     return {
       plotRect: { x: plotRect.x, y: plotRect.y, width: plotRect.width, height: plotRect.height },
       labels,
+      marks,
       categoryTexts,
       categoryTextSpans: categoryTexts.flatMap((text) => text.spans),
       navigatorRect: option.dataZoom?.length ? collectComponentRect(chart, 'dataZoom', 0) : null,
@@ -1983,6 +1988,143 @@ test('100x100 explicit right horizontal labels give every series a complete non-
     }
   }
   assert.deepEqual(failures, [], '显式 right 多系列标签必须保留完整外部语义并使用互不相交的确定性 lanes');
+});
+
+function explicitRightMultiSeriesOption(seriesCount, size) {
+  const measures = Array.from({ length: seriesCount }, (_, seriesIndex) => ({
+    field: `value${seriesIndex + 1}`,
+    displayName: `销售额${seriesIndex + 1}`,
+    decimalPlaces: 2,
+    unitSuffix: '万元',
+  }));
+  const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+    category: `类目-${dataIndex + 1}`,
+    ...Object.fromEntries(measures.map((measure, seriesIndex) => [
+      measure.field,
+      99999999 - seriesIndex * 1111111 - dataIndex,
+    ])),
+  }));
+  return {
+    measures,
+    rows,
+    option: buildAxisChartOption({
+      config: {
+        chartType: 'horizontalBar',
+        xField: ['category'],
+        yFields: measures,
+        labelPosition: 'right',
+      },
+      rows,
+      renderTokens: tokens,
+      size,
+    }),
+  };
+}
+
+test('100x100 six-series right labels enter accessible micro mode without dropping marks or source text', () => {
+  const size = { width: 100, height: 100 };
+  const { measures, rows, option } = explicitRightMultiSeriesOption(6, size);
+  const visibleCount = navigatorVisibleCount(option);
+  const starts = [0, Math.floor((rows.length - visibleCount) / 2), rows.length - visibleCount];
+  const failures = [];
+  const ariaDescription = String(option.aria?.label?.description || '');
+
+  assert.equal(option.yAxis.data.length, rows.length, 'accessible micro 必须保留全部类目源数组');
+  assert.equal(option.series.length, measures.length, 'accessible micro 不得限制 yFields 或删除系列');
+  assert.equal(option.series.every((series) => series.data.length === rows.length), true, '每个系列必须保留全部源值');
+  if (!option.series.every((series) => series.label.show === false)) {
+    failures.push({ type: 'micro-labels-still-visible', shows: option.series.map((series) => series.label.show) });
+  }
+  if (!option.series.every((series) => series.__dashboardCartesianLabelsRequired === false)) {
+    failures.push({ type: 'micro-label-contract-still-required' });
+  }
+  if (option.aria?.enabled !== true || ariaDescription.length === 0) {
+    failures.push({ type: 'missing-echarts-aria-description', aria: option.aria });
+  }
+  rows.forEach((row, dataIndex) => {
+    if (!ariaDescription.includes(row.category)) {
+      failures.push({ type: 'aria-missing-category', dataIndex, category: row.category });
+    }
+    measures.forEach((measure, seriesIndex) => {
+      const expectedValue = option.series[seriesIndex].label.formatter({ value: row[measure.field] });
+      if (!ariaDescription.includes(option.series[seriesIndex].name) || !ariaDescription.includes(expectedValue)) {
+        failures.push({ type: 'aria-missing-series-value', dataIndex, seriesIndex, expectedValue });
+      }
+    });
+  });
+
+  for (const startValue of starts) {
+    const endValue = startValue + visibleCount - 1;
+    const expectedIndexes = Array.from({ length: visibleCount }, (_, offset) => startValue + offset);
+    const evidence = collectActualCartesianLabels(option, size, { startValue, endValue });
+    const tooltipText = option.tooltip.formatter(option.series.map((series, seriesIndex) => ({
+      axisValueLabel: rows[startValue].category,
+      name: rows[startValue].category,
+      seriesIndex,
+      seriesName: series.name,
+      value: series.data[startValue],
+    })));
+    if (!evidence.navigatorRect) failures.push({ type: 'missing-slider', startValue, endValue });
+    if (evidence.labels.length !== 0) {
+      failures.push({
+        type: 'infeasible-visible-labels',
+        startValue,
+        endValue,
+        labels: evidence.labels.map((label) => ({ seriesIndex: label.seriesIndex, dataIndex: label.dataIndex, rect: label.labelRect })),
+      });
+    }
+    const expectedMarkCount = visibleCount * measures.length;
+    if (evidence.marks.length !== expectedMarkCount) {
+      failures.push({ type: 'missing-bar-marks', startValue, endValue, expectedMarkCount, marks: evidence.marks });
+    }
+    for (const expectedIndex of expectedIndexes) {
+      if (evidence.marks.filter((mark) => mark.dataIndex === expectedIndex).length !== measures.length) {
+        failures.push({ type: 'window-source-index-unreachable', startValue, endValue, expectedIndex, marks: evidence.marks });
+      }
+    }
+    if (!tooltipText.includes(rows[startValue].category)) {
+      failures.push({ type: 'tooltip-missing-category', startValue, tooltipText });
+    }
+    measures.forEach((measure, seriesIndex) => {
+      const expectedValue = option.series[seriesIndex].label.formatter({ value: rows[startValue][measure.field] });
+      if (!tooltipText.includes(option.series[seriesIndex].name) || !tooltipText.includes(expectedValue)) {
+        failures.push({ type: 'tooltip-missing-series-value', startValue, seriesIndex, expectedValue, tooltipText });
+      }
+    });
+  }
+  assert.deepEqual(failures, [], '不可行的六系列 micro 图必须切换到显式可访问标签状态');
+});
+
+test('five series stay in visible right lanes and six series restore when the container grows', () => {
+  const scenarios = [
+    { seriesCount: 5, size: { width: 100, height: 100 }, name: '100x100 five-series' },
+    { seriesCount: 6, size: { width: 400, height: 240 }, name: '400x240 six-series' },
+  ];
+  const failures = [];
+  for (const scenario of scenarios) {
+    const { rows, option } = explicitRightMultiSeriesOption(scenario.seriesCount, scenario.size);
+    const visibleCount = navigatorVisibleCount(option);
+    assert.equal(option.series.every((series) => series.label.show === true), true, `${scenario.name} 必须恢复可视标签`);
+    assert.equal(option.series.every((series) => series.data.length === rows.length), true);
+    for (const expectedIndex of [0, Math.floor(rows.length / 2), rows.length - 1]) {
+      const evidence = collectActualCartesianLabels(option, scenario.size, { startValue: expectedIndex, endValue: expectedIndex });
+      const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
+      if (labels.length !== scenario.seriesCount) {
+        failures.push({ type: 'missing-restored-labels', scenario: scenario.name, expectedIndex, count: labels.length });
+      }
+      labels.forEach((label) => {
+        if (!rectInsideCanvas(label.labelRect, scenario.size) || label.fontSize < 6) {
+          failures.push({ type: 'invalid-restored-label', scenario: scenario.name, expectedIndex, label });
+        }
+      });
+      const overlaps = overlappingLabelPairs(labels);
+      if (overlaps.length > 0) {
+        failures.push({ type: 'restored-label-overlap', scenario: scenario.name, expectedIndex, labels, overlaps });
+      }
+    }
+    assert.equal(visibleCount >= 1, true);
+  }
+  assert.deepEqual(failures, [], '可行的五系列 micro 与放大后的六系列必须使用完整 right lanes');
 });
 
 test('100x100 long category identities use final wrapped height for first middle and tail windows', () => {

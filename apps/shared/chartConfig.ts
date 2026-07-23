@@ -741,6 +741,10 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     && viewport.dataLabels.rightTextMaxWidth < estimatedLabelWidth - 0.5
     ? Math.max(1, viewport.dataLabels.rightTextMaxWidth)
     : undefined;
+  const accessibleMicroRightLabels = isHorizontal
+    && resolvedLabelPosition === 'right'
+    && viewport.dataLabels.layoutFeasible === false
+    && viewport.dataLabels.visibilityMode === 'accessibleMicro';
   const explicitRightLabelFontSize = isHorizontal && resolvedLabelPosition === 'right'
     ? viewport.dataLabels.fontSize ?? dataLabelFontSize
     : dataLabelFontSize;
@@ -775,7 +779,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   });
   const makeSeries = (measure: ChartMeasure, index: number, type: 'bar' | 'line', yAxisIndex = 0) => {
     const labelPosition = resolvedLabelPosition;
-    const labelVisible = dataLabelsVisible && labelPosition !== 'none';
+    const labelVisible = dataLabelsVisible && labelPosition !== 'none' && !accessibleMicroRightLabels;
     const labelDistance = type === 'line' ? 8 : 4;
     const explicitRightLaneOffset = explicitRightLaneOffsets[index] || 0;
     const seriesData = rows.map((row) => readValue(row, measure));
@@ -847,7 +851,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             },
           }
         : undefined,
-      labelLayout: isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
+      labelLayout: labelVisible && isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
         ? (params: any) => ({
             y: viewport.grid.top
               + (Math.max(0, Math.trunc(Number(params?.dataIndex) || 0)) + 0.5)
@@ -893,14 +897,26 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     role.type,
     role.yAxisIndex,
   ));
+  const accessibleSummary = accessibleMicroRightLabels
+    ? rows.map((row, dataIndex) => {
+        const values = seriesMeasures.map((measure) => (
+          `${measureLabel(measure)}: ${formatOptionalMeasureValue(readValue(row, measure), measure, formatValue)}`
+        ));
+        return `${categories[dataIndex]}: ${values.join(', ')}`;
+      }).join('; ')
+    : undefined;
   const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
   const legendEdge = visuallyCompact ? 4 : 6;
   const formatCategory = (value: unknown) => String(value ?? '');
   return {
     __dashboardAdaptiveMode: viewport.mode,
+    __dashboardAccessibleSummary: accessibleSummary,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },
+    aria: accessibleSummary
+      ? { enabled: true, label: { enabled: true, description: accessibleSummary } }
+      : undefined,
     tooltip: {
       trigger: 'axis',
       backgroundColor: input.renderTokens?.tooltip.background,
