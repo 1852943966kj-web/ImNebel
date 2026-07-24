@@ -34,7 +34,7 @@ await build({
   format: 'esm',
   target: 'node20',
 });
-const { resolveChartGeometry } = await import(
+const { CHART_FONT_FAMILY, resolveChartGeometry } = await import(
   pathToFileURL(fileURLToPath(geometryOutfile)).href,
 );
 
@@ -119,6 +119,94 @@ const unifiedTokens = {
   },
   tooltip: { background: '#21111C', text: '#FFF7EE', border: 'rgba(255, 177, 74, 0.3)' },
 };
+
+function asOptionArray(value) {
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function assertUnifiedTextStyle(style, path, { label = false } = {}) {
+  assert.equal(style?.fontFamily, CHART_FONT_FAMILY, `${path} 必须使用共享宋体字体栈`);
+  if (label) {
+    assert.equal(style?.textBorderWidth, 0, `${path} 常态标签不得使用文字描边`);
+    assert.equal(style?.textShadowBlur, 0, `${path} 常态标签不得使用文字阴影`);
+  }
+  for (const [richName, richStyle] of Object.entries(style?.rich || {})) {
+    assert.equal(
+      richStyle?.fontFamily,
+      CHART_FONT_FAMILY,
+      `${path}.rich.${richName} 必须使用共享宋体字体栈`,
+    );
+  }
+}
+
+function assertUnifiedChartTypography(option, name) {
+  assertUnifiedTextStyle(option.textStyle, `${name}.textStyle`);
+  for (const [index, title] of asOptionArray(option.title).entries()) {
+    assertUnifiedTextStyle(title?.textStyle, `${name}.title[${index}].textStyle`);
+  }
+  for (const [index, tooltip] of asOptionArray(option.tooltip).entries()) {
+    assertUnifiedTextStyle(tooltip?.textStyle, `${name}.tooltip[${index}].textStyle`);
+  }
+  for (const [index, legend] of asOptionArray(option.legend).entries()) {
+    assertUnifiedTextStyle(legend?.textStyle, `${name}.legend[${index}].textStyle`);
+  }
+  for (const [axisName, axes] of [['xAxis', option.xAxis], ['yAxis', option.yAxis]]) {
+    for (const [index, axis] of asOptionArray(axes).entries()) {
+      assertUnifiedTextStyle(axis?.axisLabel, `${name}.${axisName}[${index}].axisLabel`);
+      assertUnifiedTextStyle(axis?.nameTextStyle, `${name}.${axisName}[${index}].nameTextStyle`);
+    }
+  }
+  for (const [index, series] of asOptionArray(option.series).entries()) {
+    if (series?.label) assertUnifiedTextStyle(series.label, `${name}.series[${index}].label`, { label: true });
+    if (series?.detail) assertUnifiedTextStyle(series.detail, `${name}.series[${index}].detail`, { label: true });
+    if (series?.title) assertUnifiedTextStyle(series.title, `${name}.series[${index}].title`, { label: true });
+  }
+}
+
+const typographyFixtures = [
+  ['axis', buildDashboardChartOption({
+    config: { chartType: 'bar', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: [{ category: '甲', value: 12 }],
+    renderTokens: unifiedTokens,
+  })],
+  ['pie', buildDashboardChartOption({
+    config: { chartType: 'pie', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: [{ category: '甲', value: 12 }, { category: '乙', value: 8 }],
+    renderTokens: unifiedTokens,
+  })],
+  ['funnel', buildDashboardChartOption({
+    config: { chartType: 'funnel', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: [{ category: '甲', value: 12 }, { category: '乙', value: 8 }],
+    renderTokens: unifiedTokens,
+  })],
+  ['scatter', buildDashboardChartOption({
+    config: { chartType: 'scatter', xField: ['x'], yFields: [{ field: 'value' }] },
+    rows: [{ x: 1, value: 12 }],
+    renderTokens: unifiedTokens,
+  })],
+  ['gauge', buildDashboardChartOption({
+    config: { chartType: 'gauge', yFields: [{ field: 'value' }] },
+    rows: [{ value: 12 }],
+    renderTokens: unifiedTokens,
+  })],
+];
+for (const [name, option] of typographyFixtures) assertUnifiedChartTypography(option, name);
+
+const typographyPresentation = buildChartPresentationResult({
+  textStyle: { fontFamily: 'sans-serif', rich: { total: { fontFamily: 'Arial' } } },
+  title: { show: false, textStyle: { fontFamily: 'Arial' } },
+  tooltip: { textStyle: { fontFamily: 'Arial' } },
+  legend: { textStyle: { fontFamily: 'Arial' } },
+  xAxis: { type: 'category', axisLabel: { fontFamily: 'Arial' }, nameTextStyle: { fontFamily: 'Arial' } },
+  yAxis: { type: 'value', axisLabel: { fontFamily: 'Arial' }, nameTextStyle: { fontFamily: 'Arial' } },
+  series: [{
+    type: 'bar',
+    data: [12],
+    label: { show: true, fontFamily: 'Arial', textBorderWidth: 2, textShadowBlur: 4 },
+  }],
+}, { mode: 'presentation' }).option;
+assertUnifiedChartTypography(typographyPresentation, 'presentation');
 
 function renderBarRects({ categoryGapPercent, seriesGapPercent }) {
   const categories = Array.from({ length: 6 }, (_, index) => `C${index + 1}`);
@@ -1330,8 +1418,8 @@ const adaptiveLongLayout = adaptiveHorizontalLabelOption.series[0].labelLayout({
 
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.position, 'auto', '横条 auto 必须保留逐 datum 自适应语义');
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.color, unifiedTokens.text.primary, '横条标签必须使用稳定主文字色');
-assert.equal(adaptiveHorizontalLabelOption.series[0].label.textBorderWidth, 2, '横条标签必须使用 2px 对比描边');
-assert.notEqual(adaptiveHorizontalLabelOption.series[0].label.textBorderColor, adaptiveHorizontalLabelOption.series[0].label.color, '横条标签描边必须与主文字色形成对比');
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.textBorderWidth, 0, '横条标签不得使用会形成重影的文字描边');
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.textShadowBlur, 0, '横条标签不得使用会形成重影的文字阴影');
 assert.equal(adaptiveShortLayout.placement, 'outside-end', '短条应逐 datum 使用末端外侧空间');
 assert.equal(adaptiveShortLayout.align, 'left');
 assert.equal(adaptiveLongLayout.placement, 'inside-end', '长条在外侧空间不足时应逐 datum 回到末端内侧');
@@ -1643,7 +1731,7 @@ const tinyComboOption = buildAxisChartOption({
   rows: Array.from({ length: 3 }, (_, index) => ({ owner: `负责人${index + 1}`, target: 100 + index * 20, rate: 60 + index * 5 })),
   size: { width: 160, height: 120 },
 });
-assert.notEqual(tinyComboOption.legend.show, false, '极小画布的多系列图也必须保留底部图例');
+assert.equal(tinyComboOption.legend.show, false, '极小画布必须优先保留数据与导航空间，隐藏次要图例');
 
 function adaptiveDualAxisOption(size, categoryCount = 18) {
   return buildAxisChartOption({
@@ -1708,7 +1796,7 @@ const microAdaptiveOption = adaptiveDualAxisOption({ width: 100, height: 100 }, 
 assert.equal(microAdaptiveOption.__dashboardAdaptiveMode, 'micro');
 assert.equal(microAdaptiveOption.yAxis[0].splitNumber, 2, 'micro 左数值轴必须使用 2 split');
 assert.equal(microAdaptiveOption.yAxis[1].splitNumber, 2, 'micro 右数值轴必须使用 2 split');
-assert.notEqual(microAdaptiveOption.legend.show, false, 'micro 多系列图必须保留可视图例');
+assert.equal(microAdaptiveOption.legend.show, false, 'micro 多系列图必须隐藏次要图例以保留数据与导航空间');
 assert.equal(microAdaptiveOption.series.length, 3, 'micro 不得隐藏源系列');
 assert.equal(
   microAdaptiveOption.series.every((series) => series.data.length === 18),

@@ -53,9 +53,9 @@
             <v-chart
               v-if="hasChartData"
               ref="chartRef"
-              :key="renderKey"
               class="runtime-chart-echarts"
               :option="chartOption"
+              :update-options="chartUpdateOptions"
               @click="handleChartClick"
               @datazoom="handleCategoryDataZoom"
             />
@@ -196,6 +196,7 @@ const plotRef = ref<HTMLElement | null>(null);
 const chartRef = ref<InstanceType<typeof VChart> | null>(null);
 const observedPlotSize = ref<{ width: number; height: number } | null>(null);
 const categoryWindowState = ref<CategoryWindowState | null>(null);
+const chartUpdateOptions = { notMerge: true, lazyUpdate: false } as const;
 let plotResizeObserver: ResizeObserver | null = null;
 let plotResizeFrame = 0;
 let pendingPlotSize: { width: number; height: number } | null = null;

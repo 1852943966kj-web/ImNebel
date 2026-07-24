@@ -14,6 +14,8 @@ export type ChartGeometryStrategy = ChartViewportGeometryStrategy;
 
 export type ResolveChartGeometryInput = {
   chartType: string;
+  fontFamily?: string;
+  measureText?: (text: string, fontSize: number, fontFamily: string) => number;
   logicalSize?: { width?: unknown; height?: unknown };
   renderScale?: number;
   categories?: readonly unknown[];
@@ -47,6 +49,7 @@ export type BarGroupGeometry = {
 export type ChartGeometry = {
   normalizedInput: {
     chartType: string;
+    fontFamily: string;
     logicalSize: { width: number; height: number };
     renderScale: number;
     categories: string[];
@@ -101,7 +104,11 @@ function normalizedPercent(value: unknown, maximum: number, fallback: number): n
   return Number.isFinite(numeric) ? clamp(numeric, 0, maximum) : fallback;
 }
 
-function estimateTextWidth(value: unknown, fontSize = MINIMUM_CHART_FONT_SIZE): number {
+function estimateTextWidth(
+  value: unknown,
+  fontSize = MINIMUM_CHART_FONT_SIZE,
+  _fontFamily = CHART_FONT_FAMILY,
+): number {
   return [...String(value ?? '')].reduce((width, character) => (
     width + (/^[\x00-\xff]$/.test(character) ? fontSize * 0.62 : fontSize)
   ), 0);
@@ -131,10 +138,11 @@ export type CategoryMetrics = {
 export function measureCategoryMetrics(
   categories: readonly unknown[],
   fontSize: number,
-  measureText: (category: string, fontSize: number) => number = estimateTextWidth,
+  measureText: (category: string, fontSize: number, fontFamily: string) => number = estimateTextWidth,
+  fontFamily = CHART_FONT_FAMILY,
 ): CategoryMetrics {
   const widths = categories.map((value) => (
-    Math.max(0, finite(measureText(String(value ?? ''), fontSize), 0))
+    Math.max(0, finite(measureText(String(value ?? ''), fontSize, fontFamily), 0))
   ));
   const cappedWidths = widths.map((width) => Math.min(width, fontSize * 8));
   return {
@@ -155,6 +163,7 @@ function normalizeInput(input: ResolveChartGeometryInput): NormalizedChartGeomet
   const widthMode = input.widthMode === 'fixed' && fixedWidth !== undefined ? 'fixed' : 'auto';
   return {
     chartType: String(input.chartType || 'bar'),
+    fontFamily: String(input.fontFamily || CHART_FONT_FAMILY),
     logicalSize: {
       width: Math.min(MAX_LOGICAL_SIZE, finitePositive(input.logicalSize?.width, 360)),
       height: Math.min(MAX_LOGICAL_SIZE, finitePositive(input.logicalSize?.height, 240)),
@@ -212,14 +221,42 @@ function resolveStrategy(
   const scale = input.renderScale;
   const width = Math.max(0, finite(plotSize?.width, input.logicalSize.width) * scale);
   const height = Math.max(0, finite(plotSize?.height, input.logicalSize.height) * scale);
+  const canvasWidth = input.logicalSize.width * scale;
   const mode = resolveMode(width, height);
   const categoryAxis = input.chartType === 'horizontalBar' ? 'y' : 'x';
   const totalSeriesCount = input.totalSeriesCount;
   const barSeriesCount = input.barSeriesCount;
+  const visualAxisFontSize = input.axisFontSize * scale;
+  const visualDataLabelFontSize = input.dataLabelFontSize * scale;
+  const horizontalCategoryBand = Math.min(canvasWidth * 0.31, 220);
+  const horizontalCategoryTextWidth = Math.max(
+    visualAxisFontSize * 2,
+    horizontalCategoryBand - (mode === 'regular' ? 14 : 8),
+  );
+  const horizontalCategoryLineCount = Math.max(
+    1,
+    Math.ceil(categoryMetrics.longestWidth * scale / Math.max(1, horizontalCategoryTextWidth)),
+  );
+  const horizontalCategoryTextHeight = horizontalCategoryLineCount * visualAxisFontSize * 1.18;
+  const horizontalValueTextWidth = Math.max(visualDataLabelFontSize * 2, canvasWidth * 0.35);
+  const horizontalValueLineCount = Math.max(
+    1,
+    Math.ceil(input.longestValueLabelWidth * scale / Math.max(1, horizontalValueTextWidth)),
+  );
+  const horizontalLabelLaneGap = Math.max(0.6, visualDataLabelFontSize * 0.1);
+  const horizontalLabelBlockHeight = visualDataLabelFontSize * horizontalValueLineCount;
+  const horizontalLabelLanesHeight = totalSeriesCount * horizontalLabelBlockHeight
+    + Math.max(0, totalSeriesCount - 1) * horizontalLabelLaneGap;
   const minimumCategorySpan = categoryAxis === 'x'
-    ? clamp(Math.ceil(categoryMetrics.percentile80) + 8, 48, 96)
+    ? clamp(
+        Math.ceil(Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth) * scale) + 8,
+        48,
+        96,
+      )
     : Math.max(
         Math.ceil(MINIMUM_CHART_FONT_SIZE * 1.35),
+        Math.ceil(horizontalCategoryTextHeight),
+        Math.ceil(horizontalLabelLanesHeight),
         (4 * barSeriesCount
           + 4 * (input.seriesGapPercent / 100) * Math.max(0, barSeriesCount - 1))
           / Math.max(0.01, 1 - input.categoryGapPercent / 100),
@@ -286,7 +323,12 @@ export function resolveBarGroupGeometry(input: {
 
 export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeometry {
   const normalizedInput = normalizeInput(input);
-  const categoryMetrics = measureCategoryMetrics(normalizedInput.categories, normalizedInput.axisFontSize);
+  const categoryMetrics = measureCategoryMetrics(
+    normalizedInput.categories,
+    normalizedInput.axisFontSize,
+    input.measureText ?? estimateTextWidth,
+    normalizedInput.fontFamily,
+  );
   let strategy = resolveStrategy(normalizedInput, categoryMetrics);
   const defaults = defaultViewportInput(normalizedInput, categoryMetrics);
   const viewportInput = input.viewportInput || {};

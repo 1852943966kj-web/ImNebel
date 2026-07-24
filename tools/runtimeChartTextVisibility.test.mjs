@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import vue from '@vitejs/plugin-vue';
+import { createServer } from 'vite';
+import { chromium } from 'playwright';
 
 const sources = Object.fromEntries(await Promise.all(Object.entries({
   analysis: 'apps/admin/src/views/analysis/AnalysisTableEditorView.vue',
@@ -207,6 +210,120 @@ assert.equal(
   true,
   'runtime must honor an explicit nested label.visible=false setting',
 );
+
+const browserProbeDir = resolve(outdir, 'browser-probe');
+await mkdir(browserProbeDir, { recursive: true });
+await writeFile(resolve(browserProbeDir, 'index.html'), `
+  <!doctype html><html><body><div id="app"></div><script type="module" src="./main.ts"></script></body></html>
+`, 'utf8');
+await writeFile(resolve(browserProbeDir, 'main.ts'), `
+  import { createApp, h, nextTick, ref } from 'vue';
+  import RuntimeChartRenderer from '../../apps/shared/components/RuntimeChartRenderer.vue';
+  import { resolveDashboardThemeRuntime } from '../../apps/shared/dashboardThemeRuntime.ts';
+
+  const state = ref({ width: 420, height: 260, renderKey: 0 });
+  const theme = resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-mist-light' });
+  const spec = {
+    id: 'single-instance-probe', version: 2, chartType: 'horizontalBar', title: '',
+    dataSource: { kind: 'analysis', analysisTableId: '1' },
+    dimensions: [{ id: 'category', field: 'category', displayName: '类别' }],
+    measures: [{ id: 'value', kind: 'value', field: 'value', displayName: '数值', aggregation: 'SUM' }],
+    encodings: { x: ['category'], y: ['value'] },
+    visual: { themeRole: 'panel', label: { visible: true } },
+    interaction: { tooltip: true, legend: true, clickBehavior: 'none' },
+  };
+  const result = {
+    state: 'ready',
+    rows: [{ category: '短条', value: 12 }, { category: '长条', value: 100 }],
+    categories: ['短条', '长条'], series: [], diagnostics: [], sourceFingerprint: 'single-instance-probe',
+  };
+  createApp({
+    setup() {
+      return () => h('div', {
+        id: 'probe-host',
+        style: { width: state.value.width + 'px', height: state.value.height + 'px' },
+      }, [h(RuntimeChartRenderer, {
+        spec, result, theme,
+        container: { width: state.value.width, height: state.value.height, role: 'panel', density: 'normal' },
+        renderKey: state.value.renderKey,
+      })]);
+    },
+  }).mount('#app');
+  window.__runtimeProbeResize = async (width, height) => {
+    state.value = { width, height, renderKey: state.value.renderKey + 1 };
+    await nextTick();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  };
+`, 'utf8');
+
+const vite = await createServer({
+  root: resolve('.'),
+  plugins: [vue()],
+  logLevel: 'silent',
+  server: { host: '127.0.0.1', port: 0 },
+});
+let browser;
+try {
+  await vite.listen();
+  const address = vite.httpServer?.address();
+  assert.equal(typeof address, 'object');
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 }, deviceScaleFactor: 1 });
+  await page.goto(`http://127.0.0.1:${address.port}/.tmp-runtime-chart-text-visibility-test/browser-probe/index.html`);
+  await page.waitForSelector('.runtime-chart-echarts canvas, .runtime-chart-echarts svg');
+  const initial = await page.evaluate(() => {
+    const chart = document.querySelector('.runtime-chart-echarts');
+    const renderRoot = chart?.querySelector('canvas, svg');
+    chart?.setAttribute('data-probe-instance', 'initial');
+    renderRoot?.setAttribute('data-probe-render-root', 'initial');
+    return {
+      chartCount: document.querySelectorAll('.runtime-chart-echarts').length,
+      renderRootCount: document.querySelectorAll('.runtime-chart-echarts canvas, .runtime-chart-echarts svg').length,
+      width: renderRoot instanceof HTMLCanvasElement ? renderRoot.width : renderRoot?.getBoundingClientRect().width,
+    };
+  });
+  assert.equal(initial.chartCount, 1, '首次挂载只能有一个 echarts-for-vue 根');
+  assert.equal(initial.renderRootCount, 1, '首次挂载只能有一个活动 canvas/SVG 根');
+
+  for (const [width, height] of [[300, 220], [560, 300], [280, 210]]) {
+    await page.evaluate(([nextWidth, nextHeight]) => window.__runtimeProbeResize(nextWidth, nextHeight), [width, height]);
+    const snapshot = await page.evaluate(() => {
+      const chart = document.querySelector('.runtime-chart-echarts');
+      const renderRoot = chart?.querySelector('canvas, svg');
+      const canvas = renderRoot instanceof HTMLCanvasElement ? renderRoot : null;
+      const context = canvas?.getContext('2d');
+      const pixels = context && canvas
+        ? context.getImageData(0, 0, canvas.width, canvas.height).data
+        : null;
+      let paintedPixels = 0;
+      if (pixels) {
+        for (let index = 3; index < pixels.length; index += 4) {
+          if (pixels[index] > 0) paintedPixels += 1;
+        }
+      }
+      return {
+        chartCount: document.querySelectorAll('.runtime-chart-echarts').length,
+        renderRootCount: document.querySelectorAll('.runtime-chart-echarts canvas, .runtime-chart-echarts svg').length,
+        sameChart: chart?.getAttribute('data-probe-instance') === 'initial',
+        sameRenderRoot: renderRoot?.getAttribute('data-probe-render-root') === 'initial',
+        intrinsicWidth: canvas?.width,
+        clientWidth: canvas?.clientWidth,
+        paintedPixels,
+      };
+    });
+    assert.equal(snapshot.chartCount, 1, `resize ${width}x${height} 后只能有一个 echarts-for-vue 根`);
+    assert.equal(snapshot.renderRootCount, 1, `resize ${width}x${height} 后只能有一个活动 canvas/SVG 根`);
+    assert.equal(snapshot.sameChart, true, `resize ${width}x${height} 不得替换 VChart 实例根`);
+    assert.equal(snapshot.sameRenderRoot, true, `resize ${width}x${height} 不得遗留或替换渲染根`);
+    assert.equal(snapshot.intrinsicWidth, snapshot.clientWidth, 'canvas backing store 必须匹配当前帧宽度，不能保留上一帧尺寸');
+    assert.equal(snapshot.paintedPixels > 0, true, 'resize 后当前 canvas 必须包含一个非空活动帧');
+  }
+} finally {
+  await browser?.close();
+  await vite.close();
+}
+
+assert.doesNotMatch(sources.renderer, /<v-chart[\s\S]*?:key=/, '共享 renderer 不得用 key 在 resize 期间替换活动 VChart 实例');
 
 await rm(outdir, { recursive: true, force: true });
 console.log('runtime chart text visibility and four-surface parity tests passed');

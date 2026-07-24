@@ -1,3 +1,5 @@
+import { CHART_FONT_FAMILY } from './chartGeometry';
+
 export type CartesianLabelLayoutParams = {
   dataIndex?: number;
   seriesIndex?: number;
@@ -6,7 +8,7 @@ export type CartesianLabelLayoutParams = {
 };
 
 export type HorizontalBarLabelPlacement = {
-  placement: 'outside-end' | 'inside-end';
+  placement: 'outside-end' | 'inside-end' | 'safe-band';
   x: number;
   y: number;
   align: 'left' | 'right';
@@ -63,14 +65,16 @@ export function resolveHorizontalBarLabelPlacement(
   const plotRight = Math.max(finite(input.plot.left), finite(input.plot.right));
   const plotTop = Math.min(finite(input.plot.top), finite(input.plot.bottom));
   const plotBottom = Math.max(finite(input.plot.top), finite(input.plot.bottom));
+  const plotWidth = Math.max(0, plotRight - plotLeft);
+  const plotHeight = Math.max(0, plotBottom - plotTop);
   const rectX = finite(input.rect.x);
   const rectRight = rectX + finite(input.rect.width);
   const barLeft = Math.min(rectX, rectRight);
   const barRight = Math.max(rectX, rectRight);
   const rectY = finite(input.rect.y);
   const rectBottom = rectY + finite(input.rect.height);
-  const labelWidth = Math.max(0, finite(input.labelRect.width));
-  const labelHeight = Math.max(0, finite(input.labelRect.height));
+  const labelWidth = Math.min(plotWidth, Math.max(0, finite(input.labelRect.width)));
+  const labelHeight = Math.min(plotHeight, Math.max(0, finite(input.labelRect.height)));
   const distance = Math.max(0, finite(input.distance));
   const numericValue = Number(input.value);
   const positive = input.value === undefined || !Number.isFinite(numericValue) || numericValue >= 0;
@@ -78,6 +82,11 @@ export function resolveHorizontalBarLabelPlacement(
   const outsideFits = positive
     ? end + distance + labelWidth <= plotRight
     : end - distance - labelWidth >= plotLeft;
+  const visibleBarLeft = clamp(barLeft, plotLeft, plotRight);
+  const visibleBarRight = clamp(barRight, plotLeft, plotRight);
+  const insideFits = positive
+    ? end - distance - labelWidth >= visibleBarLeft && end - distance <= visibleBarRight
+    : end + distance >= visibleBarLeft && end + distance + labelWidth <= visibleBarRight;
   const y = clamp(
     (Math.min(rectY, rectBottom) + Math.max(rectY, rectBottom)) / 2,
     plotTop + labelHeight / 2,
@@ -94,8 +103,20 @@ export function resolveHorizontalBarLabelPlacement(
     };
   }
 
+  if (insideFits) {
+    return {
+      placement: 'inside-end',
+      x: positive
+        ? clamp(end - distance, plotLeft + labelWidth, plotRight)
+        : clamp(end + distance, plotLeft, plotRight - labelWidth),
+      y,
+      align: positive ? 'right' : 'left',
+      verticalAlign: 'middle',
+    };
+  }
+
   return {
-    placement: 'inside-end',
+    placement: 'safe-band',
     x: positive
       ? clamp(end - distance, plotLeft + labelWidth, plotRight)
       : clamp(end + distance, plotLeft, plotRight - labelWidth),
@@ -105,8 +126,17 @@ export function resolveHorizontalBarLabelPlacement(
   };
 }
 
-export function estimateCartesianLabelTextWidth(text: unknown, fontSize: number): number {
-  return [...String(text ?? '')].reduce((width, character) => (
+export function estimateCartesianLabelTextWidth(
+  text: unknown,
+  fontSize: number,
+  fontFamily = CHART_FONT_FAMILY,
+  measureText?: (text: string, fontSize: number, fontFamily: string) => number,
+): number {
+  const normalizedText = String(text ?? '');
+  if (measureText) {
+    return Math.max(0, finite(measureText(normalizedText, fontSize, fontFamily)));
+  }
+  return [...normalizedText].reduce((width, character) => (
     width + (/^[\x00-\xff]$/.test(character) ? fontSize * 0.62 : fontSize)
   ), 0);
 }
@@ -197,6 +227,16 @@ export function createCartesianLabelLayoutSolver(input: {
       const placedWidth = Math.min(measuredWidth, containerWidth);
       const placedHeight = Math.min(measuredHeight, containerHeight);
       if (orientation === 'horizontal') {
+        const laneStep = placedHeight;
+        const laneOffset = seriesIndex - (seriesCount - 1) / 2;
+        const barCenterY = finite(rect.y, originY) + finite(rect.height) / 2;
+        const categorySlotHeight = containerHeight / categoryCount;
+        const categorySlotIndex = clamp(
+          Math.floor((barCenterY - originY) / Math.max(1, categorySlotHeight)),
+          0,
+          categoryCount - 1,
+        );
+        const categoryCenterY = originY + (categorySlotIndex + 0.5) * categorySlotHeight;
         const placement = resolveHorizontalBarLabelPlacement({
           rect: {
             x: finite(rect.x, originX),
@@ -216,6 +256,11 @@ export function createCartesianLabelLayoutSolver(input: {
         });
         return {
           ...placement,
+          y: clamp(
+            categoryCenterY + laneOffset * laneStep,
+            originY + placedHeight / 2,
+            originY + containerHeight - placedHeight / 2,
+          ),
           width: placedWidth,
           height: placedHeight,
           fontSize,
@@ -263,9 +308,19 @@ export function createCartesianLabelLayoutSolver(input: {
       const topClearance = clamp(requestedTopClearance, 0, Math.max(0, maximumChannelBase - originY));
       const verticalMinimumTop = originY + topClearance;
       const channelBase = clamp(verticalMinimumTop, originY, maximumChannelBase);
-      const verticalTop = clamp(channelBase + laneIndex * laneStep, verticalMinimumTop, maximumTop);
+      const availableLaneRows = Math.max(
+        1,
+        Math.floor((containerHeight - topClearance + 1) / Math.max(1, laneStep)),
+      );
+      const laneRow = laneIndex % availableLaneRows;
+      const laneColumn = Math.floor(laneIndex / availableLaneRows);
+      const verticalTop = clamp(channelBase + laneRow * laneStep, verticalMinimumTop, maximumTop);
       const top = clamp(verticalTop, verticalMinimumTop, maximumTop);
-      const resolvedX = x;
+      const resolvedX = laneColumn === 0
+        ? x
+        : laneColumn % 2 === 1
+          ? (laneIndex % 2 === 0 ? plotCenterMax : plotCenterMin)
+          : x;
       const labelCenterY = top + placedHeight / 2;
       const anchorY = Number.isFinite(Number(rect.y)) ? finite(rect.y) : top;
 

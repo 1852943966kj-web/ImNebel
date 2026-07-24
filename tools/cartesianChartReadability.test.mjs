@@ -46,8 +46,22 @@ await build({
 });
 const {
   createCartesianLabelLayoutSolver,
+  estimateCartesianLabelTextWidth,
   resolveHorizontalBarLabelPlacement,
 } = await import(`${pathToFileURL(labelLayoutOutfile).href}?v=${Date.now()}`);
+
+const geometryOutfile = resolve(outdir, 'chartGeometry.mjs');
+await build({
+  entryPoints: [resolve('apps/shared/chartGeometry.ts')],
+  outfile: geometryOutfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { CHART_FONT_FAMILY, measureCategoryMetrics } = await import(
+  `${pathToFileURL(geometryOutfile).href}?v=${Date.now()}`
+);
 
 const presentationOutfile = resolve(outdir, 'chartPresentation.mjs');
 await build({
@@ -97,6 +111,28 @@ const rows = Array.from({ length: 18 }, (_, index) => ({
 }));
 
 const horizontalLabelPlot = { left: 40, right: 300, top: 10, bottom: 180 };
+
+test('geometry and label estimators pass the shared font family into text measurement', () => {
+  const categoryCalls = [];
+  measureCategoryMetrics(['宋体测量'], 12, (text, fontSize, fontFamily) => {
+    categoryCalls.push({ text, fontSize, fontFamily });
+    return 72;
+  });
+  assert.deepEqual(categoryCalls, [{ text: '宋体测量', fontSize: 12, fontFamily: CHART_FONT_FAMILY }]);
+
+  const labelCalls = [];
+  const width = estimateCartesianLabelTextWidth(
+    '123.45',
+    12,
+    CHART_FONT_FAMILY,
+    (text, fontSize, fontFamily) => {
+      labelCalls.push({ text, fontSize, fontFamily });
+      return 61;
+    },
+  );
+  assert.equal(width, 61);
+  assert.deepEqual(labelCalls, [{ text: '123.45', fontSize: 12, fontFamily: CHART_FONT_FAMILY }]);
+});
 
 test('horizontal bar labels use outside-end for short bars and inside-end for long bars', () => {
   const outside = resolveHorizontalBarLabelPlacement({
@@ -161,7 +197,7 @@ test('a label wider than its short horizontal bar uses available outside space',
 
 test('a horizontal bar label near the right plot boundary falls back inside without overflow', () => {
   const placement = resolveHorizontalBarLabelPlacement({
-    rect: { x: 250, y: 116, width: 42, height: 18 },
+    rect: { x: 230, y: 116, width: 62, height: 18 },
     labelRect: { width: 48, height: 12 },
     plot: horizontalLabelPlot,
     distance: 4,
@@ -172,6 +208,50 @@ test('a horizontal bar label near the right plot boundary falls back inside with
   assert.equal(placement.x, 288);
   assert.equal(placement.x - 48 >= horizontalLabelPlot.left, true);
   assert.equal(placement.x <= horizontalLabelPlot.right, true);
+});
+
+test('horizontal labels use a safe band when neither outside nor the bar interior can contain them', () => {
+  const positive = resolveHorizontalBarLabelPlacement({
+    rect: { x: 82, y: 116, width: 12, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: { left: 40, right: 100, top: 10, bottom: 180 },
+    distance: 4,
+    value: 25,
+  });
+  assert.equal(positive.placement, 'safe-band');
+  assert.equal(positive.align, 'right');
+  assert.equal(positive.x - 48 >= 40, true);
+  assert.equal(positive.x <= 100, true);
+
+  const negative = resolveHorizontalBarLabelPlacement({
+    rect: { x: 46, y: 140, width: 12, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: { left: 40, right: 100, top: 10, bottom: 180 },
+    distance: 4,
+    value: -25,
+  });
+  assert.equal(negative.placement, 'safe-band');
+  assert.equal(negative.align, 'left');
+  assert.equal(negative.x >= 40, true);
+  assert.equal(negative.x + 48 <= 100, true);
+});
+
+test('zero and oversized horizontal labels return finite safe-plot geometry in a narrow plot', () => {
+  const plot = { left: 10, right: 34, top: 20, bottom: 42 };
+  for (const value of [0, 999999999999, -999999999999]) {
+    const placement = resolveHorizontalBarLabelPlacement({
+      rect: { x: 21, y: 18, width: value === 0 ? 0 : 2, height: 2 },
+      labelRect: { width: 240, height: 80 },
+      plot,
+      distance: 4,
+      value,
+    });
+    assert.equal(placement.placement, 'safe-band');
+    assert.equal(Number.isFinite(placement.x), true);
+    assert.equal(Number.isFinite(placement.y), true);
+    assert.equal(placement.x >= plot.left && placement.x <= plot.right, true);
+    assert.equal(placement.y >= plot.top && placement.y <= plot.bottom, true);
+  }
 });
 
 test('horizontal bar labels at navigator window endpoints stay inside vertical plot bounds', () => {
@@ -1622,7 +1702,7 @@ test('real SVG keeps every visible 84/163 combo label complete, locally bound, a
         );
       });
       const overlaps = overlappingLabelPairs(evidence.labels);
-      assert.equal(overlaps.length, 0, `${categoryCount} 类目当前窗口数据标签不得相交: ${JSON.stringify(overlaps)}`);
+      assert.equal(overlaps.length, 0, `${categoryCount} 类目当前窗口数据标签不得相交: ${JSON.stringify({ size, visibleCount, plotRect: evidence.plotRect, overlaps })}`);
       denseNavigatorEvidence.push({
         chartType: 'combo',
         categoryCount,
@@ -1752,7 +1832,7 @@ function horizontalPositionEvidence(labelPosition) {
   const labels = evidence.labels.slice().sort((left, right) => left.dataIndex - right.dataIndex);
   assert.equal(labels.length, 2, `${labelPosition} 必须渲染两个完整数据标签`);
   assert.equal(labels.every((label) => label.paintedText === label.sourceText), true);
-  return { labels };
+  return { ...evidence, labels };
 }
 
 function horizontalGeometry(label) {
@@ -1764,7 +1844,7 @@ function horizontalGeometry(label) {
 }
 
 test('real SVG auto horizontal labels place a short bar outside and a long bar inside', () => {
-  const { labels } = horizontalPositionEvidence('auto');
+  const { labels, plotRect } = horizontalPositionEvidence('auto');
   const [shortLabel, longLabel] = labels;
   const shortBarRight = shortLabel.markRect.x + shortLabel.markRect.width;
   const longBarRight = longLabel.markRect.x + longLabel.markRect.width;
@@ -1779,6 +1859,66 @@ test('real SVG auto horizontal labels place a short bar outside and a long bar i
     true,
     `auto 长条标签必须实际位于条内: ${JSON.stringify(horizontalGeometry(longLabel))}`,
   );
+  for (const label of labels) {
+    assert.equal(label.labelRect.x >= plotRect.x - 0.5, true);
+    assert.equal(label.labelRect.y >= plotRect.y - 0.5, true);
+    assert.equal(label.labelRect.x + label.labelRect.width <= plotRect.x + plotRect.width + 0.5, true);
+    assert.equal(label.labelRect.y + label.labelRect.height <= plotRect.y + plotRect.height + 0.5, true);
+  }
+});
+
+test('real SVG resolves mixed positive negative and zero horizontal labels per datum across series', () => {
+  const size = { width: 620, height: 360 };
+  const rows = [
+    { category: '正短条', actual: 12, target: 18 },
+    { category: '正长条', actual: 100, target: 88 },
+    { category: '负短条', actual: -12, target: -18 },
+    { category: '负长条', actual: -100, target: -88 },
+    { category: '零值', actual: 0, target: 0 },
+  ];
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [
+        { field: 'actual', displayName: '实际值' },
+        { field: 'target', displayName: '目标值' },
+      ],
+      labelPosition: 'auto',
+    },
+    rows,
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  assert.equal(evidence.labels.length, rows.length * 2, '两个 series 的正负零数据标签都必须实际绘制');
+  const placementsBySeries = new Map();
+  for (const label of evidence.labels) {
+    const plotRight = evidence.plotRect.x + evidence.plotRect.width;
+    const plotBottom = evidence.plotRect.y + evidence.plotRect.height;
+    assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    assert.equal(label.labelRect.x + label.labelRect.width <= plotRight + 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    assert.equal(label.labelRect.y + label.labelRect.height <= plotBottom + 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    const barLeft = label.markRect.x;
+    const barRight = label.markRect.x + label.markRect.width;
+    const labelLeft = label.labelRect.x;
+    const labelRight = label.labelRect.x + label.labelRect.width;
+    const inside = labelLeft >= barLeft - 0.5 && labelRight <= barRight + 0.5;
+    const outside = label.dataIndex === 2
+      ? labelRight <= barLeft - 0.5
+      : label.dataIndex === 0 || label.dataIndex === 4
+        ? labelLeft >= barRight + 0.5
+        : false;
+    const placements = placementsBySeries.get(label.seriesIndex) || new Set();
+    if (inside) placements.add('inside');
+    if (outside) placements.add('outside');
+    placementsBySeries.set(label.seriesIndex, placements);
+  }
+  for (const [seriesIndex, placements] of placementsBySeries) {
+    assert.equal(placements.has('outside'), true, `series ${seriesIndex} 至少一个 datum 必须位于条外`);
+    assert.equal(placements.has('inside'), true, `series ${seriesIndex} 至少一个 datum 必须位于条内`);
+  }
 });
 
 function compactInlineMultiSeriesOption(labelPosition) {
@@ -2070,7 +2210,7 @@ test('minimum readable multi-series right labels give every series a complete no
       const range = { startValue: expectedIndex, endValue: expectedIndex };
       const evidence = collectActualCartesianLabels(option, size, range);
       const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
-      assert.equal(labels.length, seriesCount, `${seriesCount} 系列窗口 ${expectedIndex} 必须绘制全部标签`);
+      assert.equal(labels.length, seriesCount, `${seriesCount} 系列窗口 ${expectedIndex} 必须绘制全部标签: ${JSON.stringify({ grid: option.grid, navigator, shows: option.series.map((series) => series.label.show), summary: option.__dashboardAccessibleSummary })}`);
       labels.forEach((label) => {
         if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
           failures.push({ type: 'incomplete-series-label', seriesCount, expectedIndex, label });
@@ -2966,7 +3106,7 @@ test('ECharts keeps non-empty minimum 100x100 labels in bounds while preserving 
   const evidence = collectActualCartesianLabels(option, { width: 100, height: 100 });
   assert.equal(evidence.labels.length, 3, '三系列都必须进入实际渲染树');
   evidence.labels.forEach((label) => {
-    assert.equal(label.paintedText, label.sourceText, '有限像素内必须绘制完整格式化原值');
+    assert.equal(label.paintedText.replaceAll('\n', ''), label.sourceText, '有限像素内允许换行但必须绘制完整格式化原值');
     assert.equal(label.fontSize >= 9, true, '实际渲染字号不得低于 9px 最小可读字号');
     assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5 && label.labelRect.y >= evidence.plotRect.y - 0.5, true, `实际标签不得越过左上边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
     assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `实际标签不得越过右边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
