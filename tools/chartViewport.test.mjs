@@ -57,6 +57,16 @@ const runtimeRendererSource = await readFile(
   resolve('apps/shared/components/RuntimeChartRenderer.vue'),
   'utf8',
 );
+assert.doesNotMatch(
+  runtimeRendererSource,
+  /props\.renderState\s*\|\|/,
+  'RuntimeChartRenderer 不得用显式 renderState 旁路运行时状态归一化',
+);
+assert.match(
+  runtimeRendererSource,
+  /renderState:\s*props\.renderState/,
+  'RuntimeChartRenderer 必须把显式 renderState 交给统一运行时解析器',
+);
 const viewportSource = await readFile(resolve('apps/shared/chartViewport.ts'), 'utf8');
 assert.doesNotMatch(viewportSource, /rotate\??:/, 'viewport 输入不应继续承载旋转决策');
 
@@ -108,12 +118,16 @@ async function renderRuntimeRendererTemplate({
   isTableChart,
   hasChartData,
   summary = '',
+  rows = [],
+  runtimeState = hasChartData ? 'ready' : 'empty',
+  renderState,
 }) {
   const effectiveRenderState = resolveRuntimeChartComponentRenderState({
     isTableChart,
-    rows: [],
+    rows,
     hasChartData,
-    runtimeState: hasChartData ? 'ready' : 'empty',
+    runtimeState,
+    renderState,
   });
   const runtimeRendererApp = createSSRApp({
     ssrRender: runtimeRendererSsrRender,
@@ -131,7 +145,7 @@ async function renderRuntimeRendererTemplate({
         plotRef: null,
         isTableChart,
         resolvedTableColumns: [],
-        resolvedTableRows: [],
+        resolvedTableRows: rows,
         tablePagination: false,
         tableScroll: {},
         hasChartData,
@@ -224,6 +238,45 @@ assert.doesNotMatch(chartNoDataHtml, /data-table-stub="mounted"/, '普通图表�
 assert.doesNotMatch(chartNoDataHtml, /data-v-chart-stub="mounted"/, '普通图表无数据时不能挂载 VChart');
 assert.doesNotMatch(chartNoDataHtml, /runtime-chart-empty/, '普通图表无数据时默认 slot 必须由真实状态容器关闭');
 assert.match(chartNoDataHtml, /暂无数据/, '普通图表无数据时必须只渲染共享空态');
+
+const staleExplicitDataState = { phase: 'ready', content: 'data', freshness: 'refreshing' };
+const loadingTableWithRowsHtml = await renderRuntimeRendererTemplate({
+  isTableChart: true,
+  hasChartData: false,
+  rows: [{ value: 12 }],
+  runtimeState: 'loading',
+  renderState: staleExplicitDataState,
+});
+assert.doesNotMatch(loadingTableWithRowsHtml, /data-table-stub="mounted"/, 'loading 携带旧表格行时不能挂载 a-table');
+assert.doesNotMatch(loadingTableWithRowsHtml, /data-v-chart-stub="mounted"/, 'loading 不能挂载 VChart');
+assert.match(loadingTableWithRowsHtml, /正在加载数据/, 'loading 必须只渲染共享加载态');
+
+const queryErrorWithRowsHtml = await renderRuntimeRendererTemplate({
+  isTableChart: false,
+  hasChartData: false,
+  rows: [{ value: 12 }],
+  runtimeState: 'query-error',
+  renderState: {
+    phase: 'error',
+    content: 'data',
+    freshness: 'stale',
+    issue: { kind: 'query', code: 'CUSTOM_QUERY_FAILED', message: '自定义查询失败', retryable: true },
+  },
+});
+assert.doesNotMatch(queryErrorWithRowsHtml, /data-table-stub="mounted"/, 'query-error 不能挂载 a-table');
+assert.doesNotMatch(queryErrorWithRowsHtml, /data-v-chart-stub="mounted"/, 'query-error 携带旧数据时不能挂载 VChart');
+assert.match(queryErrorWithRowsHtml, /自定义查询失败/, 'query-error 必须保留调用方错误详情');
+
+const invalidConfigWithRowsHtml = await renderRuntimeRendererTemplate({
+  isTableChart: true,
+  hasChartData: false,
+  rows: [{ value: 12 }],
+  runtimeState: 'invalid-config',
+  renderState: staleExplicitDataState,
+});
+assert.doesNotMatch(invalidConfigWithRowsHtml, /data-table-stub="mounted"/, 'invalid-config 携带旧表格行时不能挂载 a-table');
+assert.doesNotMatch(invalidConfigWithRowsHtml, /data-v-chart-stub="mounted"/, 'invalid-config 不能挂载 VChart');
+assert.match(invalidConfigWithRowsHtml, /图表定义已失效/, 'invalid-config 必须只渲染共享错误态');
 
 const verticalNavigatorInput = {
   chartType: 'combo',

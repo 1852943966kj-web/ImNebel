@@ -432,11 +432,12 @@ const hasChartData = computed(() =>
     (props.result.series.length > 0 || props.result.rows.length > 0),
 );
 const effectiveRenderState = computed(() =>
-  props.renderState || resolveRuntimeChartComponentRenderState({
+  resolveRuntimeChartComponentRenderState({
     isTableChart: isTableChart.value,
     rows: contentRows.value,
     hasChartData: hasChartData.value,
     runtimeState: props.result.state,
+    renderState: props.renderState,
   }),
 );
 

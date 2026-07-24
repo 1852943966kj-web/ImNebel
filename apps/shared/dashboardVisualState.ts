@@ -35,16 +35,20 @@ export function resolveDashboardComponentRenderState(input: {
 }): ComponentRenderState {
   if (!input.configured) return { phase: 'idle', content: 'unconfigured', freshness: 'fresh' };
   const hasData = Array.isArray(input.rows) && input.rows.length > 0;
-  const content = hasData || input.hasLastSuccess ? 'data' : 'empty';
+  const runtimeLoading = input.runtimeState === 'loading';
   const invalidRuntime = input.runtimeState === 'invalid-config';
   const queryRuntime = input.runtimeState === 'query-error';
+  const runtimeBlocksContent = runtimeLoading || invalidRuntime || queryRuntime;
+  const content = runtimeBlocksContent
+    ? 'empty'
+    : hasData || input.hasLastSuccess ? 'data' : 'empty';
   const issue = input.invalidDefinition || invalidRuntime
     ? { kind: 'invalidDefinition' as const, code: 'INVALID_DEFINITION', message: '图表定义已失效', retryable: false }
     : queryRuntime
       ? { kind: 'query' as const, code: 'CHART_QUERY_FAILED', message: '图表数据加载失败', retryable: true }
     : input.error ?? undefined;
-  const pending = input.pending || input.runtimeState === 'loading';
-  const phase = issue ? 'error' : pending && !hasData ? 'loading' : 'ready';
+  const pending = input.pending || runtimeLoading;
+  const phase = issue ? 'error' : runtimeLoading || (pending && !hasData) ? 'loading' : 'ready';
   const freshness = issue || input.sourceUnavailable || input.runtimeState === 'stale-data'
     ? 'stale'
     : input.refreshing
@@ -58,6 +62,7 @@ export function resolveRuntimeChartComponentRenderState(input: {
   rows?: unknown[] | null;
   hasChartData: boolean;
   runtimeState: ChartRuntimeRenderState;
+  renderState?: ComponentRenderState;
 }): ComponentRenderState {
   const rows = Array.isArray(input.rows) ? input.rows : [];
   const tableOwnsEmptyContent = input.isTableChart && (
@@ -65,10 +70,24 @@ export function resolveRuntimeChartComponentRenderState(input: {
     || input.runtimeState === 'empty'
     || input.runtimeState === 'stale-data'
   );
-  return resolveDashboardComponentRenderState({
+  const resolvedState = resolveDashboardComponentRenderState({
     configured: true,
     rows,
     hasLastSuccess: input.hasChartData || rows.length > 0 || tableOwnsEmptyContent,
     runtimeState: input.runtimeState,
   });
+  const runtimeBlocksContent = input.runtimeState === 'loading'
+    || input.runtimeState === 'invalid-config'
+    || input.runtimeState === 'query-error';
+  if (!runtimeBlocksContent) return input.renderState ?? resolvedState;
+
+  const expectedIssueKind = input.runtimeState === 'invalid-config'
+    ? 'invalidDefinition'
+    : input.runtimeState === 'query-error'
+      ? 'query'
+      : undefined;
+  const explicitIssue = input.renderState?.issue;
+  return expectedIssueKind && explicitIssue?.kind === expectedIssueKind
+    ? { ...resolvedState, issue: explicitIssue }
+    : resolvedState;
 }
