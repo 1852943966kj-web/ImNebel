@@ -50,7 +50,7 @@
           </div>
 
           <v-chart
-            v-else-if="hasChartData"
+            v-if="hasChartData"
             :key="renderKey"
             class="runtime-chart-echarts"
             :option="chartOption"
@@ -90,6 +90,7 @@ import { buildChartPresentationResult, resolvePresentationSourceIndex } from '..
 import {
   applyCategoryNavigatorRuntimeOption,
   DASHBOARD_CATEGORY_NAVIGATOR_ID,
+  focusCategoryNavigatorWindow,
   selectCategoryNavigatorWindowEvent,
   type CategoryWindowState,
 } from '../categoryNavigator';
@@ -576,6 +577,12 @@ function sourceIndexForParams(params: any) {
 
 function handleChartClick(params: unknown) {
   const sourceIndex = sourceIndexForParams(params as any);
+  const focusedWindow = focusCategoryNavigatorWindow({
+    option: chartOption.value,
+    previous: categoryWindowState.value,
+    focusValue: sourceIndex,
+  });
+  if (focusedWindow) categoryWindowState.value = focusedWindow;
   const row = sourceIndex >= 0 ? props.result.rows[sourceIndex] || null : null;
   emit('chart-click', { params, row, sourceIndex });
 }

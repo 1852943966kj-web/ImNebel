@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { compileTemplate, parse } from '@vue/compiler-sfc';
+import { createSSRApp, h } from 'vue';
+import { renderToString } from '@vue/server-renderer';
 import { build } from 'esbuild';
 
 const outdir = resolve('.tmp-chart-viewport-test');
 const outfile = resolve(outdir, 'chartViewport.mjs');
 const categoryNavigatorOutfile = resolve(outdir, 'categoryNavigator.mjs');
+const runtimeRendererTemplateOutfile = resolve(outdir, 'RuntimeChartRenderer.template.mjs');
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 try {
@@ -32,6 +36,7 @@ const {
   applyCategoryNavigatorRuntimeOption,
   buildCategoryNavigator,
   DASHBOARD_CATEGORY_NAVIGATOR_ID,
+  focusCategoryNavigatorWindow,
   reconcileCategoryWindow,
   selectCategoryNavigatorWindowEvent,
 } = await import(`${pathToFileURL(categoryNavigatorOutfile).href}?v=${Date.now()}`);
@@ -41,6 +46,82 @@ const runtimeRendererSource = await readFile(
 );
 const viewportSource = await readFile(resolve('apps/shared/chartViewport.ts'), 'utf8');
 assert.doesNotMatch(viewportSource, /rotate\??:/, 'viewport 输入不应继续承载旋转决策');
+
+const runtimeRendererSfc = parse(runtimeRendererSource, {
+  filename: 'RuntimeChartRenderer.vue',
+});
+assert.ok(runtimeRendererSfc.descriptor.template, 'RuntimeChartRenderer 必须包含模板');
+const compiledRuntimeRendererTemplate = compileTemplate({
+  source: runtimeRendererSfc.descriptor.template.content,
+  filename: 'RuntimeChartRenderer.vue',
+  id: 'runtime-chart-renderer-mount-test',
+  ssr: true,
+  ssrCssVars: runtimeRendererSfc.descriptor.cssVars,
+});
+assert.deepEqual(
+  compiledRuntimeRendererTemplate.errors,
+  [],
+  'RuntimeChartRenderer 模板必须能完成 SSR 编译',
+);
+await writeFile(runtimeRendererTemplateOutfile, compiledRuntimeRendererTemplate.code, 'utf8');
+const { ssrRender: runtimeRendererSsrRender } = await import(
+  `${pathToFileURL(runtimeRendererTemplateOutfile).href}?v=${Date.now()}`
+);
+const runtimeRendererApp = createSSRApp({
+  ssrRender: runtimeRendererSsrRender,
+  setup() {
+    return {
+      isMetricChart: false,
+      metricReady: false,
+      effectiveRenderState: { status: 'ready' },
+      tokens: {},
+      rootStyle: {},
+      spec: { chartType: 'bar' },
+      hasCategoryNavigator: false,
+      serializedChartOption: '{}',
+      runtimeTitleText: '',
+      plotRef: null,
+      isTableChart: false,
+      hasChartData: true,
+      chartSeriesAccessibilitySummary: '图表系列：销售额',
+      renderKey: 'named-series',
+      chartOption: { series: [{ name: '销售额', data: [12] }] },
+      handleChartClick() {},
+      handleCategoryDataZoom() {},
+    };
+  },
+});
+runtimeRendererApp.component('DashboardComponentState', {
+  setup(_props, { slots }) {
+    return () => h('section', { class: 'dashboard-state-stub' }, slots.default?.());
+  },
+});
+runtimeRendererApp.component('MetricCardRenderer', {
+  setup() {
+    return () => h('div', { 'data-metric-card-stub': 'mounted' });
+  },
+});
+runtimeRendererApp.component('a-table', {
+  setup() {
+    return () => h('div', { 'data-table-stub': 'mounted' });
+  },
+});
+runtimeRendererApp.component('v-chart', {
+  setup() {
+    return () => h('div', { 'data-v-chart-stub': 'mounted' });
+  },
+});
+const runtimeRendererHtml = await renderToString(runtimeRendererApp);
+assert.match(
+  runtimeRendererHtml,
+  /runtime-chart-series-summary/,
+  '有命名系列时必须渲染 sr-only 系列摘要',
+);
+assert.match(
+  runtimeRendererHtml,
+  /data-v-chart-stub="mounted"/,
+  '有命名系列时仍必须挂载 VChart，不能被可访问摘要挤出渲染分支',
+);
 
 const verticalNavigatorInput = {
   chartType: 'combo',
@@ -494,6 +575,45 @@ assert.equal(
   typeof applyCategoryNavigatorRuntimeOption,
   'function',
   'Runtime navigator option 包装必须是可行为测试的纯函数',
+);
+assert.equal(
+  typeof focusCategoryNavigatorWindow,
+  'function',
+  '图表点击焦点必须通过可行为测试的纯函数写入窗口状态',
+);
+
+const focusWindowOption = {
+  xAxis: { type: 'category', data: Array.from({ length: 20 }, (_, index) => `C${index}`) },
+  series: [{ data: Array.from({ length: 20 }, (_, index) => index) }],
+  dataZoom: [{
+    id: DASHBOARD_CATEGORY_NAVIGATOR_ID,
+    type: 'slider',
+    orient: 'horizontal',
+    xAxisIndex: 0,
+    startValue: 6,
+    endValue: 9,
+  }],
+};
+assert.deepEqual(
+  focusCategoryNavigatorWindow({
+    option: focusWindowOption,
+    previous: { startValue: 6, endValue: 9 },
+    focusValue: 8,
+  }),
+  { startValue: 6, endValue: 9, focusValue: 8 },
+  '点击必须写入 raw source focus，同时保留当前窗口首尾',
+);
+assert.deepEqual(
+  focusCategoryNavigatorWindow({
+    option: {
+      xAxis: { type: 'category', data: Array.from({ length: 20 }, (_, index) => `C${index}`) },
+      series: [{ data: Array.from({ length: 20 }, (_, index) => index) }],
+    },
+    previous: null,
+    focusValue: 12,
+  }),
+  { startValue: 0, endValue: 19, focusValue: 12 },
+  'slider 暂未出现时也必须保存焦点，缩小后才能回到同一数据邻域',
 );
 
 const eventSystemNavigator = {
@@ -1350,6 +1470,11 @@ assert.match(
   runtimeRendererSource,
   /categoryWindowState/,
   'RuntimeChartRenderer 必须在 slider 隐藏期间保留源索引窗口',
+);
+assert.match(
+  runtimeRendererSource,
+  /function handleChartClick[\s\S]*focusCategoryNavigatorWindow\(\{[\s\S]*previous:\s*categoryWindowState\.value[\s\S]*focusValue:\s*sourceIndex[\s\S]*categoryWindowState\.value\s*=\s*focusedWindow/,
+  'RuntimeChartRenderer 点击处理必须把 raw source index 写回焦点窗口状态',
 );
 assert.match(
   runtimeRendererSource,

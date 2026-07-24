@@ -131,6 +131,19 @@ function systemNavigatorContext(option: RuntimeOption): SystemNavigatorContext |
   return { navigator, navigatorIndex, dataZoomCount: dataZoom.length, categoryCount };
 }
 
+function categoryCountForOption(option: RuntimeOption): number {
+  const axisCount = [...optionItems(option.xAxis), ...optionItems(option.yAxis)]
+    .filter((axis) => axis?.type === 'category' && Array.isArray(axis?.data))
+    .reduce((maximum, axis) => Math.max(maximum, axis.data.length), 0);
+  if (axisCount > 0) return axisCount;
+  return Math.max(
+    0,
+    ...optionItems(option.series).map((series) => (
+      Array.isArray(series?.data) ? series.data.length : 0
+    )),
+  );
+}
+
 function eventTargetsSystemNavigator(
   payload: RuntimeOption,
   context: SystemNavigatorContext,
@@ -219,6 +232,33 @@ export function selectCategoryNavigatorWindowEvent(input: {
     };
   }
   return null;
+}
+
+export function focusCategoryNavigatorWindow(input: {
+  option: RuntimeOption;
+  previous?: CategoryWindowState | null;
+  focusValue: unknown;
+}): CategoryWindowState | null {
+  const requestedFocus = optionalFiniteNumber(input.focusValue);
+  if (requestedFocus === undefined || requestedFocus < 0) return input.previous ?? null;
+
+  const context = systemNavigatorContext(input.option);
+  const categoryCount = context?.categoryCount ?? categoryCountForOption(input.option);
+  if (categoryCount <= 0) return input.previous ?? null;
+
+  const maximumIndex = categoryCount - 1;
+  const fallbackStart = optionalFiniteNumber(context?.navigator.startValue) ?? 0;
+  const fallbackEnd = optionalFiniteNumber(context?.navigator.endValue) ?? maximumIndex;
+  const rawStart = optionalFiniteNumber(input.previous?.startValue) ?? fallbackStart;
+  const rawEnd = optionalFiniteNumber(input.previous?.endValue) ?? fallbackEnd;
+  const first = Math.max(0, Math.min(maximumIndex, Math.trunc(rawStart)));
+  const second = Math.max(0, Math.min(maximumIndex, Math.trunc(rawEnd)));
+
+  return {
+    startValue: Math.min(first, second),
+    endValue: Math.max(first, second),
+    focusValue: Math.max(0, Math.min(maximumIndex, Math.trunc(requestedFocus))),
+  };
 }
 
 type RuntimeLabelLayout = ((params: RuntimeOption) => unknown) & {
