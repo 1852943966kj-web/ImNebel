@@ -42,6 +42,30 @@ await build({
 
 const runtime = await import(pathToFileURL(fileURLToPath(outfile)).href);
 
+const dashboardSyncOutfile = new URL('dashboardSync.mjs', outdir);
+await build({
+  entryPoints: ['packages/schemas/src/dashboard-sync.ts'],
+  outfile: fileURLToPath(dashboardSyncOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const dashboardSyncProbe = await import(pathToFileURL(fileURLToPath(dashboardSyncOutfile)).href);
+assert.equal(typeof runtime.migrateLegacyChartConfigToSpec, 'function');
+assert.equal(typeof dashboardSyncProbe.normalizeAnalysisChartDefinition, 'function');
+const [chartRuntimeSource, dashboardSyncSource] = await Promise.all([
+  readFile('packages/schemas/src/chart-runtime.ts', 'utf8'),
+  readFile('packages/schemas/src/dashboard-sync.ts', 'utf8'),
+]);
+assert.doesNotMatch(
+  dashboardSyncSource,
+  /import\s*\{[^}]*barVisualOverridesFromViewConfig[^}]*\}\s*from\s*["']\.\/chart-runtime\.js["']/s,
+  'dashboard-sync 不得从 chart-runtime value-import bar converter 形成运行时循环',
+);
+assert.match(chartRuntimeSource, /from\s*["']\.\/chart-bar-visual\.js["']/);
+assert.match(dashboardSyncSource, /from\s*["']\.\/chart-bar-visual\.js["']/);
+
 const optionOutfile = new URL('chartRuntimeOption.mjs', outdir);
 await build({
   entryPoints: ['apps/shared/chartRuntimeOption.ts'],
@@ -74,10 +98,13 @@ const {
   barVisualOverridesFromViewConfig,
   barGeometryModelFromVisual,
   mergeBarVisualGeometry,
+  mergeDashboardBarGeometryOverride,
   mergeChartVisual,
   normalizeBarGeometryModel,
   optionalBarMaxWidth,
   optionalPercentNumber,
+  resolveDashboardBarGeometryModel,
+  resolveDashboardChartVisual,
   resolveBarWidthMode,
 } = await import(pathToFileURL(fileURLToPath(visualConfigOutfile)).href);
 
@@ -227,6 +254,46 @@ const invalidCanonicalModeDirectSpec = {
     bar: { widthMode: 'invalid', fixedWidth: 72 },
   },
 };
+const legacyMaxWidthSchemaSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'legacy-max-width-source',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    visual: { bar: { maxWidth: 72 } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const legacyMaxWidthDirectSpec = {
+  ...canonicalBarGeometrySpec,
+  id: 'legacy-max-width-adapter',
+  visual: {
+    ...canonicalBarGeometrySpec.visual,
+    bar: { maxWidth: 72 },
+  },
+};
+const legacyMaxWidthRoundtrippedSpec = JSON.parse(JSON.stringify(legacyMaxWidthDirectSpec));
+for (const [sourceName, sourceSpec] of [
+  ['schema SOURCE', legacyMaxWidthSchemaSpec],
+  ['raw runtime adapter', legacyMaxWidthDirectSpec],
+  ['JSON roundtrip runtime adapter', legacyMaxWidthRoundtrippedSpec],
+]) {
+  const legacyConfig = runtimeSpecToLegacyChartConfig(sourceSpec);
+  assert.equal(legacyConfig.barWidthMode, 'fixed', `${sourceName} 必须把 deprecated maxWidth 解释为 fixed`);
+  assert.equal(legacyConfig.customStyle?.barMaxWidth, 72, `${sourceName} 必须保留 deprecated maxWidth 数值`);
+}
+assert.equal(legacyMaxWidthSchemaSpec.visual.bar.widthMode, 'fixed');
+assert.equal(legacyMaxWidthSchemaSpec.visual.bar.fixedWidth, 72);
+const explicitAutoLegacyWidthSpec = {
+  ...legacyMaxWidthDirectSpec,
+  id: 'legacy-max-width-explicit-auto',
+  visual: {
+    ...legacyMaxWidthDirectSpec.visual,
+    bar: { widthMode: 'auto', maxWidth: 72 },
+  },
+};
+assert.equal(runtimeSpecToLegacyChartConfig(explicitAutoLegacyWidthSpec).barWidthMode, 'auto');
+assert.equal(runtimeSpecToLegacyChartConfig(explicitAutoLegacyWidthSpec).customStyle?.barMaxWidth, undefined);
 const missingCanonicalModeGeometry = barGeometryModelFromVisual({ fixedWidth: 72 });
 const missingCanonicalModeAdapterConfig = runtimeSpecToLegacyChartConfig(missingCanonicalModeDirectSpec);
 assert.deepEqual(
@@ -990,6 +1057,7 @@ const runtimeOptionInput = {
 for (const [modeName, modeSpec] of [
   ['missing', missingCanonicalModeDirectSpec],
   ['invalid', invalidCanonicalModeDirectSpec],
+  ['explicit auto legacy', explicitAutoLegacyWidthSpec],
 ]) {
   const modeOption = buildRuntimeChartOption({
     spec: modeSpec,
@@ -1008,6 +1076,19 @@ const explicitFixedModeOption = buildRuntimeChartOption({
 });
 assert.equal(explicitFixedModeOption.series[0].barWidth, undefined);
 assert.equal(explicitFixedModeOption.series[0].barMaxWidth, 72, '显式 fixed 仍必须发送规范固定宽度');
+for (const [sourceName, sourceSpec] of [
+  ['legacy raw', legacyMaxWidthDirectSpec],
+  ['legacy JSON roundtrip', legacyMaxWidthRoundtrippedSpec],
+]) {
+  const legacyWidthOption = buildRuntimeChartOption({
+    spec: sourceSpec,
+    result: runtime.buildChartDataResult(sourceSpec, [{ 月份: '7月', 销售额: 1280 }]),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 960, height: 420, role: 'panel', density: 'normal' },
+  });
+  assert.equal(legacyWidthOption.series[0].barWidth, undefined);
+  assert.equal(legacyWidthOption.series[0].barMaxWidth, 72, `${sourceName} 必须把 maxWidth 发送为固定宽度`);
+}
 
 function stableOptionProjection(value) {
   if (typeof value === 'function') return `[Function:${value.name || 'anonymous'}]`;
@@ -1156,8 +1237,13 @@ assert.doesNotMatch(
 );
 assert.match(
   chartAttrSource,
-  /normalizeAnalysisChartConfig[\s\S]*barGeometryModelFromVisual/,
-  '看板端链接分析图表时必须通过共享规范 model 转换柱形几何',
+  /vcAny\.analysisVisualDefaults\s*=\s*normalized\.visual/,
+  '看板端链接分析图表时必须把来源 visual 持久化到 analysisVisualDefaults',
+);
+assert.doesNotMatch(
+  chartAttrSource,
+  /bar:\s*normalized\.visual\.bar/,
+  '看板端不得把来源 bar 默认值复制到 dashboard override',
 );
 assert.match(
   chartAttrSource,
@@ -1166,9 +1252,69 @@ assert.match(
 );
 assert.match(
   chartAttrSource,
-  /const barGeometryModel = computed\([\s\S]*mergeBarVisualGeometry/,
-  '看板端共享控件 setter 必须基于现有 canonical bar 仅覆盖几何字段',
+  /const barGeometryModel = computed\([\s\S]*resolveDashboardBarGeometryModel[\s\S]*mergeDashboardBarGeometryOverride/,
+  '看板端共享控件必须从来源与 override 解析显示值，并只写几何 override',
 );
+const inheritedGeometryViewConfig = JSON.parse(JSON.stringify({
+  analysisVisualDefaults: {
+    bar: {
+      categoryGapPercent: 60,
+      seriesGapPercent: 80,
+      widthMode: 'fixed',
+      fixedWidth: 72,
+      radius: 6,
+      fillMode: 'glass',
+    },
+  },
+  dashboardOverrides: {},
+}));
+const inheritedGeometryBeforeRead = JSON.stringify(inheritedGeometryViewConfig);
+assert.deepEqual(
+  resolveDashboardBarGeometryModel(inheritedGeometryViewConfig),
+  { categoryGapPercent: 60, seriesGapPercent: 80, widthMode: 'fixed', fixedWidth: 72 },
+  '无 bar override 时，Attr 必须显示分析来源的 canonical 几何',
+);
+assert.equal(
+  JSON.stringify(inheritedGeometryViewConfig),
+  inheritedGeometryBeforeRead,
+  '读取来源几何不得创建或修改 dashboardOverrides.visual.bar',
+);
+const geometryOverrideVisual = mergeDashboardBarGeometryOverride(
+  inheritedGeometryViewConfig,
+  { seriesGapPercent: 30 },
+);
+assert.deepEqual(geometryOverrideVisual, {
+  bar: {
+    categoryGapPercent: 60,
+    seriesGapPercent: 30,
+    widthMode: 'fixed',
+    fixedWidth: 72,
+  },
+});
+const effectiveVisualAfterGeometryEdit = resolveDashboardChartVisual({
+  ...inheritedGeometryViewConfig,
+  dashboardOverrides: { visual: geometryOverrideVisual },
+});
+assert.deepEqual(effectiveVisualAfterGeometryEdit.bar, {
+  categoryGapPercent: 60,
+  seriesGapPercent: 30,
+  widthMode: 'fixed',
+  fixedWidth: 72,
+  radius: 6,
+  fillMode: 'glass',
+}, '来源非几何样式必须通过有效 visual 合并保留，且不得被复制进 override');
+const existingNonGeometryOverride = mergeDashboardBarGeometryOverride({
+  ...inheritedGeometryViewConfig,
+  dashboardOverrides: {
+    visual: {
+      label: { visible: false },
+      bar: { radius: 3, fillMode: 'solid' },
+    },
+  },
+}, { categoryGapPercent: 40 });
+assert.equal(existingNonGeometryOverride.label.visible, false);
+assert.equal(existingNonGeometryOverride.bar.radius, 3);
+assert.equal(existingNonGeometryOverride.bar.fillMode, 'solid');
 assert.match(barGeometryControlsSource, /类目组间距/);
 assert.match(barGeometryControlsSource, /组内系列间距/);
 assert.match(barGeometryControlsSource, /柱宽模式/);

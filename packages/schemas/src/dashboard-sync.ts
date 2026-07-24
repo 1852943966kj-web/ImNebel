@@ -3,7 +3,7 @@ import type {
   DashboardThemeRuntimeSnapshot,
   DashboardVisualOverrides,
 } from "./dashboard-theme.js";
-import { barVisualOverridesFromViewConfig } from "./chart-runtime.js";
+import { barVisualOverridesFromViewConfig } from "./chart-bar-visual.js";
 import type { ChartSpec, ChartVisualSpec, QueryPlan } from "./chart-runtime.js";
 
 export type RevisionString = string;

@@ -115,3 +115,61 @@ export function barGeometryModelFromVisual(
     fixedWidth: source.fixedWidth ?? legacyMaxWidth,
   });
 }
+
+function chartVisualLayer(value: unknown): Partial<ChartVisualSpec> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Partial<ChartVisualSpec>
+    : undefined;
+}
+
+function dashboardVisualOverrideLayer(
+  viewConfig: Record<string, unknown>,
+): Partial<ChartVisualSpec> | undefined {
+  const dashboardOverrides = viewConfig.dashboardOverrides;
+  if (!dashboardOverrides || typeof dashboardOverrides !== 'object' || Array.isArray(dashboardOverrides)) {
+    return undefined;
+  }
+  return chartVisualLayer((dashboardOverrides as Record<string, unknown>).visual);
+}
+
+export function resolveDashboardChartVisual(
+  viewConfig: Record<string, unknown>,
+): ChartVisualSpec {
+  const chartSpecSnapshot = viewConfig.chartSpecSnapshot;
+  const chartSpec = viewConfig.chartSpec;
+  const snapshotVisual = chartSpecSnapshot && typeof chartSpecSnapshot === 'object'
+    ? (chartSpecSnapshot as Record<string, unknown>).visual
+    : chartSpec && typeof chartSpec === 'object'
+      ? (chartSpec as Record<string, unknown>).visual
+      : undefined;
+  const legacyBar = barVisualOverridesFromViewConfig(viewConfig);
+
+  return mergeChartVisual(
+    chartVisualLayer(viewConfig.analysisVisualDefaults),
+    chartVisualLayer(viewConfig.visual),
+    chartVisualLayer(snapshotVisual),
+    legacyBar ? { bar: legacyBar } : undefined,
+    dashboardVisualOverrideLayer(viewConfig),
+  );
+}
+
+export function resolveDashboardBarGeometryModel(
+  viewConfig: Record<string, unknown>,
+): BarGeometryModel {
+  return barGeometryModelFromVisual(resolveDashboardChartVisual(viewConfig).bar, viewConfig);
+}
+
+export function mergeDashboardBarGeometryOverride(
+  viewConfig: Record<string, unknown>,
+  geometry: Partial<BarGeometryModel> | undefined,
+): Partial<ChartVisualSpec> {
+  const visualOverride = dashboardVisualOverrideLayer(viewConfig) || {};
+  const displayedGeometry = resolveDashboardBarGeometryModel(viewConfig);
+  return {
+    ...visualOverride,
+    bar: mergeBarVisualGeometry(
+      visualOverride.bar,
+      { ...displayedGeometry, ...(geometry || {}) },
+    ),
+  };
+}

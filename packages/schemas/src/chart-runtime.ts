@@ -1,4 +1,10 @@
 import { stableFingerprint } from './dashboard-sync.js';
+import {
+  normalizeChartBarVisualSpec,
+  type ChartBarVisualSpec,
+} from './chart-bar-visual.js';
+
+export { barVisualOverridesFromViewConfig } from './chart-bar-visual.js';
 
 export type ChartRuntimeStateName =
   | 'loading'
@@ -108,18 +114,7 @@ export type ChartVisualSpec = {
     gradient?: boolean;
     glow?: boolean;
   }>;
-  bar?: {
-    radius?: number;
-    widthMode?: 'auto' | 'fixed';
-    fixedWidth?: number;
-    seriesGapPercent?: number;
-    categoryGapPercent?: number;
-    /** @deprecated Legacy ChartSpec compatibility; use fixedWidth + widthMode. */
-    maxWidth?: number | 'auto';
-    /** @deprecated Legacy ChartSpec compatibility; use seriesGapPercent. */
-    gapPercent?: number;
-    fillMode?: 'solid' | 'gradient' | 'glass';
-  };
+  bar?: ChartBarVisualSpec;
   line?: {
     smooth?: boolean;
     width?: number;
@@ -263,78 +258,12 @@ function optionalFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-function optionalClampedNumber(value: unknown, minimum: number, maximum: number): number | undefined {
-  const number = optionalFiniteNumber(value);
-  return number === undefined ? undefined : Math.max(minimum, Math.min(maximum, number));
-}
-
-function optionalPercent(value: unknown, maximum: number): number | undefined {
-  const text = cleanText(value);
-  if (!text) return undefined;
-  const numericText = text.endsWith('%') ? text.slice(0, -1).trim() : text;
-  if (!numericText) return undefined;
-  const number = Number(numericText);
-  return Number.isFinite(number) ? Math.max(0, Math.min(maximum, number)) : undefined;
-}
-
 function optionalBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-export function barVisualOverridesFromViewConfig(
-  viewConfig: Record<string, unknown>,
-): NonNullable<ChartVisualSpec['bar']> | undefined {
-  const customStyle = asRecord(viewConfig.customStyle);
-  const result: NonNullable<ChartVisualSpec['bar']> = {};
-
-  const radius = optionalClampedNumber(
-    viewConfig.barRadius ?? customStyle.barRadius,
-    0,
-    Number.MAX_SAFE_INTEGER,
-  );
-  if (radius !== undefined) result.radius = radius;
-
-  const seriesGapPercent = optionalPercent(viewConfig.barGap ?? customStyle.barGap, 100);
-  if (seriesGapPercent !== undefined) result.seriesGapPercent = seriesGapPercent;
-
-  const categoryGapPercent = optionalPercent(
-    viewConfig.barCategoryGap ?? customStyle.barCategoryGap,
-    80,
-  );
-  if (categoryGapPercent !== undefined) result.categoryGapPercent = categoryGapPercent;
-
-  const explicitMode = cleanText(
-    viewConfig.barWidthMode ?? customStyle.barWidthMode,
-  ).toLowerCase();
-  const fixedWidth = optionalClampedNumber(
-    viewConfig.barMaxWidth ?? customStyle.barMaxWidth,
-    8,
-    96,
-  );
-  if (explicitMode === 'auto') {
-    result.widthMode = 'auto';
-  } else if (explicitMode === 'fixed' || fixedWidth !== undefined) {
-    result.widthMode = 'fixed';
-    if (fixedWidth !== undefined) result.fixedWidth = fixedWidth;
-  }
-
-  const fillMode = cleanText(viewConfig.barFillMode ?? customStyle.barFillMode);
-  if (fillMode === 'solid' || fillMode === 'gradient' || fillMode === 'glass') {
-    result.fillMode = fillMode;
-  }
-
-  return Object.keys(result).length > 0 ? result : undefined;
-}
-
 function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVisualSpec {
   const customStyle = asRecord(viewConfig.customStyle);
-  const analysisVisualDefaults = asRecord(viewConfig.analysisVisualDefaults);
-  const explicitVisual = asRecord(viewConfig.visual);
-  const nestedBar = {
-    ...asRecord(analysisVisualDefaults.bar),
-    ...asRecord(explicitVisual.bar),
-  };
-  const legacyBar = barVisualOverridesFromViewConfig(viewConfig);
   const showLabel = optionalBoolean(viewConfig.showLabel ?? customStyle.showLabel);
   const labelPosition = cleanText(viewConfig.labelPosition ?? customStyle.labelPosition) || undefined;
   const showGrid = optionalBoolean(viewConfig.showGridLines ?? customStyle.showGridLines);
@@ -344,40 +273,6 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
   const leftYName = cleanText(viewConfig.leftYAxisName ?? customStyle.leftYAxisName) || undefined;
   const rightYName = cleanText(viewConfig.rightYAxisName ?? customStyle.rightYAxisName) || undefined;
   const roundedBars = optionalBoolean(viewConfig.roundedBars ?? customStyle.roundedBars);
-  const barRadius = optionalClampedNumber(
-    nestedBar.radius ?? legacyBar?.radius,
-    0,
-    Number.MAX_SAFE_INTEGER,
-  );
-  const rawBarFixedWidth = nestedBar.fixedWidth
-    ?? (nestedBar.maxWidth === 'auto' ? undefined : nestedBar.maxWidth)
-    ?? legacyBar?.fixedWidth;
-  const hasCanonicalWidthMode = Object.prototype.hasOwnProperty.call(nestedBar, 'widthMode');
-  const canonicalWidthMode = cleanText(nestedBar.widthMode).toLowerCase();
-  const barWidthMode = hasCanonicalWidthMode
-    ? canonicalWidthMode === 'fixed' ? 'fixed' : 'auto'
-    : cleanText(
-      (cleanText(nestedBar.maxWidth).toLowerCase() === 'auto' ? 'auto' : undefined)
-        ?? legacyBar?.widthMode,
-    ).toLowerCase();
-  const rawBarMaxWidthText = cleanText(rawBarFixedWidth);
-  const fixedWidth = rawBarMaxWidthText
-    ? optionalClampedNumber(rawBarFixedWidth, 8, 96)
-    : undefined;
-  const normalizedBarWidthMode: 'auto' | 'fixed' = barWidthMode === 'fixed'
-    ? 'fixed'
-    : 'auto';
-  const barSeriesGapPercent = optionalPercent(
-    nestedBar.seriesGapPercent
-      ?? nestedBar.gapPercent
-      ?? legacyBar?.seriesGapPercent,
-    100,
-  );
-  const barCategoryGapPercent = optionalPercent(
-    nestedBar.categoryGapPercent
-      ?? legacyBar?.categoryGapPercent,
-    80,
-  );
   const lineSmooth = optionalBoolean(viewConfig.lineSmooth ?? customStyle.lineSmooth);
   const visual: ChartVisualSpec = {
     themeRole: 'panel',
@@ -393,18 +288,7 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
       ...(leftYName ? { leftYName } : {}),
       ...(rightYName ? { rightYName } : {}),
     },
-    bar: {
-      radius: barRadius,
-      widthMode: normalizedBarWidthMode,
-      fixedWidth: fixedWidth ?? (normalizedBarWidthMode === 'fixed' ? 24 : undefined),
-      seriesGapPercent: barSeriesGapPercent,
-      categoryGapPercent: barCategoryGapPercent,
-      fillMode: cleanText(nestedBar.fillMode ?? legacyBar?.fillMode) === 'glass'
-        ? 'glass'
-        : cleanText(nestedBar.fillMode ?? legacyBar?.fillMode) === 'solid'
-          ? 'solid'
-          : 'gradient',
-    },
+    bar: normalizeChartBarVisualSpec(viewConfig),
     line: {
       smooth: lineSmooth,
       area: optionalBoolean(viewConfig.lineArea ?? customStyle.lineArea),

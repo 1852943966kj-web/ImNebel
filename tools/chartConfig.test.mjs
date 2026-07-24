@@ -383,6 +383,8 @@ function geometryOption({
   seriesCount = 1,
   barWidthMode,
   barMaxWidth,
+  categoryGapPercent = 8,
+  seriesGapPercent = 12,
   renderScale,
   renderTokens,
 }) {
@@ -399,8 +401,8 @@ function geometryOption({
       chartType,
       xField: ['category'],
       yFields: Array.from({ length: seriesCount }, (_unused, index) => ({ field: `value${index + 1}` })),
-      barGap: '12%',
-      barCategoryGap: '8%',
+      barGap: `${seriesGapPercent}%`,
+      barCategoryGap: `${categoryGapPercent}%`,
       barWidthMode,
       customStyle,
     },
@@ -409,6 +411,134 @@ function geometryOption({
     renderScale,
     renderTokens,
   });
+}
+
+function assertBarLayoutMatrixCase({
+  chartType,
+  seriesCount,
+  fixedWidth,
+  categoryGapPercent,
+  seriesGapPercent,
+}) {
+  const categoryCount = 4;
+  const size = { width: 1200, height: 1200 };
+  const option = geometryOption({
+    chartType,
+    categories: categoryCount,
+    seriesCount,
+    width: size.width,
+    height: size.height,
+    barWidthMode: 'fixed',
+    barMaxWidth: fixedWidth,
+    categoryGapPercent,
+    seriesGapPercent,
+  });
+  option.animation = false;
+  const caseName = [
+    chartType,
+    `${seriesCount}-series`,
+    `fixed-${fixedWidth}`,
+    `category-gap-${categoryGapPercent}`,
+    `series-gap-${seriesGapPercent}`,
+  ].join('/');
+  assert.equal(
+    option.series.every((series) => (
+      Number.isFinite(Number(series.barMaxWidth))
+      && Number(series.barMaxWidth) > 0
+      && Number(series.barMaxWidth) <= fixedWidth
+    )),
+    true,
+    `${caseName} option 的解析宽度不得超过固定边界`,
+  );
+  const chart = echarts.init(null, null, {
+    renderer: 'svg',
+    ssr: true,
+    width: size.width,
+    height: size.height,
+  });
+  const epsilon = 1e-4;
+  const thicknesses = [];
+  try {
+    chart.setOption(option, true);
+    const seriesModels = chart.getModel().getSeries();
+    assert.equal(seriesModels.length, seriesCount, `${caseName} 系列数必须完整`);
+    for (const seriesModel of seriesModels) {
+      const coordinateSystem = seriesModel.coordinateSystem;
+      const plotRect = typeof coordinateSystem.getRect === 'function'
+        ? coordinateSystem.getRect()
+        : coordinateSystem.master.getRect();
+      const plotValues = [plotRect.x, plotRect.y, plotRect.width, plotRect.height].map(Number);
+      assert.equal(plotValues.every(Number.isFinite), true, `${caseName} plot rect 必须是有限数`);
+      const [plotX, plotY, plotWidth, plotHeight] = plotValues;
+      const plotLeft = Math.min(plotX, plotX + plotWidth);
+      const plotRight = Math.max(plotX, plotX + plotWidth);
+      const plotTop = Math.min(plotY, plotY + plotHeight);
+      const plotBottom = Math.max(plotY, plotY + plotHeight);
+      const data = seriesModel.getData();
+      assert.equal(data.count(), categoryCount, `${caseName} 每个系列必须保留全部类目`);
+      for (let dataIndex = 0; dataIndex < data.count(); dataIndex += 1) {
+        const layout = data.getItemLayout(dataIndex);
+        const values = [layout.x, layout.y, layout.width, layout.height].map(Number);
+        assert.equal(values.every(Number.isFinite), true, `${caseName} item ${dataIndex} 布局必须是有限数`);
+        const [x, y, width, height] = values;
+        const left = Math.min(x, x + width);
+        const right = Math.max(x, x + width);
+        const top = Math.min(y, y + height);
+        const bottom = Math.max(y, y + height);
+        assert.ok(left >= plotLeft - epsilon, `${caseName} item ${dataIndex} 左边界不得越出 plot`);
+        assert.ok(right <= plotRight + epsilon, `${caseName} item ${dataIndex} 右边界不得越出 plot`);
+        assert.ok(top >= plotTop - epsilon, `${caseName} item ${dataIndex} 上边界不得越出 plot`);
+        assert.ok(bottom <= plotBottom + epsilon, `${caseName} item ${dataIndex} 下边界不得越出 plot`);
+        const thickness = chartType === 'horizontalBar' ? Math.abs(height) : Math.abs(width);
+        assert.ok(thickness <= fixedWidth + epsilon, `${caseName} 实际柱厚不得超过固定边界`);
+        thicknesses.push(thickness);
+      }
+    }
+  } finally {
+    chart.dispose();
+  }
+  return Math.max(...thicknesses);
+}
+
+const barLayoutMatrixResults = [];
+for (const chartType of ['bar', 'horizontalBar']) {
+  for (const seriesCount of [1, 3]) {
+    for (const fixedWidth of [8, 96]) {
+      for (const categoryGapPercent of [0, 80]) {
+        for (const seriesGapPercent of [0, 100]) {
+          const maxThickness = assertBarLayoutMatrixCase({
+            chartType,
+            seriesCount,
+            fixedWidth,
+            categoryGapPercent,
+            seriesGapPercent,
+          });
+          barLayoutMatrixResults.push({
+            chartType,
+            seriesCount,
+            fixedWidth,
+            categoryGapPercent,
+            seriesGapPercent,
+            maxThickness,
+          });
+        }
+      }
+    }
+  }
+}
+for (const result of barLayoutMatrixResults.filter((entry) => entry.fixedWidth === 8)) {
+  const wideBoundary = barLayoutMatrixResults.find((entry) => (
+    entry.chartType === result.chartType
+    && entry.seriesCount === result.seriesCount
+    && entry.fixedWidth === 96
+    && entry.categoryGapPercent === result.categoryGapPercent
+    && entry.seriesGapPercent === result.seriesGapPercent
+  ));
+  assert.ok(wideBoundary, '每个 8px case 必须存在对应的 96px case');
+  assert.ok(
+    wideBoundary.maxThickness > result.maxThickness + 1e-4,
+    `${result.chartType}/${result.seriesCount}-series 的 8px 与 96px 边界必须真实改变 layout thickness`,
+  );
 }
 
 const wideSixGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 1 });

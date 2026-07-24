@@ -275,7 +275,9 @@ import { chartMeasuresForQuery, normalizeChartViewConfig } from "@shared/chartCo
 import {
   barGeometryModelFromVisual,
   mergeBarVisualGeometry,
+  mergeDashboardBarGeometryOverride,
   mergeChartVisual,
+  resolveDashboardBarGeometryModel,
 } from "@shared/chartVisualConfig";
 import { buildAutomaticClickLinkagePlan, filterFieldsForChartSource } from "@shared/dashboardFilterLinkage";
 import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
@@ -447,21 +449,7 @@ async function onLinkAnalysisChange(val: string | null) {
     vcAny.xAxisName = normalized.xAxisName;
     vcAny.leftYAxisName = normalized.leftYAxisName;
     vcAny.rightYAxisName = normalized.rightYAxisName;
-    const currentDashboardOverrides = vcAny.dashboardOverrides
-      && typeof vcAny.dashboardOverrides === 'object'
-      ? vcAny.dashboardOverrides
-      : {};
-    const currentVisual = currentDashboardOverrides.visual
-      && typeof currentDashboardOverrides.visual === 'object'
-      ? currentDashboardOverrides.visual
-      : {};
-    vcAny.dashboardOverrides = {
-      ...currentDashboardOverrides,
-      visual: {
-        ...currentVisual,
-        bar: normalized.visual.bar,
-      },
-    };
+    vcAny.analysisVisualDefaults = normalized.visual;
     delete vcAny.barGap;
     delete vcAny.barCategoryGap;
     delete vcAny.barWidthMode;
@@ -670,16 +658,17 @@ const barSeriesCount = computed(() => {
 
 const barGeometryModel = computed({
   get() {
-    const visual = dashboardOverrides.value.visual as any;
-    return barGeometryModelFromVisual(visual?.bar, vc.value as any);
+    return resolveDashboardBarGeometryModel(vc.value as any);
   },
   set(model) {
-    const visual = dashboardOverrides.value.visual && typeof dashboardOverrides.value.visual === 'object'
-      ? dashboardOverrides.value.visual as any
+    const config = vc.value as any;
+    const currentDashboardOverrides = config.dashboardOverrides
+      && typeof config.dashboardOverrides === 'object'
+      ? config.dashboardOverrides
       : {};
-    dashboardOverrides.value.visual = {
-      ...visual,
-      bar: mergeBarVisualGeometry(visual.bar, model),
+    config.dashboardOverrides = {
+      ...currentDashboardOverrides,
+      visual: mergeDashboardBarGeometryOverride(config, model),
     };
     onChange();
   },
