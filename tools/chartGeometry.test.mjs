@@ -37,6 +37,7 @@ try {
     categories: denseCategories,
     totalSeriesCount: 3,
     barSeriesCount: 3,
+    legendRequested: true,
     longestValueLabelWidth: 56,
   });
   assert.equal(denseColumn.navigator.orientation, 'horizontal');
@@ -128,11 +129,7 @@ try {
     chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
     categories: twoLineCappedLabels, totalSeriesCount: 2, barSeriesCount: 2,
   });
-  assert.equal(
-    twoLineGeometry.bar.minimumSlotSpan < 96,
-    true,
-    '每个标签必须先应用两行阅读宽度上限，再取 80 分位',
-  );
+  assert.equal(twoLineGeometry.bar.minimumSlotSpan, 96, '两行阅读上限必须在 80 分位前逐标签应用');
 
   const denseGap = resolveBarGroupGeometry({
     categorySlotSpan: 100,
@@ -172,9 +169,69 @@ try {
 
   const microMulti = resolveChartGeometry({
     chartType: 'bar', logicalSize: { width: 100, height: 100 }, renderScale: 1,
-    categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3,
+    categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3, legendRequested: true,
   });
   assert.deepEqual(microMulti.legend, { visible: true, position: 'bottom', mode: 'scroll' });
+
+  const eightChineseSlot = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
+    categories: Array.from({ length: 163 }, () => '中文标签中文标签'),
+    totalSeriesCount: 1, barSeriesCount: 1,
+  });
+  assert.equal(eightChineseSlot.bar.minimumSlotSpan, 96, '8 个中文字符在 11px 下必须按 min(width, fontSize * 8) + 8 得到 96');
+  const robustSlot = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
+    categories: Array.from({ length: 163 }, (_, index) => index < 131 ? '短' : '异常超长标签'.repeat(80)),
+    totalSeriesCount: 1, barSeriesCount: 1,
+  });
+  assert.equal(robustSlot.bar.minimumSlotSpan, 48, '异常超长标签不得污染 80 分位的短标签槽位');
+
+  for (const fixedWidth of [0, 1, 8, 96, 1000]) {
+    const fixed = resolveBarGroupGeometry({
+      categorySlotSpan: 500,
+      barSeriesCount: 3,
+      categoryGapPercent: 10,
+      seriesGapPercent: 10,
+      widthMode: 'fixed',
+      fixedWidth,
+    });
+    const expectedWidth = fixedWidth <= 8 ? 8 : fixedWidth >= 96 ? 96 : fixedWidth;
+    assert.equal(fixed.barWidth, expectedWidth, `fixedWidth=${fixedWidth} 必须钳制到 8..96`);
+    assert.equal(fixed.groupSpan, fixed.barWidth * 3 + fixed.seriesGap * 2, 'groupSpan 必须是实际占用');
+  }
+  for (const categorySlotSpan of [0, 0.1, 1, 5]) {
+    const fixed = resolveBarGroupGeometry({
+      categorySlotSpan,
+      barSeriesCount: 3,
+      categoryGapPercent: 80,
+      seriesGapPercent: 100,
+      widthMode: 'fixed',
+      fixedWidth: 96,
+    });
+    assert.equal(fixed.groupSpan <= categorySlotSpan + 0.001, true, '小槽位 fixed 模式不得溢出类目槽位');
+    assert.equal(fixed.groupSpan, fixed.barWidth * 3 + fixed.seriesGap * 2);
+  }
+
+  for (const [legendRequested, totalSeriesCount, size] of [
+    [false, 1, { width: 480, height: 300 }],
+    [true, 1, { width: 480, height: 300 }],
+    [false, 3, { width: 480, height: 300 }],
+    [true, 3, { width: 480, height: 300 }],
+    [false, 3, { width: 100, height: 100 }],
+    [true, 3, { width: 100, height: 100 }],
+  ]) {
+    const geometry = resolveChartGeometry({
+      chartType: 'bar', logicalSize: size, renderScale: 1, categories: ['一月'],
+      totalSeriesCount, barSeriesCount: totalSeriesCount, legendRequested,
+    });
+    const visible = Boolean(legendRequested) && totalSeriesCount > 1;
+    assert.deepEqual(
+      geometry.legend,
+      visible ? { visible: true, position: 'bottom', mode: 'scroll' } : { visible: false, position: 'none', mode: 'plain' },
+      `legendRequested=${legendRequested}, totalSeriesCount=${totalSeriesCount}`,
+    );
+    assert.equal(geometry.viewport.legend.band > 0, visible, '未请求图例时不得保留 legend band');
+  }
 
   function assertFiniteTree(value) {
     if (typeof value === 'number') assert.equal(Number.isFinite(value), true, `必须是有限数值：${value}`);

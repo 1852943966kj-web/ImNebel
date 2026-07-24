@@ -691,6 +691,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     categories,
     totalSeriesCount: seriesRoles.length,
     barSeriesCount: seriesRoles.filter((role) => role.type === 'bar').length,
+    legendRequested,
     longestValueLabelWidth: estimatedLabelWidth,
     categoryGapPercent: config.barCategoryGap,
     seriesGapPercent: config.barGap,
@@ -1167,6 +1168,7 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     categories: [],
     totalSeriesCount: 1,
     barSeriesCount: 0,
+    legendRequested: false,
     viewportInput: {
       title: { visible: false, height: 0 },
       legend: { visible: false, position: 'none', height: 0 },

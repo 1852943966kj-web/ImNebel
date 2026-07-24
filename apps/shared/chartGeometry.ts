@@ -19,6 +19,7 @@ export type ResolveChartGeometryInput = {
   categories?: readonly unknown[];
   totalSeriesCount?: number;
   barSeriesCount?: number;
+  legendRequested?: boolean;
   longestValueLabelWidth?: number;
   categoryGapPercent?: unknown;
   seriesGapPercent?: unknown;
@@ -31,6 +32,7 @@ export type BarGroupGeometry = {
   categoryGap: number;
   seriesGap: number;
   groupSpan: number;
+  availableGroupSpan: number;
   barWidth: number;
   barMaxWidth: number;
   categoryGapPercent: number;
@@ -46,6 +48,7 @@ export type ChartGeometry = {
     categories: string[];
     totalSeriesCount: number;
     barSeriesCount: number;
+    legendRequested: boolean;
     longestValueLabelWidth: number;
     categoryGapPercent: number;
     seriesGapPercent: number;
@@ -106,8 +109,9 @@ function normalizeInput(input: ResolveChartGeometryInput): NormalizedChartGeomet
   const categories = Array.isArray(input.categories)
     ? input.categories.map((category) => String(category ?? ''))
     : [];
-  const widthMode = input.widthMode === 'fixed' ? 'fixed' : 'auto';
-  const fixedWidth = finite(input.fixedWidth, 0);
+  const rawFixedWidth = Number(input.fixedWidth);
+  const fixedWidth = Number.isFinite(rawFixedWidth) ? clamp(rawFixedWidth, 8, 96) : undefined;
+  const widthMode = input.widthMode === 'fixed' && fixedWidth !== undefined ? 'fixed' : 'auto';
   return {
     chartType: String(input.chartType || 'bar'),
     logicalSize: {
@@ -118,11 +122,12 @@ function normalizeInput(input: ResolveChartGeometryInput): NormalizedChartGeomet
     categories,
     totalSeriesCount: Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1)),
     barSeriesCount: nonNegativeInteger(input.barSeriesCount, 0),
+    legendRequested: input.legendRequested === true,
     longestValueLabelWidth: Math.max(0, finite(input.longestValueLabelWidth, 0)),
     categoryGapPercent: normalizedPercent(input.categoryGapPercent, 80, 20),
     seriesGapPercent: normalizedPercent(input.seriesGapPercent, 100, 30),
     widthMode,
-    ...(widthMode === 'fixed' && fixedWidth > 0 ? { fixedWidth: clamp(fixedWidth, 0, 96) } : {}),
+    ...(widthMode === 'fixed' ? { fixedWidth } : {}),
   };
 }
 
@@ -165,7 +170,10 @@ function resolveStrategy(
   const totalSeriesCount = input.totalSeriesCount;
   const barSeriesCount = input.barSeriesCount;
   const categoryWidths = input.categories.map((category) => (
-    Math.min(128, estimateTextWidth(category, MINIMUM_CHART_FONT_SIZE)) / 2
+    Math.min(
+      estimateTextWidth(category, MINIMUM_CHART_FONT_SIZE),
+      MINIMUM_CHART_FONT_SIZE * 8,
+    )
   ));
   const minimumCategorySpan = categoryAxis === 'x'
     ? clamp(Math.ceil(percentile(categoryWidths, 0.8)) + 8, 48, 96)
@@ -173,12 +181,12 @@ function resolveStrategy(
         Math.ceil(MINIMUM_CHART_FONT_SIZE * 1.35),
         MINIMUM_CHART_FONT_SIZE + Math.max(0, barSeriesCount - 1) * 3,
       );
-  const legendVisible = totalSeriesCount > 1;
+  const legendVisible = input.legendRequested && totalSeriesCount > 1;
   return {
     mode,
     text: { axisFontSize: MINIMUM_CHART_FONT_SIZE, labelFontSize: MINIMUM_CHART_FONT_SIZE, titleFontSize: mode === 'regular' ? 13 : 11 },
     axis: { valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2, showNames: mode === 'regular', reserveOutsideLabels: mode !== 'micro' },
-    legend: { visible: legendVisible, position: legendVisible ? 'bottom' : 'none', mode: totalSeriesCount > 1 ? 'scroll' : 'plain' },
+    legend: { visible: legendVisible, position: legendVisible ? 'bottom' : 'none', mode: legendVisible ? 'scroll' : 'plain' },
     bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: 4 },
     navigator: { categoryAxis, orientation: categoryAxis === 'x' ? 'horizontal' : 'vertical', minimumCategorySpan },
     minimumVisibleCategories: 1,
@@ -201,18 +209,21 @@ export function resolveBarGroupGeometry(input: {
   const requestedSeriesGapPercent = normalizedPercent(input.seriesGapPercent, 100, 30);
   const seriesGapPercent = barSeriesCount === 1 ? 0 : requestedSeriesGapPercent;
   const categoryGap = categorySlotSpan * (categoryGapPercent / 100);
-  const groupSpan = Math.max(0, categorySlotSpan - categoryGap);
+  const availableGroupSpan = Math.max(0, categorySlotSpan - categoryGap);
   const gapRatio = seriesGapPercent / 100;
-  const automaticBarWidth = groupSpan / (barSeriesCount + (barSeriesCount - 1) * gapRatio);
-  const requestedFixedWidth = Math.max(0, finite(input.fixedWidth, 0));
-  const barWidth = input.widthMode === 'fixed'
-    ? Math.min(requestedFixedWidth, automaticBarWidth)
+  const automaticBarWidth = availableGroupSpan / (barSeriesCount + (barSeriesCount - 1) * gapRatio);
+  const rawFixedWidth = Number(input.fixedWidth);
+  const fixedWidth = Number.isFinite(rawFixedWidth) ? clamp(rawFixedWidth, 8, 96) : undefined;
+  const barWidth = input.widthMode === 'fixed' && fixedWidth !== undefined
+    ? Math.min(fixedWidth, automaticBarWidth)
     : automaticBarWidth;
   const seriesGap = barSeriesCount === 1 ? 0 : barWidth * gapRatio;
+  const groupSpan = barWidth * barSeriesCount + seriesGap * (barSeriesCount - 1);
   return {
     categoryGap,
     seriesGap,
     groupSpan,
+    availableGroupSpan,
     barWidth,
     barMaxWidth: barWidth,
     categoryGapPercent,

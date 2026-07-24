@@ -62,6 +62,7 @@ const resolveChartViewport = (input) => {
     categories,
     totalSeriesCount: input.seriesCount ?? input.categoryNavigation?.seriesCount ?? 1,
     barSeriesCount: input.seriesCount ?? 1,
+    legendRequested: input.legend.visible,
     viewportInput: input,
   });
   return resolveSpatialChartViewport({ ...input, geometryStrategy: geometry.strategy });
@@ -1409,8 +1410,8 @@ const wideInsideAxisFixture = {
 };
 const wideInsideAxisViewport = resolveChartViewport(wideInsideAxisFixture);
 assert.ok(
-  wideInsideAxisViewport.navigator.visibleCount < axisCapacityBaselineViewport.navigator.visibleCount,
-  '更宽的双数值轴 gutter 必须从最终 safePlot 容量中扣除',
+  wideInsideAxisViewport.safePlot.width < axisCapacityBaselineViewport.safePlot.width,
+  '更宽的双数值轴 gutter 必须从最终 safePlot 宽度中扣除',
 );
 const compressedNavigatorExpectedSlotWidth = (
   compressedNavigatorFixture.logicalSize.width
