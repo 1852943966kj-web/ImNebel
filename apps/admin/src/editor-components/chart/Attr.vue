@@ -60,13 +60,6 @@
             <a-tag :color="chartTypeColor">{{ chartTypeLabel }}</a-tag>
             <span v-if="!isInherited" style="font-size:11px;color:#999;margin-left:8px">(来自分析表定义)</span>
           </a-form-item>
-          <a-form-item label="主题角色">
-            <a-select :value="dashboardThemeRole" @change="setDashboardThemeRole">
-              <a-select-option v-for="role in dashboardThemeRoleOptions" :key="role.value" :value="role.value">
-                {{ role.label }}
-              </a-select-option>
-            </a-select>
-          </a-form-item>
           <a-form-item v-if="!isInherited" label="排序方式">
             <a-select v-model:value="vc.sortDirection" @change="onChange" allow-clear placeholder="默认">
               <a-select-option value="asc">升序</a-select-option>
@@ -569,13 +562,11 @@ const dashboardOverrides = computed(() => {
   const config = vc.value as any;
   if (!config.dashboardOverrides) {
     config.dashboardOverrides = {
-      themeRole: config.dashboardVisualOverrides?.themeRole || config.chartSpecSnapshot?.visual?.themeRole || 'panel',
       lockSourceRevision: false,
     };
   }
   return config.dashboardOverrides as {
     titleOverride?: string;
-    themeRole?: 'hero' | 'panel' | 'compact' | 'table' | 'metric';
     lockSourceRevision?: boolean;
     visual?: Record<string, unknown>;
   };
@@ -595,32 +586,8 @@ const sourceFingerprint = computed(() => {
   return fingerprint.slice(0, 18) + '...' + fingerprint.slice(-8);
 });
 
-const dashboardThemeRoleOptions = [
-  { value: 'hero', label: '主视觉图表' },
-  { value: 'panel', label: '常规面板' },
-  { value: 'compact', label: '紧凑组件' },
-  { value: 'table', label: '明细表格' },
-  { value: 'metric', label: '指标卡' },
-] as const;
-
-const dashboardThemeRole = computed(() =>
-  dashboardOverrides.value.themeRole
-  || (vc.value as any).dashboardVisualOverrides?.themeRole
-  || (vc.value as any).chartSpecSnapshot?.visual?.themeRole
-  || 'panel'
-);
-
 function setLockSourceRevision(checked: boolean) {
   dashboardOverrides.value.lockSourceRevision = checked;
-  onChange();
-}
-
-function setDashboardThemeRole(value: 'hero' | 'panel' | 'compact' | 'table' | 'metric') {
-  dashboardOverrides.value.themeRole = value;
-  (vc.value as any).dashboardVisualOverrides = {
-    ...((vc.value as any).dashboardVisualOverrides || {}),
-    themeRole: value,
-  };
   onChange();
 }
 

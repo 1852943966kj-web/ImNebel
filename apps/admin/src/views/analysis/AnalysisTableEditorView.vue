@@ -1788,8 +1788,8 @@ import { ref, computed, onMounted, nextTick, watch, h, onBeforeUnmount } from 'v
 import { useRouter, useRoute } from 'vue-router';
 import { PlusOutlined, FilterOutlined, ApartmentOutlined, FieldNumberOutlined, FunctionOutlined, BarChartOutlined, DeleteOutlined, CaretRightOutlined, LinkOutlined, EditOutlined, SearchOutlined, ArrowLeftOutlined, ClockCircleOutlined } from '@ant-design/icons-vue';
 import { message, Modal } from 'ant-design-vue';
-import { buildChartDataResult, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
-import type { ChartDataResult, ChartDataSource, ChartSpec, ChartThemeRole, ChartVisualSpec } from '@sanqingqi/schemas';
+import { buildChartDataResult, chartVisualSpecForNewWrite, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
+import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec } from '@sanqingqi/schemas';
 import { get, put, post } from '@/utils/request';
 import { getDatasetFields, getDatasetPreview, listDatasets } from '@/services/dataCenter';
 import { defaultFieldFormat, defaultNumberFormat, formatFieldValue } from '@/utils/fieldFormat';
@@ -2435,7 +2435,7 @@ const currentStep = computed(() => {
 type AnalysisRuntimeContainerContext = {
   width: number;
   height: number;
-  role: ChartThemeRole;
+  role: 'panel' | 'table' | 'metric';
   density: 'compact' | 'normal' | 'roomy';
 };
 function shouldFilterPreviewColumns(): boolean {
@@ -2713,9 +2713,7 @@ function normalizeChartConfig(raw: any = {}) {
     normalizedRoles.tableFields = [...new Set((roles.tableFields || []).filter(Boolean))];
   }
 
-  const savedVisual = raw.visual && typeof raw.visual === 'object' && !Array.isArray(raw.visual)
-    ? raw.visual as ChartVisualSpec
-    : {};
+  const savedVisual = chartVisualSpecForNewWrite(raw.visual);
   const legacyBar = barVisualOverridesFromViewConfig(raw);
   const mergedBarVisual = mergeChartVisual(
     legacyBar ? { bar: legacyBar } : undefined,
@@ -5215,7 +5213,6 @@ const analysisRuntimeChartSpec = computed<ChartSpec>(() => {
     visual: {
       ...migrated.visual,
       ...cfg.visual,
-      themeRole: chartType === 'table' ? 'table' : chartType === 'metricCard' ? 'metric' : 'panel',
       axis: {
         ...(migrated.visual.axis || {}),
         xLabelsVisible: cfg.showXAxisLabels !== false,
@@ -5260,7 +5257,7 @@ const analysisRuntimeTableRows = computed(() =>
 function analysisRuntimeContainerForMode(
   activeChartKind: ChartSpec['chartType'] = analysisRuntimeChartSpec.value.chartType,
 ): AnalysisRuntimeContainerContext {
-  const roleForMode = (fallback: ChartThemeRole): ChartThemeRole => {
+  const roleForMode = (fallback: AnalysisRuntimeContainerContext['role']): AnalysisRuntimeContainerContext['role'] => {
     if (activeChartKind === 'metricCard') return 'metric';
     if (activeChartKind === 'table') return 'table';
     return fallback;

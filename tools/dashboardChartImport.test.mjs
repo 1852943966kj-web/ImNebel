@@ -44,10 +44,15 @@ assert.match(
   '导入组件 viewConfig 必须保存 queryPlanSnapshot，发布和用户端才能冻结查询语义',
 );
 
+assert.doesNotMatch(
+  editorSource,
+  /themeRole/,
+  '导入组件不得从分析资产快照向 dashboardOverrides 或 visual 扩散已退役主题角色',
+);
 assert.match(
   editorSource,
-  /dashboardOverrides:\s*\{[\s\S]*themeRole:/,
-  '导入组件必须生成 dashboardOverrides.themeRole，把图表放入画布后的视觉角色显式保存',
+  /chartVisualSpecForNewWrite/,
+  '导入组件必须通过 schema 新写入清洗器生成视觉覆盖',
 );
 
 assert.match(

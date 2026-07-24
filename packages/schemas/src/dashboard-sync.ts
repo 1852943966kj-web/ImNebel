@@ -52,6 +52,7 @@ export type DashboardChartSourceRef = {
 export type DashboardChartOverrides = {
   titleOverride?: string;
   visual?: Partial<ChartVisualSpec>;
+  /** @deprecated Legacy stored override compatibility only. New writers must omit this field. */
   themeRole?: "hero" | "panel" | "compact" | "table" | "metric";
   lockSourceRevision?: boolean;
   layoutVariant?: DashboardLayoutMode;
@@ -406,6 +407,7 @@ function asFilters(value: unknown): AnalysisFilter[] {
 const DASHBOARD_CHART_OVERRIDE_KEYS = new Set([
   "titleOverride",
   "visual",
+  // Legacy stored bundles remain valid, but new producers do not write this key.
   "themeRole",
   "lockSourceRevision",
   "layoutVariant",
@@ -415,6 +417,7 @@ const DASHBOARD_CHART_OVERRIDE_KEYS = new Set([
 ]);
 
 const DASHBOARD_CHART_VISUAL_OVERRIDE_KEYS = new Set([
+  // Legacy nested overrides remain valid on read and roundtrip.
   "themeRole",
   "label",
   "legend",
@@ -468,6 +471,15 @@ const DASHBOARD_CHART_QUERY_SHAPE_KEYS = new Set([
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function chartVisualSpecForNewWrite(input: unknown): Partial<ChartVisualSpec> {
+  if (!isPlainRecord(input)) return {};
+  return Object.fromEntries(
+    Object.entries(input)
+      .filter(([key]) => key !== "themeRole")
+      .map(([key, value]) => [key, structuredClone(value)]),
+  ) as Partial<ChartVisualSpec>;
 }
 
 function containsDashboardQueryShape(value: unknown): boolean {
@@ -723,9 +735,7 @@ function analysisVisualDefaults(
       legacyDefaults[key] = structuredClone(config[key]);
     }
   }
-  const visual = config.visual && typeof config.visual === "object" && !Array.isArray(config.visual)
-    ? structuredClone(config.visual as Record<string, unknown>)
-    : {};
+  const visual = chartVisualSpecForNewWrite(config.visual) as Record<string, unknown>;
   const legacyBar = barVisualOverridesFromViewConfig(config);
   const canonicalBar = visual.bar && typeof visual.bar === "object" && !Array.isArray(visual.bar)
     ? visual.bar as Record<string, unknown>

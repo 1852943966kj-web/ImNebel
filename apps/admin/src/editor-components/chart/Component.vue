@@ -145,10 +145,6 @@ function chartDataSource(viewConfig: Record<string, any>): ChartDataSource {
   };
 }
 
-function isChartThemeRole(value: unknown): value is NonNullable<ChartSpec['visual']>['themeRole'] {
-  return value === 'hero' || value === 'panel' || value === 'compact' || value === 'table' || value === 'metric';
-}
-
 function hasOwn(source: Record<string, any>, key: string) {
   return Object.prototype.hasOwnProperty.call(source, key);
 }
@@ -198,14 +194,6 @@ function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, any>): 
   if (hasOwn(viewConfig, 'gaugePercentLabel')) visual.gaugePercentLabel = String(viewConfig.gaugePercentLabel || '');
   return visual;
 }
-
-const dashboardOverridesThemeRole = computed(() => {
-  const dashboardOverrides = (props.element.viewConfig as any)?.dashboardOverrides || {};
-  const dashboardVisualOverrides = (props.element as any).dashboardVisualOverrides || (props.element.viewConfig as any)?.dashboardVisualOverrides || {};
-  if (isChartThemeRole(dashboardOverrides.themeRole)) return dashboardOverrides.themeRole;
-  if (isChartThemeRole(dashboardVisualOverrides.themeRole)) return dashboardVisualOverrides.themeRole;
-  return undefined;
-});
 
 function resolveRuntimeChartTitle(
   viewConfig: Record<string, any>,
@@ -265,16 +253,12 @@ const chartSpec = computed<ChartSpec>(() => {
     dataSource: chartDataSource(viewConfig),
     dimensions,
     encodings: { ...existing.encodings, x: dimensions.map((item) => item.id) },
-    visual: {
-      ...mergeChartVisual(
-        migrated.visual,
-        existing.visual,
-        currentViewConfigVisual,
-        visualOverrides && typeof visualOverrides === 'object' ? visualOverrides as Partial<ChartVisualSpec> : undefined,
-        { themeRole: dashboardOverridesThemeRole.value || existing.visual?.themeRole || migrated.visual?.themeRole },
-      ),
-      themeRole: dashboardOverridesThemeRole.value || existing.visual?.themeRole || migrated.visual?.themeRole,
-    },
+    visual: mergeChartVisual(
+      migrated.visual,
+      existing.visual,
+      currentViewConfigVisual,
+      visualOverrides && typeof visualOverrides === 'object' ? visualOverrides as Partial<ChartVisualSpec> : undefined,
+    ),
     interaction: { ...existing.interaction, ...migrated.interaction },
   };
 });
@@ -664,7 +648,7 @@ const runtimeChartResult = computed(() =>
 );
 
 const componentContainerContext = computed(() => ({
-  role: chartSpec.value.visual?.themeRole || (isTableType.value ? 'table' : 'panel'),
+  role: chartSpec.value.chartType === 'metricCard' ? 'metric' : isTableType.value ? 'table' : 'panel',
   density: props.presentationMode === 'dashboard' ? 'compact' : 'normal',
 } as const));
 

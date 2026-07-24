@@ -1256,8 +1256,12 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
     name: categoryLabel(row, config.xField) || `阶段${index + 1}`,
     value: readValue(row, measure),
   }));
+  const showLegend = data.length > 1 && !size.tiny;
   const funnelDataLabelsVisible = true;
   return {
+    __dashboardAccessibleSummary: data.length > 1 && !showLegend
+      ? `系列: ${data.map((item) => item.name).join(', ')}`
+      : undefined,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },
@@ -1269,10 +1273,16 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
       formatter: (params: any) =>
         `${params.name}: ${formatOptionalMeasureValue(params.value, measure, input.formatValue || formatMeasureValue)}`,
     },
-    legend: data.length > 1 && !size.tiny
+    legend: showLegend
       ? {
           bottom: 0,
+          left: size.compact ? 8 : 12,
+          right: size.compact ? 8 : 12,
+          orient: 'horizontal',
           type: 'scroll',
+          height: size.compact ? 20 : 24,
+          data: data.map((item) => item.name),
+          pageFormatter: () => '',
           itemWidth: input.renderTokens?.chart.legend?.itemWidth,
           itemHeight: input.renderTokens?.chart.legend?.itemHeight,
           inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
@@ -1281,11 +1291,12 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
       : { show: false },
     series: [
       {
+        name: measureLabel(measure),
         type: 'funnel',
         top: size.compact ? 10 : 28,
         left: size.compact ? 8 : 18,
         right: size.compact ? 8 : 18,
-        bottom: data.length > 1 && !size.tiny ? 28 : 10,
+        bottom: showLegend ? 28 : 10,
         minSize: '28%',
         maxSize: '92%',
         sort: config.funnelSort || 'descending',
@@ -1471,6 +1482,9 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
     }));
     const pieDataLabelsVisible = true;
     return withUnifiedChartTypography({
+      __dashboardAccessibleSummary: rows.length > 1 && !showLegend
+        ? `系列: ${data.map((item) => item.name).join(', ')}`
+        : undefined,
       backgroundColor: input.renderTokens?.surface?.plot,
       title: { show: false },
       tooltip: {
@@ -1484,7 +1498,13 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
       legend: showLegend
         ? {
             bottom: 0,
+            left: size.compact ? 8 : 12,
+            right: size.compact ? 8 : 12,
+            orient: 'horizontal',
             type: 'scroll',
+            height: size.compact ? 20 : 24,
+            data: data.map((item) => item.name),
+            pageFormatter: () => '',
             itemWidth: input.renderTokens?.chart.legend?.itemWidth ?? 10,
             itemHeight: input.renderTokens?.chart.legend?.itemHeight ?? 8,
             inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
@@ -1494,6 +1514,7 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
       color: input.renderTokens?.chart.palette,
       series: [
         {
+          name: measureLabel(measure),
           type: 'pie',
           data,
           radius: size.compact || size.dashboardTight ? ['34%', '82%'] : ['34%', '72%'],

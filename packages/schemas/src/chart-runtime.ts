@@ -91,6 +91,7 @@ export type ChartEncodings = {
 export type ChartThemeRole = 'hero' | 'panel' | 'compact' | 'table' | 'metric';
 
 export type ChartVisualSpec = {
+  /** @deprecated Legacy snapshot compatibility only. Runtime roles are inferred from chart type and container. */
   themeRole?: ChartThemeRole;
   label?: {
     visible?: boolean;
@@ -275,7 +276,6 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
   const roundedBars = optionalBoolean(viewConfig.roundedBars ?? customStyle.roundedBars);
   const lineSmooth = optionalBoolean(viewConfig.lineSmooth ?? customStyle.lineSmooth);
   const visual: ChartVisualSpec = {
-    themeRole: 'panel',
     label: {
       visible: showLabel,
       position: labelPosition,

@@ -115,6 +115,7 @@ export type DashboardVisualOverrides = {
   roundedBars?: boolean | null;
   barRadius?: number | null;
   titleOverride?: string | null;
+  /** @deprecated Legacy stored override compatibility only. Runtime roles are inferred internally. */
   themeRole?: 'hero' | 'panel' | 'compact' | 'table' | 'metric';
   layoutVariant?: DashboardLayoutMode;
   layoutSlot?: string | null;
@@ -828,6 +829,7 @@ export function normalizeDashboardVisualOverrides(input: unknown): DashboardVisu
     if (source[key] === null || typeof source[key] === 'boolean') output[key] = source[key] as boolean | null;
   }
   if (source.titleOverride === null || typeof source.titleOverride === 'string') output.titleOverride = source.titleOverride as string | null;
+  // Preserve legacy stored values without making them a runtime or new-write input.
   if (['hero', 'panel', 'compact', 'table', 'metric'].includes(String(source.themeRole || ''))) {
     output.themeRole = source.themeRole as DashboardVisualOverrides['themeRole'];
   }

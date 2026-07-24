@@ -330,6 +330,154 @@ const typographyFixtures = [
 ];
 for (const [name, option] of typographyFixtures) assertUnifiedChartTypography(option, name);
 
+function assertBottomOrHiddenLegend(name, option, visible) {
+  const legend = Array.isArray(option.legend) ? option.legend[0] : option.legend;
+  if (!visible) {
+    assert.equal(!legend || legend.show === false, true, `${name} 单系列或极小画布必须隐藏图例`);
+    return;
+  }
+  assert.notEqual(legend?.show, false, `${name} 多系列图例必须显示`);
+  assert.equal(Number.isFinite(Number(legend?.bottom)), true, `${name} 图例必须固定在底部带`);
+  assert.equal(legend?.orient, 'horizontal', `${name} 图例必须水平排列`);
+  assert.equal(legend?.type, 'scroll', `${name} 图例必须使用 scroll`);
+  assert.notEqual(legend?.left, 'left', `${name} 图例不得定位到左侧绘图区`);
+  assert.notEqual(legend?.left, 'right', `${name} 图例不得定位到右侧绘图区`);
+  assert.notEqual(legend?.right, 'left', `${name} 图例不得定位到左侧绘图区`);
+  assert.notEqual(legend?.right, 'right', `${name} 图例不得定位到右侧绘图区`);
+}
+
+const legendRows = [
+  { category: '华东', actual: 120, target: 100, rate: 0.82, bubble: 42 },
+  { category: '华南', actual: 90, target: 110, rate: 0.75, bubble: 28 },
+  { category: '华北', actual: 105, target: 95, rate: 0.91, bubble: 36 },
+];
+const multiMeasures = [
+  { field: 'actual', displayName: '实际销售额', aggregation: 'SUM' },
+  { field: 'target', displayName: '销售目标', aggregation: 'SUM' },
+];
+const legendContractOptions = [
+  ['bar-multi', buildDashboardChartOption({
+    config: { chartType: 'bar', xField: ['category'], yFields: multiMeasures },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['horizontalBar-multi', buildDashboardChartOption({
+    config: { chartType: 'horizontalBar', xField: ['category'], yFields: multiMeasures },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['line-multi', buildDashboardChartOption({
+    config: { chartType: 'line', xField: ['category'], yFields: multiMeasures },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['area-multi', buildDashboardChartOption({
+    config: { chartType: 'area', xField: ['category'], yFields: multiMeasures },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['combo-multi', buildDashboardChartOption({
+    config: {
+      chartType: 'combo', xField: ['category'],
+      barMeasures: [multiMeasures[0]],
+      lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG' }],
+    },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['pie-multi', buildDashboardChartOption({
+    config: { chartType: 'pie', xField: ['category'], yFields: [multiMeasures[0]] },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['funnel-multi', buildDashboardChartOption({
+    config: { chartType: 'funnel', xField: ['category'], yFields: [multiMeasures[0]] },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), true],
+  ['bar-single', buildDashboardChartOption({
+    config: { chartType: 'bar', xField: ['category'], yFields: [multiMeasures[0]] },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), false],
+  ['line-single', buildDashboardChartOption({
+    config: { chartType: 'line', xField: ['category'], yFields: [multiMeasures[0]] },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), false],
+  ['pie-single', buildDashboardChartOption({
+    config: { chartType: 'pie', xField: ['category'], yFields: [multiMeasures[0]] },
+    rows: legendRows.slice(0, 1), renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), false],
+  ['funnel-single', buildDashboardChartOption({
+    config: { chartType: 'funnel', xField: ['category'], yFields: [multiMeasures[0]] },
+    rows: legendRows.slice(0, 1), renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), false],
+  ['scatter-single-series', buildDashboardChartOption({
+    config: { chartType: 'scatter', xField: ['actual', 'category'], yFields: [multiMeasures[1]] },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), false],
+  ['bubble-single-series', buildDashboardChartOption({
+    config: { chartType: 'bubble', xField: ['actual', 'category'], yFields: [multiMeasures[1], { field: 'bubble' }] },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  }), false],
+];
+for (const [name, option, visible] of legendContractOptions) {
+  assertBottomOrHiddenLegend(name, option, visible);
+}
+
+const longLegendNames = ['超长实际销售额系列名称'.repeat(8), '超长目标系列名称'.repeat(8)];
+const longLegendOption = buildDashboardChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [
+      { field: 'actual', displayName: longLegendNames[0] },
+      { field: 'target', displayName: longLegendNames[1] },
+    ],
+  },
+  rows: legendRows,
+  renderTokens: unifiedTokens,
+  size: { width: 320, height: 220 },
+});
+assertBottomOrHiddenLegend('long-series-names', longLegendOption, true);
+assert.deepEqual(longLegendOption.legend.data, longLegendNames,
+  '超长系列名必须保留在底部单行 scroll，不得截断或挪到左右绘图区');
+
+for (const chartType of ['combo', 'pie', 'funnel']) {
+  const config = chartType === 'combo'
+    ? { chartType, xField: ['category'], barMeasures: [multiMeasures[0]], lineMeasures: [multiMeasures[1]] }
+    : { chartType, xField: ['category'], yFields: [multiMeasures[0]] };
+  const tinyOption = buildDashboardChartOption({
+    config,
+    rows: legendRows,
+    renderTokens: unifiedTokens,
+    size: { width: 100, height: 100 },
+  });
+  assertBottomOrHiddenLegend(`${chartType}-tiny`, tinyOption, false);
+  assert.match(String(tinyOption.__dashboardAccessibleSummary || ''), /\S/,
+    `${chartType} 极小画布隐藏图例时必须保留可访问系列摘要`);
+}
+
+const noLegacyRoleOption = buildDashboardChartOption({
+  config: { chartType: 'bar', xField: ['category'], yFields: multiMeasures },
+  rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+});
+for (const themeRole of ['hero', 'compact', 'metric']) {
+  const legacyRoleOption = buildDashboardChartOption({
+    config: { chartType: 'bar', xField: ['category'], yFields: multiMeasures, themeRole },
+    rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(legacyRoleOption)),
+    JSON.parse(JSON.stringify(noLegacyRoleOption)),
+    `旧 themeRole=${themeRole} 不得改变最终 option 或图例几何`);
+}
+
+const singleGridOption = buildDashboardChartOption({
+  config: { chartType: 'bar', xField: ['category'], yFields: [multiMeasures[0]] },
+  rows: legendRows, renderTokens: unifiedTokens, size: { width: 420, height: 260 },
+});
+const multiGridOption = legendContractOptions.find(([name]) => name === 'bar-multi')[1];
+assert.equal(multiGridOption.grid.left, singleGridOption.grid.left,
+  '底部图例不得让 grid 预留左侧带');
+assert.equal(multiGridOption.grid.right, singleGridOption.grid.right,
+  '底部图例不得让 grid 预留右侧带');
+const comboLegendOption = legendContractOptions.find(([name]) => name === 'combo-multi')[1];
+assert.equal(comboLegendOption.yAxis[1].position, 'right',
+  '双轴图的 position:right 是数据轴语义，不得因退役侧边图例而误删');
+
 const typographyPresentation = buildChartPresentationResult({
   textStyle: { fontFamily: 'sans-serif', rich: { total: { fontFamily: 'Arial' } } },
   title: { show: false, textStyle: { fontFamily: 'Arial' } },

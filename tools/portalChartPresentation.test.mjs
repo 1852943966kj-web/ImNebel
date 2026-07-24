@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
@@ -25,6 +25,10 @@ const {
   `${pathToFileURL(fileURLToPath(outfile)).href}?v=${Date.now()}`
 );
 
+const portalSource = await readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8');
+assert.doesNotMatch(portalSource, /themeRole|overrideThemeRole/,
+  'Portal 不得让旧主题角色影响 runtime spec 或容器语义');
+
 const allCategories = Array.from({ length: 163 }, (_, index) => `类目-${index + 1}`);
 const systemNavigator = {
   id: 'dashboard-category-navigator',
@@ -35,7 +39,7 @@ const systemNavigator = {
 };
 const source = {
   grid: { left: 8, right: 8, top: 12, bottom: 36 },
-  legend: { show: true, bottom: 0, textStyle: { fontSize: 10 } },
+  legend: { show: true, bottom: 0, orient: 'horizontal', type: 'scroll', textStyle: { fontSize: 10 } },
   xAxis: {
     type: 'category',
     data: allCategories,
@@ -72,6 +76,11 @@ assert.deepEqual(result.sourceIndexMap, Array.from({ length: 163 }, (_, index) =
 assert.equal('disclosure' in result, false, '结果不得再携带“显示 n/N”披露状态');
 assert.equal(source.dataZoom.length, 1, 'presentation 必须克隆输入，不能原地删除旧配置');
 assert.deepEqual(result.option.grid, source.grid, '展示层不得覆盖视口几何');
+assert.equal(result.option.legend.bottom, 0);
+assert.equal(result.option.legend.orient, 'horizontal');
+assert.equal(result.option.legend.type, 'scroll');
+assert.equal(result.option.legend.left, undefined);
+assert.equal(result.option.legend.right, undefined);
 assert.equal(result.option.xAxis.axisLabel.interval, 0);
 assert.equal(result.option.xAxis.axisLabel.hideOverlap, false);
 assert.equal(result.option.yAxis.axisLabel.formatter(426.65), '426.65%');

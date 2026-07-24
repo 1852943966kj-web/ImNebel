@@ -178,7 +178,7 @@ const props = withDefaults(defineProps<{
   };
   presentation?: RuntimeChartPresentation;
 }>(), {
-  container: () => ({ width: 360, height: 240, role: 'panel', density: 'normal' }),
+  container: () => ({ width: 360, height: 240, density: 'normal' }),
   tableRows: () => [],
   tableColumns: () => [],
   tablePagination: () => ({ pageSize: 50, size: 'small' }),
@@ -292,7 +292,7 @@ const runtimeTitleMetrics = computed(() => {
 const normalizedContainer = computed<RuntimeChartContainer>(() => ({
   width: props.container?.width ?? 360,
   height: props.container?.height ?? 240,
-  role: props.container?.role ?? props.spec.visual?.themeRole ?? (isTableChart.value ? 'table' : isMetricChart.value ? 'metric' : 'panel'),
+  role: props.container?.role ?? (isTableChart.value ? 'table' : isMetricChart.value ? 'metric' : 'panel'),
   density: props.container?.density ?? 'normal',
   renderScale: presentationRenderScale.value,
 }));
@@ -558,6 +558,8 @@ const hasCategoryNavigator = computed(() => {
 });
 
 const chartSeriesAccessibilitySummary = computed(() => {
+  const configuredSummary = String(chartOption.value.__dashboardAccessibleSummary || '').trim();
+  if (configuredSummary) return configuredSummary;
   const rawSeries = chartOption.value.series;
   const names = (Array.isArray(rawSeries) ? rawSeries : rawSeries ? [rawSeries] : [])
     .map((series) => String(series?.name || '').trim())

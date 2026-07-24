@@ -1329,7 +1329,8 @@ assert.deepEqual(typedVisualSpec.visual.axis, {
 });
 assert.equal(typedVisualSpec.visual.bar.radius, 8);
 assert.equal(typedVisualSpec.visual.line.smooth, true);
-assert.equal(typedVisualSpec.visual.themeRole, 'panel');
+assert.equal(Object.hasOwn(typedVisualSpec.visual, 'themeRole'), false,
+  '新迁移 ChartSpec 不得默认写入 panel 主题角色');
 assert.equal(typedVisualSpec.visual.showLabel, true, '旧版 showLabel 仍需保留，避免现有渲染链断裂');
 
 const [chartAttrSource, chartComponentSource, barGeometryControlsSource] = await Promise.all([

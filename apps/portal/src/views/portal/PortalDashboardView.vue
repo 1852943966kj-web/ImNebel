@@ -936,7 +936,6 @@ function chartSpecFor(comp: EditorComponent): ChartSpec {
   const existing = snapshot ?? (viewConfig.chartSpec?.version === 2 ? viewConfig.chartSpec : migrated);
   const dashboardOverrides = viewConfig.dashboardOverrides;
   const overrideVisual = dashboardOverrides?.visual || {};
-  const overrideThemeRole = dashboardOverrides?.themeRole || overrideVisual.themeRole;
   const dimensions = currentXFields(comp).map((field) => ({ id: field, field }));
   const currentViewConfigVisual = visualOverridesFromCurrentViewConfig(viewConfig);
   return {
@@ -952,7 +951,6 @@ function chartSpecFor(comp: EditorComponent): ChartSpec {
       existing.visual,
       currentViewConfigVisual,
       overrideVisual,
-      overrideThemeRole ? { themeRole: overrideThemeRole } : undefined,
     ),
     interaction: { ...migrated.interaction, ...existing.interaction },
   };
@@ -1472,7 +1470,7 @@ function runtimeRenderState(comp: EditorComponent) {
 function runtimeContainer(comp: EditorComponent) {
   return {
     ...componentPixelSize(comp),
-    role: chartSpecFor(comp).visual?.themeRole || (isMetricCard(comp) ? "metric" : isTableChart(comp) ? "table" : "panel"),
+    role: isMetricCard(comp) ? "metric" : isTableChart(comp) ? "table" : "panel",
     density: presentationFitScale.value < 0.74 ? "compact" : "normal",
   } as const;
 }

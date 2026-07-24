@@ -411,7 +411,6 @@ function applySlotVisuals<T extends DashboardComponentLike>(
   delete restDashboardVisual.component;
   next.viewConfig.dashboardVisualOverrides = {
     ...restVisualOverrides,
-    themeRole: slot.role,
     layoutVariant: layoutMode,
     layoutSlot: slot.key,
     layoutGeometryCustomized: ownership.customized,
@@ -419,14 +418,12 @@ function applySlotVisuals<T extends DashboardComponentLike>(
   };
   next.viewConfig.dashboardOverrides = {
     ...restDashboardOverrides,
-    themeRole: slot.role,
     layoutVariant: layoutMode,
     layoutSlot: slot.key,
     layoutGeometryCustomized: ownership.customized,
     layoutGeometries: ownership.layoutGeometries,
     visual: {
       ...restDashboardVisual,
-      themeRole: slot.role,
     },
   };
   normalizeDashboardLabelVisibility(next);
@@ -482,20 +479,17 @@ function preserveUnmatchedComponent<T extends DashboardComponentLike>(
   delete restDashboardVisual.component;
   next.viewConfig.dashboardVisualOverrides = {
     ...restVisualOverrides,
-    themeRole: restVisualOverrides.themeRole || 'panel',
     layoutVariant: layoutMode,
     layoutGeometryCustomized: ownership.customized,
     layoutGeometries: ownership.layoutGeometries,
   };
   next.viewConfig.dashboardOverrides = {
     ...restDashboardOverrides,
-    themeRole: restDashboardOverrides.themeRole || 'panel',
     layoutVariant: layoutMode,
     layoutGeometryCustomized: ownership.customized,
     layoutGeometries: ownership.layoutGeometries,
     visual: {
       ...restDashboardVisual,
-      themeRole: restDashboardOverrides.themeRole || 'panel',
     },
   };
   normalizeDashboardLabelVisibility(next);

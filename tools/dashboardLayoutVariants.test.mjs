@@ -83,6 +83,12 @@ function visible(result) {
   return result.components.filter((item) => item.attr?.isShow !== false);
 }
 
+function assertNoThemeRoleWrite(component) {
+  assert.equal(Object.hasOwn(component.viewConfig?.dashboardVisualOverrides || {}, 'themeRole'), false);
+  assert.equal(Object.hasOwn(component.viewConfig?.dashboardOverrides || {}, 'themeRole'), false);
+  assert.equal(Object.hasOwn(component.viewConfig?.dashboardOverrides?.visual || {}, 'themeRole'), false);
+}
+
 test('大屏布局必须去重并重排为指挥屏原型结构，同时保留分析表引用', () => {
   const result = applyDashboardLayoutVariant({
     layoutMode: 'commandScreen',
@@ -103,8 +109,7 @@ test('大屏布局必须去重并重排为指挥屏原型结构，同时保留�
   assert.ok(result.components.find((item) => item.id === 'business-store')?.attr?.isShow === false);
   assert.equal(shown.find((item) => item.viewConfig?.title === '店铺销售')?.viewConfig?.analysisTableId, '3');
   assert.equal(shown.find((item) => item.viewConfig?.title === '店铺销售')?.viewConfig?.queryPlanSnapshot?.fingerprint, '店铺销售-combo');
-  assert.equal(shown.find((item) => item.viewConfig?.title === '店铺销售')?.viewConfig?.dashboardVisualOverrides?.themeRole, 'hero');
-  assert.equal(shown.find((item) => item.viewConfig?.title === '目标完成度')?.viewConfig?.dashboardVisualOverrides?.themeRole, 'compact');
+  shown.forEach(assertNoThemeRoleWrite);
   assert.notEqual(shown.find((item) => item.viewConfig?.title === '店铺销售')?.viewConfig?.dashboardVisualOverrides?.component?.background, '#ffffff');
 });
 
@@ -126,8 +131,25 @@ test('业务布局必须恢复常规业务结构，而不是继续显示大屏�
     [[0, 0, 18, 8], [18, 0, 18, 8], [36, 0, 18, 8], [72, 0, 24, 8], [0, 9, 48, 20], [48, 9, 24, 20], [72, 9, 24, 20], [0, 30, 48, 20], [48, 30, 24, 20], [72, 30, 24, 20]],
   );
   assert.ok(result.components.find((item) => item.id === 'command-store')?.attr?.isShow === false);
-  assert.equal(shown.find((item) => item.viewConfig?.title === '主产品销售额')?.viewConfig?.dashboardVisualOverrides?.themeRole, 'panel');
-  assert.equal(shown.find((item) => item.viewConfig?.title === '销售额')?.viewConfig?.dashboardVisualOverrides?.themeRole, 'metric');
+  shown.forEach(assertNoThemeRoleWrite);
+});
+
+test('布局切换只透传旧主题角色原位置，不得新增或跨层扩散', () => {
+  const source = chart('legacy-role-store', '店铺销售', 'bar', 2, 3, 10, 10);
+  source.viewConfig.dashboardOverrides = {
+    ...source.viewConfig.dashboardOverrides,
+    themeRole: 'hero',
+  };
+
+  const resolved = visible(applyDashboardLayoutVariant({
+    layoutMode: 'business',
+    components: [source],
+    canvasStyle: { grid: 10 },
+  }))[0];
+
+  assert.equal(resolved.viewConfig.dashboardOverrides.themeRole, 'hero');
+  assert.equal(Object.hasOwn(resolved.viewConfig.dashboardVisualOverrides || {}, 'themeRole'), false);
+  assert.equal(Object.hasOwn(resolved.viewConfig.dashboardOverrides.visual || {}, 'themeRole'), false);
 });
 
 test('canonical 布局 ownership 必须逐字段优先于 legacy', () => {
@@ -226,7 +248,7 @@ test('业务布局不得把总花费组合图塞进指标卡槽或用目标仪�
 
   assert.deepEqual([spendMetric?.x, spendMetric?.y, spendMetric?.sizeX, spendMetric?.sizeY], [36, 0, 18, 8]);
   assert.deepEqual([spendChart?.x, spendChart?.y, spendChart?.sizeX, spendChart?.sizeY], [72, 30, 24, 20]);
-  assert.equal(spendChart?.viewConfig?.dashboardVisualOverrides?.themeRole, 'panel');
+  assertNoThemeRoleWrite(spendChart);
   assert.equal(shown.some((item) => item.id === 'staff'), true, '人员销售必须保留在人员图表槽');
   assert.equal(shown.some((item) => item.id === 'goal'), true, '目标完成度必须保留在独立仪表盘槽');
   assert.equal(

@@ -96,6 +96,27 @@ for (const legacyKey of ['barGap', 'barCategoryGap', 'barWidthMode', 'barMaxWidt
   );
 }
 
+const normalizedRetiredThemeRoleAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-legacy-theme-role',
+  analysisStepId: 'chart-legacy-theme-role',
+  datasetId: 'dataset-geometry',
+  step: {
+    nodeId: 'chart-legacy-theme-role',
+    nodeType: 'chart',
+    config: {
+      chartType: 'bar',
+      visual: {
+        themeRole: 'hero',
+        label: { visible: true },
+      },
+    },
+  },
+});
+assert.deepEqual(normalizedRetiredThemeRoleAsset.analysisVisualDefaults, {
+  label: { visible: true },
+}, '分析图表新资产不得继续写入旧主题角色');
+assert.doesNotMatch(editor, /themeRole/, '分析编辑器生产与运行时 spec 不得显式写入旧主题角色');
+
 function assertLiteralContains(source, literalName, expectedValues) {
   const match = source.match(new RegExp(`${literalName}\\s*=\\s*(?:new Set<[^>]+>\\()?\\[([\\s\\S]*?)\\]`));
   assert.ok(match, `${literalName} literal must exist`);
