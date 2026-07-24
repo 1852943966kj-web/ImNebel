@@ -59,6 +59,40 @@ export function createDashboardFinalVisualQaGeometry() {
     };
   }
 
+  function resolveSemanticFootprint(width, height, rects) {
+    const canvasWidth = Math.max(0, Number(width || 0));
+    const canvasHeight = Math.max(0, Number(height || 0));
+    if (!(canvasWidth > 0) || !(canvasHeight > 0)) return { bounds: null, areaRatio: 0 };
+    const clipped = (rects || []).flatMap((rect) => {
+      const x = Number(rect?.x);
+      const y = Number(rect?.y);
+      const rectWidth = Number(rect?.width);
+      const rectHeight = Number(rect?.height);
+      if (![x, y, rectWidth, rectHeight].every(Number.isFinite) || rectWidth <= 0 || rectHeight <= 0) {
+        return [];
+      }
+      const left = Math.max(0, Math.min(canvasWidth, x));
+      const top = Math.max(0, Math.min(canvasHeight, y));
+      const right = Math.max(0, Math.min(canvasWidth, x + rectWidth));
+      const bottom = Math.max(0, Math.min(canvasHeight, y + rectHeight));
+      return right > left && bottom > top ? [{ left, top, right, bottom }] : [];
+    });
+    if (clipped.length === 0) return { bounds: null, areaRatio: 0 };
+    const left = Math.min(...clipped.map((rect) => rect.left));
+    const top = Math.min(...clipped.map((rect) => rect.top));
+    const right = Math.max(...clipped.map((rect) => rect.right));
+    const bottom = Math.max(...clipped.map((rect) => rect.bottom));
+    return {
+      bounds: {
+        x: round(left),
+        y: round(top),
+        width: round(right - left),
+        height: round(bottom - top),
+      },
+      areaRatio: ((right - left) * (bottom - top)) / (canvasWidth * canvasHeight),
+    };
+  }
+
   function labelHostOf(element) {
     if (!element) return null;
     if (element.getTextContent?.()) return element;
@@ -275,6 +309,14 @@ export function createDashboardFinalVisualQaGeometry() {
         const barWidth = barRight - barLeft;
         const barCenterX = (barLeft + barRight) / 2;
         const expectedCenterX = boundaryAwareCenterX(barCenterX, item.label.width);
+        const labelLeft = item.label.x;
+        const labelRight = item.label.x + item.label.width;
+        const outsideAtRight = labelLeft >= barRight - 1;
+        const outsideAtLeft = labelRight <= barLeft + 1;
+        const placement = outsideAtRight || outsideAtLeft ? 'outside-end' : 'inside-end';
+        const endGap = placement === 'outside-end'
+          ? Math.min(Math.abs(labelLeft - barRight), Math.abs(barLeft - labelRight))
+          : Math.min(Math.abs(labelLeft - barLeft), Math.abs(barRight - labelRight));
         const pair = {
           seriesIndex,
           dataIndex: item.dataIndex,
@@ -284,11 +326,16 @@ export function createDashboardFinalVisualQaGeometry() {
           labelCenterX,
           expectedCenterX,
           centerOffset: labelCenterX - expectedCenterX,
+          placement,
+          endGap: round(endGap),
         };
         barLabelPairs.push(pair);
-        if (barWidth >= item.label.width && (labelCenterX < barLeft || labelCenterX > barRight)) {
-          issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 横条标签中心不在条形内部`);
-        } else if (barWidth < item.label.width && Math.abs(labelCenterX - expectedCenterX) > 1) {
+        if (placement === 'outside-end') {
+          if (endGap > 8) issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 横条外侧标签脱离数据末端`);
+        } else if (barWidth >= item.label.width) {
+          const labelContained = labelLeft >= barLeft - 1 && labelRight <= barRight + 1;
+          if (!labelContained) issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 横条内侧标签未完整落在条形内`);
+        } else if (Math.abs(labelCenterX - expectedCenterX) > 1) {
           issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 短横条标签脱离数值锚点`);
         }
       });
@@ -429,6 +476,7 @@ export function createDashboardFinalVisualQaGeometry() {
     cartesianChartTypes: [...CARTESIAN_CHART_TYPES],
     toEvidenceRect,
     resolvePlotBounds,
+    resolveSemanticFootprint,
     collectSeriesGeometry,
     validateChartGeometry,
     validateLabelFontRecovery,

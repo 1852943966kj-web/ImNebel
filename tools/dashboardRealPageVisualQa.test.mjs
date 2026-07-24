@@ -198,11 +198,20 @@ for (const field of [
   'currentVisibleCategoryCount',
   'visibleDataRange',
   'seriesPointCounts',
+  'adaptiveMode',
+  'resolvedBarGeometry',
+  'legendBounds',
+  'navigatorBounds',
+  'nonBlankPixelRatio',
+  'redrawCount',
+  'resizeSettleMs',
   'navigator',
   'navigatorRequired',
   'disclosureText',
   'chartRect',
   'plotAreaRatio',
+  'semanticBounds',
+  'semanticAreaRatio',
   'axisTextBounds',
   'dataLabelBounds',
   'rightAxisFormatterSamples',
@@ -226,8 +235,10 @@ assert.match(finalVisualQaScript, /instance\.on\(['"]datazoom['"]/, '鼠标拖�
 assert.match(finalVisualQaScript, /startValue:\s*sourceCount\s*-\s*visibleCount[\s\S]*endValue:\s*sourceCount\s*-\s*1/, 'Final QA 必须 dispatchAction 到尾端验证源数据边界');
 assert.match(finalVisualQaScript, /seriesPointCountsBefore[\s\S]*seriesPointCountsAfter/, '导航拖动前后必须证明系列源点数不变');
 assert.match(finalVisualQaScript, /disclosureText\s*,\s*['"]['"]/, 'Final QA 必须拒绝 n\/N 披露文本');
-assert.match(finalVisualQaScript, /plotAreaRatio\s*>=\s*minimumRatioForSize/, 'Final QA 必须按尺寸验证绘图区利用率');
-assert.match(finalVisualQaScript, /chartType\s*===\s*['"]horizontalBar['"][\s\S]*0\.56/, 'Final QA 必须把横条图的语义类目带纳入空间利用率分型');
+assert.match(finalVisualQaScript, /plotAreaRatio\s*>=\s*minimumPlotRatioForChart/, 'Final QA 必须为纯数据绘图区保留独立下限');
+assert.match(finalVisualQaScript, /semanticAreaRatio\s*>=\s*minimumRatioForSize/, 'Final QA 必须把图例和导航等语义带纳入整体空间利用率');
+assert.match(finalVisualQaScript, /rect\.width\s*<=\s*260\s*\|\|\s*rect\.height\s*<=\s*180\)\s*return\s*0\.42/, 'Final QA 必须按 compact 尺寸为标题、轴、图例和导航语义带使用独立面积阈值');
+assert.match(finalVisualQaScript, /chartType\s*===\s*['"]horizontalBar['"][\s\S]*0\.5/, 'Final QA 必须把横条图的类目文字带纳入空间利用率分型');
 assert.match(finalVisualQaScript, /wrapperBackground/, 'Final QA 必须验证 business 图表外壳透明');
 assert.match(
   finalVisualQaScript,
@@ -239,19 +250,75 @@ assert.match(
   /commandScreenChartSurface:\s*!portalLayoutIsBusiness/,
   'Portal commandScreen 必须反向验证主题表面仍然存在',
 );
+assert.match(
+  finalVisualQaScript,
+  /const previewLayoutIsBusiness\s*=\s*savedConfig\.canvasStyle\?\.layoutMode\s*===\s*['"]business['"]/,
+  '管理预览必须依据本次实际保存的布局模式选择表面合同',
+);
+assert.match(
+  finalVisualQaScript,
+  /assertChartEvidence\(['"]管理预览['"][\s\S]*businessChartSurface:\s*previewLayoutIsBusiness[\s\S]*commandScreenChartSurface:\s*!previewLayoutIsBusiness/,
+  '管理预览不得把已保存的 commandScreen 误判为 business',
+);
 assert.match(finalVisualQaScript, /geometry\.validateComboSemantics\(/, 'Final QA 必须执行共享组合图系列语义校验');
 assert.match(finalVisualQaScript, /charts\.filter\(\(chart\)\s*=>\s*chart\.chartType\s*===\s*['"]combo['"]\)\.forEach/, 'Final QA 必须逐一验证所有组合图');
 assert.match(finalVisualQaGeometrySource, /series\.every\(\(item\)\s*=>\s*item\.labelVisible\)/, '组合图 QA 必须要求每个系列都显示数据标签');
 assert.match(finalVisualQaGeometrySource, /filter\(\(item\)\s*=>\s*item\.type\s*===\s*['"]bar['"]\)[\s\S]*yAxisIndex\s*===\s*0/, '组合图柱体必须全部归属左轴');
 assert.match(finalVisualQaGeometrySource, /filter\(\(item\)\s*=>\s*item\.type\s*===\s*['"]line['"]\)[\s\S]*yAxisIndex\s*===\s*1/, '组合图折线必须全部归属右轴');
 assert.match(finalVisualQaScript, /barLabelPairs/, 'QA 必须输出横条条形与标签几何配对');
-assert.match(finalVisualQaGeometrySource, /labelCenterX[\s\S]*item\.shape\.x[\s\S]*item\.shape\.width/, 'QA 必须验证横条标签中心位于条形内部');
+assert.match(finalVisualQaGeometrySource, /placement[\s\S]*outside-end[\s\S]*inside-end/, 'QA 必须逐数据识别横条标签的末端外置或内置位置');
 assert.doesNotMatch(finalVisualQaGeometrySource, /categoryCount\s*<\s*21/, '当前可见窗口不允许按 21 类目阈值放宽相交验收');
 assert.doesNotMatch(finalVisualQaGeometrySource, /left\.layer\.kind\s*===\s*['"]series['"]\s*&&\s*right\.layer\.kind\s*===\s*['"]series['"]\s*\)\s*continue/, '数据标签两两相交不得跳过');
 assert.match(finalVisualQaGeometrySource, /currentVisibleCategoryCount/, '几何 slot 必须基于当前可见类目数');
 assert.match(finalVisualQaGeometrySource, /textOverlapPairs\.push/, '所有文本相交必须保留精确证据');
+assert.match(finalVisualQaScript, /const adaptiveScenarioMatrix\s*=\s*\[/, 'Final QA 必须声明受控尺寸与类目场景矩阵');
+assert.match(finalVisualQaScript, /async function runAdaptiveScenarioMatrix\(/, 'Final QA 必须实际执行受控尺寸与类目矩阵');
+assert.match(finalVisualQaScript, /adaptiveScenarioMatrix\.map/, 'Final QA 必须逐一执行矩阵中的所有场景');
+assert.match(finalVisualQaScript, /chart\.renderToSVGString\(\)/, '受控矩阵必须经过真实 ECharts SVG 渲染，不能只检查 option');
+assert.match(finalVisualQaScript, /rawSeriesCounts/, '受控矩阵必须记录 ECharts 模型中的完整原始系列点数');
+assert.match(finalVisualQaScript, /renderedElementCount/, '受控矩阵必须记录非空 SVG 图元证据');
+assert.match(
+  finalVisualQaScript,
+  /report\.adaptiveScenarios\s*=\s*await runAdaptiveScenarioMatrix\(\)[\s\S]*report\.adaptiveScenarios\.length[\s\S]*adaptiveScenarioMatrix\.length/,
+  'Final QA 报告必须证明七个声明场景全部执行完成',
+);
+for (const scenario of [
+  ['bar', 720, 320, 6, 2],
+  ['bar', 200, 150, 21, 2],
+  ['combo', 200, 150, 163, 3],
+  ['horizontalBar', 360, 240, 12, 1],
+  ['horizontalBar', 100, 100, 163, 1],
+  ['pie', 160, 160, 8, 1],
+  ['gaugeFull', 160, 160, 1, 1],
+]) {
+  const [type, width, height, categories, series] = scenario;
+  assert.match(
+    finalVisualQaScript,
+    new RegExp(`type:\\s*['\"]${type}['\"][^}]*size:\\s*\\[${width},\\s*${height}\\][^}]*categories:\\s*${categories}[^}]*series:\\s*${series}`),
+    `Final QA 必须覆盖 ${type} ${width}x${height} ${categories} 类目/${series} 系列`,
+  );
+}
+assert.match(finalVisualQaScript, /exerciseComponentResize/, 'Final QA 必须执行真实组件手柄缩放');
+for (const direction of ['e', 'se', 'nw']) {
+  assert.match(finalVisualQaScript, new RegExp(`\\b${direction}:\\s*\\{\\s*x:`), `Final QA 必须拖动 ${direction} 手柄`);
+}
+assert.match(finalVisualQaScript, /resizeSettleMs\s*<=\s*200/, 'Final QA 必须拒绝超过 200ms 的缩放稳定时间');
+assert.match(finalVisualQaScript, /componentSurfaceEvidence/, 'Final QA 必须采集 chart、metricCard、filter 三类业务表面');
+assert.match(finalVisualQaScript, /metricOpacity/, 'Final QA 必须验证指标文字保持完全不透明');
+assert.match(finalVisualQaScript, /filterControlBackground/, 'Final QA 必须验证筛选控件保留局部表面');
+assert.match(finalVisualQaScript, /filterFocusRing/, 'Final QA 必须验证筛选控件焦点环');
+assert.match(finalVisualQaScript, /verifySavedGeometryRoundTrip/, 'Final QA 必须执行保存、刷新、预览和 Portal 几何往返');
+assert.match(finalVisualQaScript, /payloadJitter/, 'Final QA 必须证明运行时导航窗口不会污染保存载荷');
 
 const geometry = createDashboardFinalVisualQaGeometry();
+
+const semanticFootprint = geometry.resolveSemanticFootprint(551, 202, [
+  { x: 62, y: 8, width: 359, height: 173 },
+  { x: 449, y: 73, width: 96, height: 56 },
+]);
+assert.ok(semanticFootprint.areaRatio > 0.74, '右侧图例占用必须计入语义空间利用率');
+assert.ok(semanticFootprint.areaRatio < 0.77, '语义占用率必须来自真实联合包围盒，不能直接视为满画布');
+assert.deepEqual(semanticFootprint.bounds, { x: 62, y: 8, width: 483, height: 173 });
 
 const compactRecoveryPairs = [{ seriesIndex: 0, dataIndex: 0, fontSize: 6 }];
 assert.match(
@@ -275,6 +342,16 @@ assert.match(
   finalVisualQaScript,
   /requireStrictGrowth:\s*false[\s\S]*strictlyRecoveredChartCount[\s\S]*strictlyRecoveredChartCount\s*>\s*0/,
   'Final QA 应逐图禁止字号下降，并要求至少一张有空间的图严格恢复',
+);
+assert.match(
+  finalVisualQaScript,
+  /const sharedLabelKeys\s*=\s*new Set[\s\S]*compact\.localLabelPairs\.filter[\s\S]*sharedLabelKeys\.has/,
+  '字号恢复必须只比较缩放前后共同存在的原始数据点',
+);
+assert.match(
+  finalVisualQaScript,
+  /report\.navigation\.portalCompact\.atTail[\s\S]*report\.surfaces\.portal/,
+  'Portal 字号恢复必须比较导航后的同一尾端邻域，不能混用拖动前首段',
 );
 
 function fakeRect(x, y, width, height) {
@@ -415,6 +492,47 @@ assert.equal(horizontalSeries.renderedLabelCount, 2);
 assert.deepEqual(horizontalSeries.items.map((item) => item.dataIndex), [0, 1]);
 assert.equal(horizontalSeries.items.every((item) => item.label && item.shape), true, '标签必须从宿主 getTextContent 按 dataIndex 配对');
 
+const adaptiveHorizontalSeries = geometry.collectSeriesGeometry(fakeSeriesModel([
+  fakeElement({
+    rect: { x: 20, y: 10, width: 20, height: 20 },
+    text: '20',
+    paintedSpans: [{ text: '20', rect: { x: 44, y: 12, width: 18, height: 16 } }],
+  }),
+  fakeElement({
+    rect: { x: 20, y: 50, width: 170, height: 20 },
+    text: '170',
+    paintedSpans: [{ text: '170', rect: { x: 158, y: 52, width: 26, height: 16 } }],
+  }),
+]), {
+  hostX: 0,
+  hostY: 0,
+  cssWidth: 240,
+  cssHeight: 100,
+  logicalWidth: 240,
+  logicalHeight: 100,
+}, 'bar');
+const adaptiveHorizontalValidation = geometry.validateChartGeometry({
+  chartType: 'horizontalBar',
+  width: 240,
+  height: 100,
+  plotBounds: { x: 0, y: 0, width: 220, height: 100 },
+  sourceCategoryCount: 2,
+  currentVisibleCategoryCount: 2,
+  seriesGeometry: [adaptiveHorizontalSeries],
+  axisTexts: [],
+  legendTexts: [],
+});
+assert.deepEqual(
+  adaptiveHorizontalValidation.issues,
+  [],
+  '横条 auto 标签必须允许短条末端外置、长条空间不足时内置',
+);
+assert.deepEqual(
+  adaptiveHorizontalValidation.barLabelPairs.map((pair) => pair.placement),
+  ['outside-end', 'inside-end'],
+  'Final QA 必须逐数据输出横条标签的实际内外位置',
+);
+
 const misleadingParentTextSeries = geometry.collectSeriesGeometry(fakeSeriesModel([
   fakeElement({ rect: { x: 20, y: 10, width: 30, height: 12 }, text: '完整值一', paintedTexts: [''] }),
   fakeElement({ rect: { x: 60, y: 10, width: 30, height: 12 }, text: '完整值二', paintedTexts: ['01'] }),
@@ -539,7 +657,7 @@ assert.deepEqual(
   '零宽横条标签必须围绕零值锚点做边界感知钳制，而不是被不可满足的条内规则拒绝',
 );
 const detachedZeroWidthHorizontalSeries = structuredClone(zeroWidthHorizontalSeries);
-detachedZeroWidthHorizontalSeries.items[0].label.x += 4;
+detachedZeroWidthHorizontalSeries.items[0].label.x += 12;
 assert.match(
   geometry.validateChartGeometry({
     chartType: 'horizontalBar',
@@ -548,7 +666,7 @@ assert.match(
     plotBounds: { x: 8, y: 6, width: 204, height: 148 },
     seriesGeometry: [detachedZeroWidthHorizontalSeries],
   }).issues.join('\n'),
-  /短横条标签脱离数值锚点/,
+  /横条外侧标签脱离数据末端/,
   '零宽或极小横条仍必须拒绝脱离数值锚点的标签',
 );
 
@@ -830,29 +948,22 @@ const outsideCenterSeries = geometry.collectSeriesGeometry(fakeSeriesModel([
 outsideCenterSeries.items[0].label.x = 70;
 assert.match(
   geometry.validateChartGeometry({ chartType: 'horizontalBar', width: 200, height: 100, seriesGeometry: [outsideCenterSeries] }).issues.join('\n'),
-  /标签中心不在条形内部/,
-  '横条标签中心位于条外时必须失败',
+  /横条外侧标签脱离数据末端/,
+  '横条标签远离条形末端时必须失败',
 );
 
 const exactBoundarySeries = structuredClone(outsideCenterSeries);
 exactBoundarySeries.items[0].shape = { ...outsideCenterSeries.items[0].shape, x: 20, width: 20, transformVerified: true };
 exactBoundarySeries.items[0].label = { ...outsideCenterSeries.items[0].label, width: 10, transformVerified: true };
-for (const labelCenterX of [20, 40]) {
-  exactBoundarySeries.items[0].label.x = labelCenterX - exactBoundarySeries.items[0].label.width / 2;
-  assert.deepEqual(
-    geometry.validateChartGeometry({ chartType: 'horizontalBar', width: 200, height: 100, seriesGeometry: [exactBoundarySeries] }).issues,
-    [],
-    `横条标签中心恰好位于边界 ${labelCenterX} 时必须通过`,
-  );
-}
-for (const labelCenterX of [19.99, 40.01]) {
-  exactBoundarySeries.items[0].label.x = labelCenterX - exactBoundarySeries.items[0].label.width / 2;
-  assert.match(
-    geometry.validateChartGeometry({ chartType: 'horizontalBar', width: 200, height: 100, seriesGeometry: [exactBoundarySeries] }).issues.join('\n'),
-    /标签中心不在条形内部/,
-    `横条标签中心越界到 ${labelCenterX} 时必须失败`,
-  );
-}
+exactBoundarySeries.items[0].label.x = 44;
+const outsideEndValidation = geometry.validateChartGeometry({
+  chartType: 'horizontalBar',
+  width: 200,
+  height: 100,
+  seriesGeometry: [exactBoundarySeries],
+});
+assert.deepEqual(outsideEndValidation.issues, [], '横条标签紧贴末端外侧时必须通过');
+assert.equal(outsideEndValidation.barLabelPairs[0].placement, 'outside-end');
 
 const nestedLabelHost = fakeElement({ rect: { x: 40, y: 20, width: 4, height: 4 }, text: '42' });
 const nestedRoot = {

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import * as echarts from 'echarts';
 import { chromium } from 'playwright';
 import { createDashboardFinalVisualQaGeometry } from './dashboardFinalVisualQaGeometry.mjs';
 
@@ -12,22 +15,192 @@ const outputDir = resolve(process.env.QA_OUTPUT_DIR || '.tmp/dashboard-final-qa'
 const geometry = createDashboardFinalVisualQaGeometry();
 const geometryFactorySource = createDashboardFinalVisualQaGeometry.toString();
 const validatedMouseDragOrientations = new Set();
+const adaptiveScenarioMatrix = [
+  { type: 'bar', size: [720, 320], categories: 6, series: 2, expectedNavigator: false },
+  { type: 'bar', size: [200, 150], categories: 21, series: 2, expectedNavigator: true },
+  { type: 'combo', size: [200, 150], categories: 163, series: 3, expectedNavigator: true },
+  { type: 'horizontalBar', size: [360, 240], categories: 12, series: 1, expectedNavigator: true },
+  { type: 'horizontalBar', size: [100, 100], categories: 163, series: 1, expectedNavigator: true },
+  { type: 'pie', size: [160, 160], categories: 8, series: 1, expectedNavigator: false },
+  { type: 'gaugeFull', size: [160, 160], categories: 1, series: 1, expectedNavigator: false },
+];
+
+function scenarioChartConfig(scenario) {
+  const measures = Array.from({ length: scenario.series }, (_, index) => ({
+    field: `value_${index + 1}`,
+    displayName: `指标${index + 1}`,
+    aggregation: 'SUM',
+    decimalPlaces: 0,
+  }));
+  if (scenario.type === 'combo') {
+    return {
+      chartType: scenario.type,
+      xField: ['category'],
+      yFields: measures,
+      barMeasures: measures.slice(0, -1),
+      lineMeasures: measures.slice(-1),
+    };
+  }
+  if (scenario.type === 'gaugeFull') {
+    return {
+      chartType: scenario.type,
+      xField: [],
+      yFields: [
+        measures[0],
+        { field: 'target', displayName: '目标', aggregation: 'SUM', decimalPlaces: 0 },
+      ],
+      gaugeDisplayMode: 'both',
+    };
+  }
+  return {
+    chartType: scenario.type,
+    xField: ['category'],
+    yFields: measures,
+  };
+}
+
+function scenarioRows(scenario) {
+  return Array.from({ length: scenario.categories }, (_, index) => ({
+    category: `类目${index + 1}`,
+    ...Object.fromEntries(Array.from({ length: scenario.series }, (__, seriesIndex) => (
+      [`value_${seriesIndex + 1}`, (index + 1) * (seriesIndex + 2)]
+    ))),
+    target: Math.max(100, scenario.categories * 4),
+  }));
+}
+
+async function runAdaptiveScenarioMatrix() {
+  const runtimeOutfile = resolve(outputDir, 'adaptive-scenario-runtime.mjs');
+  await build({
+    entryPoints: ['apps/shared/chartConfig.ts'],
+    outfile: runtimeOutfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+  });
+  const { buildDashboardChartOption } = await import(
+    `${pathToFileURL(runtimeOutfile).href}?v=${Date.now()}`
+  );
+
+  return adaptiveScenarioMatrix.map((scenario) => {
+    const [width, height] = scenario.size;
+    const option = buildDashboardChartOption({
+      config: scenarioChartConfig(scenario),
+      rows: scenarioRows(scenario),
+      size: { width, height },
+      renderScale: 1,
+    });
+    option.animation = false;
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height });
+    try {
+      chart.setOption(option, true);
+      const navigatorOptions = (Array.isArray(option.dataZoom) ? option.dataZoom : [option.dataZoom])
+        .filter(Boolean);
+      assert.equal(
+        navigatorOptions.length,
+        scenario.expectedNavigator ? 1 : 0,
+        `${scenario.type} ${width}x${height} 系统导航器数量不符合容量合同`,
+      );
+      const navigator = navigatorOptions[0] || null;
+      if (navigator) {
+        assert.equal(navigator.id, 'dashboard-category-navigator');
+        assert.equal(navigator.type, 'slider');
+        assert.equal(navigator.orient, scenario.type === 'horizontalBar' ? 'vertical' : 'horizontal');
+        chart.dispatchAction({
+          type: 'dataZoom',
+          dataZoomId: navigator.id,
+          startValue: scenario.categories - 1,
+          endValue: scenario.categories - 1,
+        });
+      }
+
+      const seriesModels = chart.getModel().getSeries();
+      const rawSeriesCounts = seriesModels.map((model) => model.getRawData().count());
+      const visibleRawIndexes = seriesModels.map((model) => {
+        const data = model.getData();
+        return Array.from({ length: data.count() }, (_, index) => data.getRawIndex(index));
+      });
+      assert.equal(seriesModels.length, scenario.series, `${scenario.type} 系列数量必须完整`);
+      assert.equal(
+        rawSeriesCounts.every((count) => count === scenario.categories),
+        true,
+        `${scenario.type} 原始系列点数必须与源类目数一致`,
+      );
+      if (navigator) {
+        assert.equal(
+          visibleRawIndexes.every((indexes) => indexes.includes(scenario.categories - 1)),
+          true,
+          `${scenario.type} 尾端窗口必须包含最后原始类目`,
+        );
+      }
+
+      const categoryAxisData = scenario.type === 'horizontalBar'
+        ? option.yAxis?.data
+        : option.xAxis?.data;
+      if (['bar', 'combo', 'horizontalBar'].includes(scenario.type)) {
+        assert.equal(categoryAxisData?.length, scenario.categories, `${scenario.type} 类目轴不得被切片`);
+      }
+      const adaptiveMode = String(option.__dashboardAdaptiveMode || 'non-cartesian');
+      if (['bar', 'combo', 'horizontalBar'].includes(scenario.type)) {
+        assert.ok(['regular', 'compact', 'micro'].includes(adaptiveMode), `${scenario.type} 必须输出自适应模式`);
+      }
+      if (scenario.type === 'bar' && width === 720) assert.equal(adaptiveMode, 'regular');
+      if (scenario.type === 'horizontalBar' && width === 100) assert.equal(adaptiveMode, 'micro');
+
+      const svg = chart.renderToSVGString();
+      const renderedElementCount = (svg.match(/<(?:path|rect|circle|text)\b/g) || []).length;
+      assert.ok(renderedElementCount > 0, `${scenario.type} ${width}x${height} SVG 不能为空`);
+      return {
+        ...scenario,
+        executed: true,
+        adaptiveMode,
+        navigator: navigator
+          ? { id: navigator.id, type: navigator.type, orient: navigator.orient }
+          : null,
+        optionSeriesCounts: option.series.map((series) => series.data?.length || 0),
+        rawSeriesCounts,
+        visibleRawIndexes,
+        resolvedBarGeometry: option.series.filter((series) => series.type === 'bar').map((series) => ({
+          barWidth: series.barWidth ?? null,
+          barMaxWidth: series.barMaxWidth ?? null,
+          barGap: series.barGap ?? null,
+          barCategoryGap: series.barCategoryGap ?? null,
+        })),
+        svgLength: svg.length,
+        renderedElementCount,
+      };
+    } finally {
+      chart.dispose();
+    }
+  });
+}
 
 function unwrap(payload) {
   return payload?.data ?? payload;
 }
 
-async function apiJson(path, { method = 'GET', token, body } = {}) {
+async function apiJson(path, { method = 'GET', token, body, headers } = {}) {
   const response = await fetch(`${apiBase}${path}`, {
     method,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!response.ok) throw new Error(`${method} ${path} failed: ${response.status}`);
-  return unwrap(await response.json());
+  const responseText = await response.text();
+  let responsePayload = {};
+  try {
+    responsePayload = responseText ? JSON.parse(responseText) : {};
+  } catch {
+    responsePayload = { raw: responseText.slice(0, 500) };
+  }
+  if (!response.ok) {
+    throw new Error(`${method} ${path} failed: ${response.status} ${JSON.stringify(responsePayload)}`);
+  }
+  return unwrap(responsePayload);
 }
 
 async function login(username, password) {
@@ -129,6 +302,15 @@ async function chartEvidence(page) {
         logicalHeight: instance.getHeight(),
       };
       const option = instance.getOption();
+      if (host.dataset.dashboardFinalQaRenderTracking !== 'true') {
+        host.dataset.dashboardFinalQaRenderTracking = 'true';
+        host.dataset.dashboardFinalQaRedrawCount = '0';
+        instance.on('rendered', () => {
+          host.dataset.dashboardFinalQaRedrawCount = String(
+            Number(host.dataset.dashboardFinalQaRedrawCount || 0) + 1,
+          );
+        });
+      }
       const xAxes = option.xAxis || [];
       const yAxes = option.yAxis || [];
       const axisTexts = [
@@ -187,6 +369,10 @@ async function chartEvidence(page) {
           end: Number(percentRange[1]),
         };
       });
+      const navigatorBounds = dataZoomModels.map((dataZoomModel) => {
+        const view = instance.getViewOfComponentModel(dataZoomModel);
+        return geometry.toEvidenceRect(view?.group, metrics);
+      }).filter((rect) => rect.width > 0 && rect.height > 0);
       const seriesGeometry = seriesModels.map((model, index) => {
         const seriesOption = option.series?.[index] || {};
         const xAxisIndex = Number(seriesOption.xAxisIndex || 0);
@@ -271,6 +457,9 @@ async function chartEvidence(page) {
         .map((item) => ({ text: item.text, dataIndex: item.dataIndex, ...item.label })));
       const legendModel = instance.getModel().getComponent('legend', 0);
       const legendTexts = groupTexts(legendModel ? instance.getViewOfComponentModel(legendModel)?.group : null, metrics);
+      const legendBounds = legendModel
+        ? geometry.toEvidenceRect(instance.getViewOfComponentModel(legendModel)?.group, metrics)
+        : null;
       const seriesPointCounts = seriesGeometry.map((series, index) => (
         Array.isArray(option.series?.[index]?.data) ? option.series[index].data.length : series.totalDataCount
       ));
@@ -278,6 +467,11 @@ async function chartEvidence(page) {
       const plotAreaRatio = plotBounds
         ? (plotBounds.width * plotBounds.height) / Math.max(1, hostRect.width * hostRect.height)
         : 0;
+      const semanticFootprint = geometry.resolveSemanticFootprint(
+        hostRect.width,
+        hostRect.height,
+        [plotBounds, legendBounds, ...navigatorBounds, ...axisTexts, ...seriesTexts],
+      );
       const rightAxisFormatterSamples = yAxes
         .map((axis, index) => ({ axis, index }))
         .filter(({ axis }) => (axis.position || 'left') === 'right')
@@ -302,16 +496,27 @@ async function chartEvidence(page) {
       });
       const canvas = host.querySelector('canvas');
       let nonTransparentSamples = 0;
+      let pixelSamples = 0;
       if (canvas) {
         const context = canvas.getContext('2d', { willReadFrequently: true });
         const pixels = context?.getImageData(0, 0, canvas.width, canvas.height).data;
         if (pixels) {
           const pixelStep = Math.max(4, Math.floor((canvas.width * canvas.height) / 60_000)) * 4;
           for (let index = 3; index < pixels.length; index += pixelStep) {
+            pixelSamples += 1;
             if (pixels[index] > 0) nonTransparentSamples += 1;
           }
         }
       }
+      const resolvedBarGeometry = (option.series || [])
+        .filter((series) => series.type === 'bar')
+        .map((series) => ({
+          name: series.name || '',
+          barWidth: series.barWidth ?? null,
+          barMaxWidth: series.barMaxWidth ?? null,
+          barGap: series.barGap ?? null,
+          barCategoryGap: series.barCategoryGap ?? null,
+        }));
       return {
         chartType,
         title: renderer.querySelector('.runtime-chart-title')?.textContent?.trim() || '',
@@ -319,9 +524,18 @@ async function chartEvidence(page) {
         height: Math.round(hostRect.height),
         chartRect,
         nonTransparentSamples,
+        nonBlankPixelRatio: pixelSamples > 0 ? nonTransparentSamples / pixelSamples : 0,
+        adaptiveMode: String(option.__dashboardAdaptiveMode || ''),
+        resolvedBarGeometry,
+        legendBounds,
+        navigatorBounds,
+        redrawCount: Number(host.dataset.dashboardFinalQaRedrawCount || 0),
+        resizeSettleMs: Number(host.dataset.dashboardFinalQaResizeSettleMs || 0),
         plotBounds,
         gridRect: plotBounds,
         plotAreaRatio,
+        semanticBounds: semanticFootprint.bounds,
+        semanticAreaRatio: semanticFootprint.areaRatio,
         sourceCategoryCount,
         currentVisibleCategoryCount,
         visibleDataRange,
@@ -377,10 +591,18 @@ async function chartEvidence(page) {
 }
 
 function minimumRatioForSize(rect, chartType) {
-  if (chartType === 'horizontalBar') return 0.56;
-  if (rect.width <= 180 || rect.height <= 130) return 0.42;
-  if (rect.width <= 260 || rect.height <= 180) return 0.56;
+  if (rect.width <= 260 || rect.height <= 180) return 0.42;
+  if (chartType === 'horizontalBar') return 0.5;
   return 0.7;
+}
+
+function minimumPlotRatioForChart(chart) {
+  const semanticMinimum = minimumRatioForSize(chart.chartRect, chart.chartType);
+  const hasExternalSemanticBand = Boolean(
+    chart.legendBounds?.width > 0
+    || chart.navigatorBounds?.some((rect) => rect.width > 0 && rect.height > 0),
+  );
+  return hasExternalSemanticBand ? Math.min(semanticMinimum, 0.5) : semanticMinimum;
 }
 
 function transparentBackground(value) {
@@ -430,8 +652,12 @@ function assertChartEvidence(surface, charts, {
         `${surface} ${chart.title || chart.chartType} 系列数据必须与完整类目一一对应`,
       );
       assert.ok(
-        chart.plotAreaRatio >= minimumRatioForSize(chart.chartRect, chart.chartType),
-        `${surface} ${chart.title || chart.chartType} 绘图区利用率不足：${JSON.stringify({ plotAreaRatio: chart.plotAreaRatio, minimum: minimumRatioForSize(chart.chartRect, chart.chartType), chartRect: chart.chartRect, plotBounds: chart.plotBounds })}`,
+        chart.plotAreaRatio >= minimumPlotRatioForChart(chart),
+        `${surface} ${chart.title || chart.chartType} 数据绘图区利用率不足：${JSON.stringify({ plotAreaRatio: chart.plotAreaRatio, minimum: minimumPlotRatioForChart(chart), chartRect: chart.chartRect, plotBounds: chart.plotBounds, legendBounds: chart.legendBounds, navigatorBounds: chart.navigatorBounds })}`,
+      );
+      assert.ok(
+        chart.semanticAreaRatio >= minimumRatioForSize(chart.chartRect, chart.chartType),
+        `${surface} ${chart.title || chart.chartType} 整体语义空间利用率不足：${JSON.stringify({ semanticAreaRatio: chart.semanticAreaRatio, minimum: minimumRatioForSize(chart.chartRect, chart.chartType), chartRect: chart.chartRect, semanticBounds: chart.semanticBounds, plotBounds: chart.plotBounds, legendBounds: chart.legendBounds, navigatorBounds: chart.navigatorBounds })}`,
       );
     }
     if (businessChartSurface) {
@@ -481,6 +707,360 @@ async function waitForRenderedFrame(page) {
   await page.evaluate(() => new Promise((resolveFrame) => {
     requestAnimationFrame(() => requestAnimationFrame(resolveFrame));
   }));
+}
+
+async function componentSurfaceEvidence(page) {
+  return page.evaluate(async () => {
+    const wrapperSelector = [
+      '.editor-component[data-component-id]',
+      '.dashboard-canvas-renderer__widget[data-component-id]',
+      '.dashboard-canvas-renderer__adaptive-widget[data-component-id]',
+      '.portal-widget-card[data-component-id]',
+    ].join(',');
+    const transparent = (value) => value === 'transparent' || value === 'rgba(0, 0, 0, 0)';
+    const effectiveOpacity = (element, boundary) => {
+      let opacity = 1;
+      let current = element;
+      while (current) {
+        opacity *= Number(getComputedStyle(current).opacity || 1);
+        if (current === boundary) break;
+        current = current.parentElement;
+      }
+      return opacity;
+    };
+    const evidence = [];
+    for (const wrapper of document.querySelectorAll(wrapperSelector)) {
+      const chart = wrapper.querySelector('.runtime-chart-renderer');
+      const metric = wrapper.querySelector('.metric-card-renderer');
+      const filter = wrapper.querySelector('.filter-component');
+      const kind = chart ? 'chart' : metric ? 'metricCard' : filter ? 'filter' : '';
+      if (!kind) continue;
+      const wrapperStyle = getComputedStyle(wrapper);
+      const metricTexts = [...wrapper.querySelectorAll('.metric-label, .metric-value-text')];
+      const filterControl = filter?.querySelector(
+        '.ant-select-selector, .ant-picker, .ant-input, .filter-control',
+      );
+      if (filterControl instanceof HTMLElement) filterControl.focus();
+      await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+      const filterControlStyle = filterControl ? getComputedStyle(filterControl) : null;
+      const filterStyle = filter ? getComputedStyle(filter) : null;
+      evidence.push({
+        componentId: wrapper.getAttribute('data-component-id') || '',
+        kind,
+        background: wrapperStyle.backgroundColor,
+        transparent: transparent(wrapperStyle.backgroundColor),
+        borderWidth: wrapperStyle.borderWidth,
+        boxShadow: wrapperStyle.boxShadow,
+        metricOpacity: metricTexts.length > 0
+          ? Math.min(...metricTexts.map((element) => effectiveOpacity(element, wrapper)))
+          : null,
+        filterControlBackground: filterControlStyle?.backgroundColor || '',
+        filterFocusRing: filterStyle?.getPropertyValue('--filter-focus-ring').trim()
+          || filterControlStyle?.outlineColor
+          || filterControlStyle?.boxShadow
+          || '',
+      });
+    }
+    return evidence;
+  });
+}
+
+function assertBusinessSurfaceEvidence(surface, evidence) {
+  const byKind = new Map(evidence.map((item) => [item.kind, item]));
+  for (const kind of ['chart', 'metricCard', 'filter']) {
+    assert.ok(byKind.has(kind), `${surface} 必须包含 ${kind} 真实组件证据`);
+    const item = byKind.get(kind);
+    assert.equal(item.transparent, true, `${surface} ${kind} 外壳必须透明`);
+    assert.equal(item.borderWidth, '0px', `${surface} ${kind} 外壳不得保留边框`);
+    assert.equal(item.boxShadow, 'none', `${surface} ${kind} 外壳不得保留阴影`);
+  }
+  assert.equal(byKind.get('metricCard').metricOpacity, 1, `${surface} 指标文字必须保持完全不透明`);
+  assert.equal(
+    transparentBackground(byKind.get('filter').filterControlBackground),
+    false,
+    `${surface} 筛选控件必须保留局部底色`,
+  );
+  assert.notEqual(byKind.get('filter').filterFocusRing, '', `${surface} 筛选控件必须保留焦点环 token`);
+}
+
+async function editorComponentLogicalRect(page, componentId) {
+  return page.evaluate((id) => {
+    const element = document.querySelector(`.editor-component[data-component-id="${CSS.escape(id)}"]`);
+    if (!element) return null;
+    const style = getComputedStyle(element);
+    return {
+      x: Number.parseFloat(style.left),
+      y: Number.parseFloat(style.top),
+      width: Number.parseFloat(style.width),
+      height: Number.parseFloat(style.height),
+    };
+  }, componentId);
+}
+
+async function renderedComponentLogicalRect(page, componentId) {
+  return page.evaluate((id) => {
+    const selectors = [
+      `.dashboard-canvas-renderer__widget[data-component-id="${CSS.escape(id)}"]`,
+      `.dashboard-canvas-renderer__adaptive-widget[data-component-id="${CSS.escape(id)}"]`,
+      `.portal-widget-card[data-component-id="${CSS.escape(id)}"]`,
+    ];
+    const element = selectors.map((selector) => document.querySelector(selector)).find(Boolean);
+    if (!element) return null;
+    const style = getComputedStyle(element);
+    return {
+      x: Number.parseFloat(style.left) || 0,
+      y: Number.parseFloat(style.top) || 0,
+      width: Number.parseFloat(style.width),
+      height: Number.parseFloat(style.height),
+    };
+  }, componentId);
+}
+
+async function exerciseComponentResize(page) {
+  const chartComponents = page.locator('.editor-component').filter({
+    has: page.locator('.runtime-chart-renderer'),
+  });
+  const componentIndex = await chartComponents.evaluateAll((elements) => {
+    const candidates = elements.map((element, index) => {
+      const style = getComputedStyle(element);
+      const parent = element.offsetParent;
+      const rect = {
+        x: Number.parseFloat(style.left),
+        y: Number.parseFloat(style.top),
+        width: Number.parseFloat(style.width),
+        height: Number.parseFloat(style.height),
+      };
+      return {
+        index,
+        rect,
+        parentWidth: Number(parent?.clientWidth || 0),
+        parentHeight: Number(parent?.clientHeight || 0),
+      };
+    });
+    const interior = candidates.find((candidate) => (
+      candidate.rect.x >= 40
+      && candidate.rect.y >= 40
+      && candidate.rect.x + candidate.rect.width <= candidate.parentWidth - 80
+      && candidate.rect.y + candidate.rect.height <= candidate.parentHeight - 80
+    ));
+    return interior?.index ?? -1;
+  });
+  assert.notEqual(componentIndex, -1, '真实缩放必须选择四周留有画布余量的图表组件');
+  const component = chartComponents.nth(componentIndex);
+  await component.scrollIntoViewIfNeeded();
+  await component.click({ position: { x: 12, y: 12 } });
+  const componentId = await component.getAttribute('data-component-id');
+  assert.ok(componentId, '真实缩放目标必须暴露 component id');
+  const initialRect = await editorComponentLogicalRect(page, componentId);
+  assert.ok(initialRect, '真实缩放前必须读取逻辑矩形');
+  const interactions = [];
+  const movements = {
+    e: { x: 40, y: 0 },
+    se: { x: 32, y: 24 },
+    nw: { x: -24, y: -16 },
+  };
+
+  for (const [direction, movement] of Object.entries(movements)) {
+    const rectBefore = await editorComponentLogicalRect(page, componentId);
+    assert.ok(rectBefore, `${direction} 缩放前必须读取组件矩形`);
+    const handleSelector = `[data-resize-direction="${direction}"]`;
+    const handle = page.locator(handleSelector);
+    await handle.waitFor({ state: 'visible' });
+    const handleRect = await handle.boundingBox();
+    assert.ok(handleRect, `${direction} 缩放手柄必须可测量`);
+    const from = { x: handleRect.x + handleRect.width / 2, y: handleRect.y + handleRect.height / 2 };
+    const to = { x: from.x + movement.x, y: from.y + movement.y };
+    const redrawBefore = await page.evaluate((id) => {
+      const component = document.querySelector(`.editor-component[data-component-id="${CSS.escape(id)}"]`);
+      const host = component?.querySelector('.runtime-chart-echarts');
+      return Number(host?.dataset.dashboardFinalQaRedrawCount || 0);
+    }, componentId);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    const previewLabel = (await page.locator('.resize-size-preview').textContent())?.trim() || '';
+    assert.match(previewLabel, /^\d+ x \d+$/, `${direction} 拖动中必须显示实时尺寸`);
+    await page.mouse.up();
+    const settled = await page.evaluate(async (id) => {
+      const component = document.querySelector(`.editor-component[data-component-id="${CSS.escape(id)}"]`);
+      const host = component?.querySelector('.runtime-chart-echarts');
+      if (!component || !host) throw new Error('缩放后组件或图表不存在');
+      const startedAt = performance.now();
+      let stableFrames = 0;
+      let previous = '';
+      let current = '';
+      while (stableFrames < 2 && performance.now() - startedAt <= 200) {
+        await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+        const rect = component.getBoundingClientRect();
+        current = `${rect.x}:${rect.y}:${rect.width}:${rect.height}:${host.clientWidth}:${host.clientHeight}`;
+        stableFrames = current === previous ? stableFrames + 1 : 0;
+        previous = current;
+      }
+      const resizeSettleMs = performance.now() - startedAt;
+      host.dataset.dashboardFinalQaResizeSettleMs = String(resizeSettleMs);
+      return {
+        resizeSettleMs,
+        stableFrames,
+        redrawCount: Number(host.dataset.dashboardFinalQaRedrawCount || 0),
+      };
+    }, componentId);
+    assert.equal(settled.stableFrames >= 2, true, `${direction} 缩放后必须稳定两帧`);
+    assert.equal(settled.resizeSettleMs <= 200, true, `${direction} resizeSettleMs <= 200`);
+    const rectAfter = await editorComponentLogicalRect(page, componentId);
+    assert.ok(rectAfter, `${direction} 缩放后必须读取组件矩形`);
+    assert.notDeepEqual(rectAfter, rectBefore, `${direction} 手柄必须改变组件矩形`);
+    const sizeChanged = rectAfter.width !== rectBefore.width || rectAfter.height !== rectBefore.height;
+    const redrawObserved = settled.redrawCount > redrawBefore;
+    assert.equal(
+      !sizeChanged || redrawObserved,
+      true,
+      `${direction} 改变内容宽高时必须触发图表重绘`,
+    );
+    interactions.push({
+      direction,
+      previewLabel,
+      rectBefore,
+      rectAfter,
+      sizeChanged,
+      redrawBefore,
+      redrawObserved,
+      ...settled,
+    });
+  }
+  const finalRect = await editorComponentLogicalRect(page, componentId);
+  assert.ok(finalRect, '真实缩放后必须读取逻辑矩形');
+  assert.notDeepEqual(finalRect, initialRect, '真实缩放必须改变组件矩形');
+  const resizedCharts = await chartEvidence(page);
+  assert.deepEqual(
+    resizedCharts.flatMap((chart) => chart.geometryIssues),
+    [],
+    '真实组件缩放后图表几何必须保持可读',
+  );
+  return { componentId, initialRect, finalRect, interactions, charts: resizedCharts };
+}
+
+function dashboardConfigPayload(config) {
+  return Object.fromEntries([
+    'dashboardName',
+    'canvasStyle',
+    'pages',
+    'currentPageId',
+    'layout',
+    'components',
+    'filters',
+    'interactions',
+    'drilldowns',
+    'templateOrigin',
+  ].filter((key) => config?.[key] !== undefined && config?.[key] !== null).map((key) => [key, config[key]]));
+}
+
+async function saveAndPublishEditorGeometry(page) {
+  const saveButton = page.locator('.editor-toolbar .toolbar-right button').filter({ hasText: /保\s*存/ }).first();
+  try {
+    await saveButton.waitFor({ state: 'visible', timeout: 15_000 });
+  } catch (error) {
+    const diagnostics = {
+      url: page.url(),
+      toolbarButtons: await page.locator('.editor-toolbar .toolbar-right button').allTextContents(),
+    };
+    throw new Error(`未找到编辑器保存按钮：${JSON.stringify(diagnostics)}`, { cause: error });
+  }
+  await saveButton.click();
+  await page.getByText('保存成功', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 });
+  const savedConfig = await apiJson(`/api/admin/dashboards/${dashboardId}/config`, { token: adminToken });
+  const publishButton = page.getByRole('button', { name: /^(发布|重新发布)$/ }).first();
+  const publishResponsePromise = page.waitForResponse((response) => (
+    response.request().method() === 'POST'
+    && new RegExp(`/api/admin/dashboards/${dashboardId}/publish(?:\\?|$)`).test(response.url())
+  ), { timeout: 20_000 });
+  await publishButton.click();
+  const confirmation = page.locator('.ant-popconfirm').last();
+  await confirmation.waitFor({ state: 'visible', timeout: 10_000 });
+  await confirmation.locator('.ant-btn-primary').click();
+  const publishResponse = await publishResponsePromise;
+  assert.equal(
+    publishResponse.ok(),
+    true,
+    `重新发布必须成功：${publishResponse.status()} ${await publishResponse.text()}`,
+  );
+  await page.getByText(/发布\s*成功/).waitFor({ state: 'visible', timeout: 10_000 });
+  return savedConfig;
+}
+
+function assertRectClose(surface, actual, expected, tolerance = 1) {
+  assert.ok(actual, `${surface} 必须找到目标组件矩形`);
+  for (const field of ['x', 'y', 'width', 'height']) {
+    assert.equal(Number.isFinite(actual[field]), true, `${surface} ${field} 必须是有限数值`);
+    assert.equal(
+      Math.abs(actual[field] - expected[field]) <= tolerance,
+      true,
+      `${surface} ${field} 与保存值误差不得超过 ${tolerance}px：${actual[field]}/${expected[field]}`,
+    );
+  }
+}
+
+async function verifySavedGeometryRoundTrip({
+  editorPage,
+  previewPage,
+  portalPage,
+  componentId,
+  expectedRect,
+  savedConfig,
+}) {
+  const savedComponent = savedConfig.components?.find((component) => (
+    String(component.id || component.componentCode) === componentId
+  ));
+  assert.ok(savedComponent, '服务端保存配置必须包含缩放目标组件');
+  const pixelsPerUnit = (Number(savedConfig.canvasStyle?.gridSize) || 10) * 2;
+  const persistedRect = {
+    x: Number(savedComponent.x) * pixelsPerUnit,
+    y: Number(savedComponent.y) * pixelsPerUnit,
+    width: Number(savedComponent.sizeX) * pixelsPerUnit,
+    height: Number(savedComponent.sizeY) * pixelsPerUnit,
+  };
+  assertRectClose('服务端保存配置', persistedRect, expectedRect);
+
+  await editorPage.reload({ waitUntil: 'networkidle' });
+  await editorPage.getByRole('button', { name: '大屏布局' }).click();
+  await waitForChart(editorPage);
+  const editorRect = await editorComponentLogicalRect(editorPage, componentId);
+  assertRectClose('编辑器重载', editorRect, persistedRect);
+
+  const previewRect = await renderedComponentLogicalRect(previewPage, componentId);
+  const portalRect = await renderedComponentLogicalRect(portalPage, componentId);
+  assertRectClose('管理预览', previewRect, persistedRect);
+  assertRectClose('Portal 发布页', portalRect, persistedRect);
+
+  const configAfterRuntimeNavigation = await apiJson(`/api/admin/dashboards/${dashboardId}/config`, { token: adminToken });
+  const beforePayload = JSON.stringify(dashboardConfigPayload(savedConfig));
+  const afterPayload = JSON.stringify(dashboardConfigPayload(configAfterRuntimeNavigation));
+  const payloadJitter = beforePayload === afterPayload ? 0 : 1;
+  assert.equal(payloadJitter, 0, '类目导航运行时状态不得污染保存 payload');
+  return { persistedRect, editorRect, previewRect, portalRect, payloadJitter };
+}
+
+async function restoreDashboardAfterQa(originalConfig, wasPublished) {
+  const revisionState = await apiJson(`/api/admin/dashboards/${dashboardId}/revisions?sinceJournalRevision=0`, {
+    token: adminToken,
+  });
+  assert.ok(revisionState.dashboardConfigRevision, '恢复配置前必须读取最新 dashboardConfigRevision');
+  const restored = await apiJson(`/api/admin/dashboards/${dashboardId}/config`, {
+    method: 'PUT',
+    token: adminToken,
+    body: dashboardConfigPayload(originalConfig),
+    headers: {
+      'If-Match': `"config:${dashboardId}:${revisionState.dashboardConfigRevision}"`,
+    },
+  });
+  if (wasPublished) {
+    assert.ok(restored.configRevision, '恢复配置后必须返回 configRevision');
+    await apiJson(`/api/admin/dashboards/${dashboardId}/publish`, {
+      method: 'POST',
+      token: adminToken,
+      body: { expectedConfigRevision: restored.configRevision },
+    });
+  }
+  return restored;
 }
 
 async function dragCategoryNavigator(page, chartIndex) {
@@ -687,8 +1267,21 @@ function assertLabelFontRecovery(surface, compactCharts, expandedCharts) {
     const expanded = expandedCharts[index];
     assert.ok(expanded, `${surface} 放大后缺少第 ${index + 1} 个图表证据`);
     assert.equal(expanded.chartType, compact.chartType, `${surface} 放大前后图表类型必须稳定`);
+    const sharedLabelKeys = new Set(expanded.localLabelPairs.map((pair) => (
+      `${pair.seriesIndex}:${pair.dataIndex}`
+    )));
+    const comparableCompactPairs = compact.localLabelPairs.filter((pair) => (
+      sharedLabelKeys.has(`${pair.seriesIndex}:${pair.dataIndex}`)
+    ));
+    const compactSeriesIndexes = [...new Set(compact.localLabelPairs.map((pair) => pair.seriesIndex))].sort();
+    const sharedSeriesIndexes = [...new Set(comparableCompactPairs.map((pair) => pair.seriesIndex))].sort();
+    assert.deepEqual(
+      sharedSeriesIndexes,
+      compactSeriesIndexes,
+      `${surface} ${compact.title || compact.chartType} 放大前后每个系列必须保留至少一个同源数据点`,
+    );
     const recovery = geometry.validateLabelFontRecovery(
-      compact.localLabelPairs,
+      comparableCompactPairs,
       expanded.localLabelPairs,
       { requireStrictGrowth: false },
     );
@@ -716,14 +1309,33 @@ await mkdir(outputDir, { recursive: true });
 const adminToken = await login('admin', 'admin123');
 const portalToken = await login('tmall_test', 'tmall123');
 const dashboardConfig = await apiJson(`/api/admin/dashboards/${dashboardId}/config`, { token: adminToken });
+const dashboardDetail = await apiJson(`/api/admin/dashboards/${dashboardId}`, { token: adminToken });
+const dashboardWasPublished = String(dashboardDetail.status || '').toLowerCase() === 'published';
+assert.equal(dashboardWasPublished, true, 'Final QA 需要一个已发布看板，以验证保存、重新发布和 Portal 往返');
 const analysisTableId = String(
   dashboardConfig.components?.find((component) => component?.viewConfig?.analysisTableId)?.viewConfig?.analysisTableId || '3',
 );
 
 const browser = await launchBrowser();
-const report = { dashboardId, analysisTableId, screenshots: {}, surfaces: {}, navigation: {}, pages: {} };
+const report = {
+  dashboardId,
+  analysisTableId,
+  adaptiveScenarioMatrix,
+  screenshots: {},
+  surfaces: {},
+  navigation: {},
+  pages: {},
+};
+let dashboardMutated = false;
+let qaFailure = null;
 
 try {
+  report.adaptiveScenarios = await runAdaptiveScenarioMatrix();
+  assert.equal(
+    report.adaptiveScenarios.length,
+    adaptiveScenarioMatrix.length,
+    '受控自适应场景必须全部执行完成',
+  );
   const analysisPage = await browser.newPage({ viewport: { width: 1600, height: 960 } });
   report.pages.analysis = observePage(analysisPage, 'analysis');
   await installToken(analysisPage, adminBase, adminToken);
@@ -746,14 +1358,24 @@ try {
   report.surfaces.editorCommand = await chartEvidence(editorPage);
   assertChartEvidence('看板编辑器大屏布局', report.surfaces.editorCommand);
   report.navigation.editorCommand = await exerciseCategoryNavigation(editorPage, '看板编辑器大屏布局', report.surfaces.editorCommand);
+  report.componentResize = await exerciseComponentResize(editorPage);
   report.screenshots.editorCommand = await capture(editorPage, '02-dashboard-editor-command.png');
   await editorPage.getByRole('button', { name: '业务布局' }).click();
   await editorPage.waitForTimeout(800);
   await waitForChart(editorPage);
   report.surfaces.editorBusiness = await chartEvidence(editorPage);
   assertChartEvidence('看板编辑器业务布局', report.surfaces.editorBusiness, { businessChartSurface: true });
+  report.surfaces.editorBusinessComponents = await componentSurfaceEvidence(editorPage);
+  assertBusinessSurfaceEvidence('看板编辑器业务布局', report.surfaces.editorBusinessComponents);
   report.navigation.editorBusiness = await exerciseCategoryNavigation(editorPage, '看板编辑器业务布局', report.surfaces.editorBusiness);
   report.screenshots.editorBusiness = await capture(editorPage, '03-dashboard-editor-business.png');
+  await editorPage.getByRole('button', { name: '大屏布局' }).click();
+  await waitForChart(editorPage);
+  const resizeTargetBeforeSave = await editorComponentLogicalRect(editorPage, report.componentResize.componentId);
+  assert.ok(resizeTargetBeforeSave, '切回大屏布局后必须恢复本次缩放结果');
+  dashboardMutated = true;
+  const savedConfig = await saveAndPublishEditorGeometry(editorPage);
+  const previewLayoutIsBusiness = savedConfig.canvasStyle?.layoutMode === 'business';
 
   const previewPage = await browser.newPage({ viewport: { width: 1600, height: 960 } });
   report.pages.preview = observePage(previewPage, 'preview');
@@ -761,7 +1383,10 @@ try {
   await previewPage.goto(`${adminBase}/dashboard-center/dashboards/${dashboardId}/preview`, { waitUntil: 'networkidle' });
   await waitForChart(previewPage);
   report.surfaces.preview = await chartEvidence(previewPage);
-  assertChartEvidence('管理预览', report.surfaces.preview, { businessChartSurface: true });
+  assertChartEvidence('管理预览', report.surfaces.preview, {
+    businessChartSurface: previewLayoutIsBusiness,
+    commandScreenChartSurface: !previewLayoutIsBusiness,
+  });
   report.navigation.preview = await exerciseCategoryNavigation(previewPage, '管理预览', report.surfaces.preview);
   report.screenshots.preview = await capture(previewPage, '04-dashboard-preview.png');
 
@@ -788,10 +1413,18 @@ try {
   report.navigation.portal = await exerciseCategoryNavigation(portalPage, '用户端', report.surfaces.portal);
   report.fontRecovery = assertLabelFontRecovery(
     '用户端 1024×640→1600×960',
-    report.surfaces.portalCompact,
+    report.navigation.portalCompact.atTail,
     report.surfaces.portal,
   );
   report.screenshots.portal = await capture(portalPage, '05-portal-dashboard.png');
+  report.geometryRoundTrip = await verifySavedGeometryRoundTrip({
+    editorPage,
+    previewPage,
+    portalPage,
+    componentId: report.componentResize.componentId,
+    expectedRect: resizeTargetBeforeSave,
+    savedConfig,
+  });
 
   Object.values(report.pages).forEach((pageEvidence) => {
     assert.deepEqual(pageEvidence.failedApiResponses, [], `${pageEvidence.name} 不得出现失败 API 响应`);
@@ -814,6 +1447,18 @@ try {
       } : null];
     })),
   }, null, 2));
+} catch (error) {
+  qaFailure = error;
 } finally {
-  await browser.close();
+  try {
+    if (dashboardMutated) {
+      report.restore = await restoreDashboardAfterQa(dashboardConfig, dashboardWasPublished);
+    }
+  } catch (restoreError) {
+    if (!qaFailure) throw restoreError;
+    qaFailure.message += `；恢复失败：${restoreError instanceof Error ? restoreError.message : String(restoreError)}`;
+  } finally {
+    await browser.close();
+  }
 }
+if (qaFailure) throw qaFailure;
