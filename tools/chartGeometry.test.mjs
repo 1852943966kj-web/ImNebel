@@ -276,6 +276,7 @@ try {
   assert.equal(scaledFontGeometry.strategy.text.axisFontSize * 0.5 >= 11, true);
   assert.equal(scaledFontGeometry.strategy.text.labelFontSize * 0.5 >= 11, true);
   assert.equal(scaledFontGeometry.strategy.text.titleFontSize * 0.5 >= 11, true);
+  assert.equal(scaledFontGeometry.strategy.text.minimumVisualFontSize, 11);
 
   const measuredCategories = ['甲', '乙', '丙'];
   const measurementCalls = [];
