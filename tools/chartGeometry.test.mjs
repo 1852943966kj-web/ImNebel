@@ -21,6 +21,7 @@ try {
 
   const {
     CHART_FONT_FAMILY,
+    measureCategoryMetrics,
     resolveBarGroupGeometry,
     resolveChartGeometry,
   } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
@@ -166,6 +167,23 @@ try {
     });
     assert.equal(geometry.barWidth * 3 + geometry.seriesGap * 2 <= geometry.groupSpan + 0.001, true);
   }
+  const minimumWidthFeasible = resolveBarGroupGeometry({
+    categorySlotSpan: 72,
+    barSeriesCount: 3,
+    categoryGapPercent: 20,
+    seriesGapPercent: 30,
+    minimumWidth: 4,
+  });
+  const minimumWidthInfeasible = resolveBarGroupGeometry({
+    categorySlotSpan: 1,
+    barSeriesCount: 3,
+    categoryGapPercent: 80,
+    seriesGapPercent: 100,
+    minimumWidth: 4,
+  });
+  assert.equal(minimumWidthFeasible.minimumWidthFeasible, true, '可用槽位必须声明最小柱宽可行');
+  assert.equal(minimumWidthInfeasible.minimumWidthFeasible, false, '极小槽位必须声明最小柱宽不可行');
+  assert.equal(minimumWidthInfeasible.groupSpan <= 1 + 0.001, true, '最小柱宽不可行时不得溢出槽位');
 
   const microMulti = resolveChartGeometry({
     chartType: 'bar', logicalSize: { width: 100, height: 100 }, renderScale: 1,
@@ -259,13 +277,26 @@ try {
   assert.equal(scaledFontGeometry.strategy.text.labelFontSize * 0.5 >= 11, true);
   assert.equal(scaledFontGeometry.strategy.text.titleFontSize * 0.5 >= 11, true);
 
+  const measuredCategories = ['甲', '乙', '丙'];
+  const measurementCalls = [];
+  const measuredMetrics = measureCategoryMetrics(
+    measuredCategories,
+    11,
+    (category, fontSize) => {
+      measurementCalls.push({ category, fontSize });
+      return String(category).length * fontSize;
+    },
+  );
+  assert.equal(measurementCalls.length, measuredCategories.length, '每个类目只允许测量一次');
+  assert.deepEqual(measurementCalls.map(({ category }) => category), measuredCategories);
+  assert.equal(measuredMetrics.widths.length, measuredCategories.length);
+
   const extreme = resolveChartGeometry({
     chartType: 'bar', logicalSize: { width: Number.MAX_VALUE, height: Number.MAX_VALUE }, renderScale: Number.MAX_VALUE,
     categories: Array.from({ length: 10_000 }, (_, index) => `极大类目${index}`),
     totalSeriesCount: Number.MAX_VALUE, barSeriesCount: Number.MAX_VALUE,
   });
   assertFiniteTree(extreme);
-  assert.equal(extreme.diagnostics.categoryMeasurementPasses, 1, '类目宽度与分位计算必须只做一次预计算');
 
   function assertFiniteTree(value) {
     if (typeof value === 'number') assert.equal(Number.isFinite(value), true, `必须是有限数值：${value}`);

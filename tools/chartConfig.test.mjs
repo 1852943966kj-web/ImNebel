@@ -24,6 +24,19 @@ const {
   buildDashboardChartOption,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
 
+const geometryOutfile = new URL('chartGeometry.mjs', outdir);
+await build({
+  entryPoints: ['apps/shared/chartGeometry.ts'],
+  outfile: fileURLToPath(geometryOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { resolveChartGeometry } = await import(
+  pathToFileURL(fileURLToPath(geometryOutfile)).href,
+);
+
 const runtimeOutfile = new URL('chartRuntimeOption.mjs', outdir);
 await build({
   entryPoints: ['apps/shared/chartRuntimeOption.ts'],
@@ -1519,5 +1532,109 @@ assert.equal(longCategoryOption.xAxis.axisLabel.width > 0, true);
 assert.equal(longCategoryOption.xAxis.axisLabel.lineHeight > 0, true);
 assert.equal(longCategoryOption.xAxis.axisLabel.formatter(longCategoryText).includes('...'), true, '超长可见文本必须限制在两行槽内');
 assert.equal(longCategoryOption.xAxis.axisLabel.formatter('短标签'), '短标签', '普通短标签不得受损');
+
+function assertVisualFontSize(fontSize, renderScale, message) {
+  assert.equal(fontSize * renderScale >= 11, true, `${message} 视觉字号不得低于 11px`);
+}
+
+const typographyRows = [{ category: '一月', value: 100 }, { category: '二月', value: 80 }];
+for (const [mode, size] of [
+  ['regular', { width: 560, height: 300 }],
+  ['compact', { width: 240, height: 140 }],
+  ['micro', { width: 80, height: 60 }],
+]) {
+  const option = buildAxisChartOption({
+    config: normalizeChartViewConfig({
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', aggregation: 'SUM' }],
+      labelPosition: 'auto',
+    }),
+    rows: typographyRows,
+    size,
+  });
+  assert.equal(option.__dashboardAdaptiveMode, mode);
+  const geometry = resolveChartGeometry({
+    chartType: 'horizontalBar',
+    logicalSize: size,
+    renderScale: 1,
+    categories: typographyRows.map(({ category }) => category),
+    totalSeriesCount: 1,
+    barSeriesCount: 1,
+    axisFontSize: 11,
+    dataLabelFontSize: 11,
+  });
+  assertVisualFontSize(option.xAxis.axisLabel.fontSize, 1, `horizontalBar ${mode} xAxis`);
+  assertVisualFontSize(option.yAxis.axisLabel.fontSize, 1, `horizontalBar ${mode} yAxis`);
+  assertVisualFontSize(option.series[0].label.fontSize, 1, `horizontalBar ${mode} series label`);
+  assertVisualFontSize(
+    option.series[0].labelLayout({ dataIndex: 0, rect: { x: 0, y: 0, width: 24, height: 12 } }).fontSize,
+    1,
+    `horizontalBar ${mode} labelLayout`,
+  );
+  assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
+  assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);
+}
+
+const microBarTypography = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [{ field: 'value', aggregation: 'SUM' }],
+  }),
+  rows: typographyRows,
+  size: { width: 80, height: 60 },
+});
+assert.equal(microBarTypography.__dashboardAdaptiveMode, 'micro');
+const microBarGeometry = resolveChartGeometry({
+  chartType: 'bar',
+  logicalSize: { width: 80, height: 60 },
+  renderScale: 1,
+  categories: typographyRows.map(({ category }) => category),
+  totalSeriesCount: 1,
+  barSeriesCount: 1,
+  axisFontSize: 11,
+  dataLabelFontSize: 11,
+});
+assertVisualFontSize(microBarTypography.xAxis.axisLabel.fontSize, 1, 'bar micro xAxis');
+assertVisualFontSize(microBarTypography.yAxis.axisLabel.fontSize, 1, 'bar micro yAxis');
+assertVisualFontSize(microBarTypography.series[0].label.fontSize, 1, 'bar micro series label');
+assertVisualFontSize(
+  microBarTypography.series[0].labelLayout({ dataIndex: 0, rect: { x: 0, y: 0, width: 24, height: 12 } }).fontSize,
+  1,
+  'bar micro labelLayout',
+);
+assert.equal(microBarTypography.xAxis.axisLabel.fontSize, microBarGeometry.strategy.text.axisFontSize);
+assert.equal(microBarTypography.series[0].label.fontSize, microBarGeometry.strategy.text.labelFontSize);
+
+for (const chartType of ['scatter', 'bubble']) {
+  const option = buildDashboardChartOption({
+    config: normalizeChartViewConfig({
+      chartType,
+      xField: ['x'],
+      yFields: chartType === 'bubble'
+        ? [{ field: 'y', aggregation: 'SUM' }, { field: 'size', aggregation: 'SUM' }]
+        : [{ field: 'y', aggregation: 'SUM' }],
+    }),
+    rows: [{ x: 1, y: 100, size: 5, category: '样本' }],
+    size: { width: 360, height: 240 },
+    renderScale: 0.5,
+  });
+  const geometry = resolveChartGeometry({
+    chartType,
+    logicalSize: { width: 360, height: 240 },
+    renderScale: 0.5,
+    categories: [],
+    totalSeriesCount: 1,
+    barSeriesCount: 0,
+    axisFontSize: 22,
+    dataLabelFontSize: 22,
+  });
+  assertVisualFontSize(option.xAxis.axisLabel.fontSize, 0.5, `${chartType} xAxis`);
+  assertVisualFontSize(option.yAxis.axisLabel.fontSize, 0.5, `${chartType} yAxis`);
+  assertVisualFontSize(option.series[0].label.fontSize, 0.5, `${chartType} series label`);
+  assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
+  assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);
+}
 
 console.log('chartConfig tests passed');

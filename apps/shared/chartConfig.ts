@@ -2,8 +2,6 @@ import { buildResponsiveGaugeOption } from './gaugeDisplay';
 import { MINIMUM_CHART_FONT_SIZE, resolveChartGeometry } from './chartGeometry';
 import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
 
-const MINIMUM_VISUAL_TEXT_FONT_SIZE = 9;
-
 export type ChartMeasure = {
   field: string;
   displayName?: string;
@@ -526,9 +524,9 @@ function normalizedOpacity(value: unknown): number | undefined {
 }
 
 function readableLogicalFontSize(baseFontSize: number, renderScale: number): number {
-  if (renderScale >= 0.99) return Math.max(MINIMUM_VISUAL_TEXT_FONT_SIZE, baseFontSize);
+  if (renderScale >= 0.99) return Math.max(MINIMUM_CHART_FONT_SIZE, baseFontSize);
   const visualFontSize = Math.max(
-    MINIMUM_VISUAL_TEXT_FONT_SIZE,
+    MINIMUM_CHART_FONT_SIZE,
     Math.min(11, baseFontSize * renderScale),
   );
   return Math.round((visualFontSize / renderScale) * 1000) / 1000;
@@ -773,21 +771,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     && resolvedLabelPosition === 'right'
     && viewport.dataLabels.layoutFeasible === false
     && viewport.dataLabels.visibilityMode === 'accessibleMicro';
-  const explicitRightLabelFontSize = isHorizontal && resolvedLabelPosition === 'right'
-    ? viewport.dataLabels.fontSize ?? dataLabelFontSize
-    : dataLabelFontSize;
+  const explicitRightLabelFontSize = dataLabelFontSize;
   const explicitRightLabelLineHeight = isHorizontal && resolvedLabelPosition === 'right'
     ? viewport.dataLabels.lineHeight
     : undefined;
   const explicitRightCategorySlotHeight = viewport.dataLabels.categorySlotHeight;
   const explicitRightLaneOffsets = viewport.dataLabels.laneOffsets || [];
-  const inlineHorizontalLabelFontSize = isHorizontal && resolvedLabelPosition !== 'right'
-    ? Math.min(
-        dataLabelFontSize,
-        (viewport.mode === 'regular' ? dataLabelFontSize : viewport.mode === 'compact' ? 10 : 9)
-          / renderScale,
-      )
-    : dataLabelFontSize;
+  const inlineHorizontalLabelFontSize = dataLabelFontSize;
   const verticalLabelTopClearance = !isHorizontal
     && showCartesianAxis
     && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
@@ -803,7 +793,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     estimatedLabelWidth,
     estimatedLabelHeight,
     fontSize: inlineHorizontalLabelFontSize,
-    minimumFontSize: MINIMUM_VISUAL_TEXT_FONT_SIZE / renderScale,
+    minimumFontSize: dataLabelFontSize,
     topClearance: verticalLabelTopClearance,
     leftClearance: !isHorizontal && viewport.axes.yLeft.inside
       ? viewport.axes.yLeft.labelWidth + viewport.axes.yLeft.margin
@@ -1177,15 +1167,15 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   };
   const scatterDataLabelsVisible = true;
   const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
-  const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
-  const dataLabelFontSize = readableLogicalFontSize(
+  let axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  let dataLabelFontSize = readableLogicalFontSize(
     Math.max(
-      MINIMUM_VISUAL_TEXT_FONT_SIZE,
-      Number(input.renderTokens?.chart.label?.fontSize) || MINIMUM_VISUAL_TEXT_FONT_SIZE,
+      MINIMUM_CHART_FONT_SIZE,
+      Number(input.renderTokens?.chart.label?.fontSize) || MINIMUM_CHART_FONT_SIZE,
     ),
     renderScale,
   );
-  const viewport = resolveChartGeometry({
+  const geometry = resolveChartGeometry({
     chartType: config.chartType,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
@@ -1193,6 +1183,9 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     totalSeriesCount: 1,
     barSeriesCount: 0,
     legendRequested: false,
+    axisFontSize,
+    dataLabelFontSize,
+    titleFontSize: 13,
     viewportInput: {
       title: { visible: false, height: 0 },
       legend: { visible: false, position: 'none', height: 0 },
@@ -1218,7 +1211,10 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
         height: Math.max(0, Number(input.viewportTopInset) || 0),
       },
     },
-  }).viewport;
+  });
+  const viewport = geometry.viewport;
+  axisFontSize = geometry.strategy.text.axisFontSize;
+  dataLabelFontSize = geometry.strategy.text.labelFontSize;
   return {
     backgroundColor: input.renderTokens?.surface?.plot,
     title: { show: false },

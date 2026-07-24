@@ -38,6 +38,7 @@ export type BarGroupGeometry = {
   availableGroupSpan: number;
   barWidth: number;
   barMaxWidth: number;
+  minimumWidthFeasible: boolean;
   categoryGapPercent: number;
   seriesGapPercent: number;
   minimumSlotSpan: number;
@@ -67,7 +68,6 @@ export type ChartGeometry = {
   navigator: ChartViewport['navigator'];
   legend: ChartGeometryStrategy['legend'];
   bar: BarGroupGeometry;
-  diagnostics: { categoryMeasurementPasses: 1 };
 };
 
 const MAX_LOGICAL_SIZE = 100_000;
@@ -121,15 +121,21 @@ function resolveMode(width: number, height: number): ChartAdaptiveMode {
 
 type NormalizedChartGeometryInput = ChartGeometry['normalizedInput'];
 
-type CategoryMetrics = {
+export type CategoryMetrics = {
   widths: number[];
   cappedWidths: number[];
   longestWidth: number;
   percentile80: number;
 };
 
-function measureCategories(categories: string[], fontSize: number): CategoryMetrics {
-  const widths = categories.map((category) => estimateTextWidth(category, fontSize));
+export function measureCategoryMetrics(
+  categories: readonly unknown[],
+  fontSize: number,
+  measureText: (category: string, fontSize: number) => number = estimateTextWidth,
+): CategoryMetrics {
+  const widths = categories.map((value) => (
+    Math.max(0, finite(measureText(String(value ?? ''), fontSize), 0))
+  ));
   const cappedWidths = widths.map((width) => Math.min(width, fontSize * 8));
   return {
     widths,
@@ -253,9 +259,10 @@ export function resolveBarGroupGeometry(input: {
   const rawFixedWidth = Number(input.fixedWidth);
   const fixedWidth = Number.isFinite(rawFixedWidth) ? clamp(rawFixedWidth, 8, 96) : undefined;
   const minimumWidth = clamp(finite(input.minimumWidth, 4), 0, 96);
+  const minimumWidthFeasible = automaticBarWidth >= minimumWidth;
   const barWidth = input.widthMode === 'fixed' && fixedWidth !== undefined
     ? Math.min(fixedWidth, automaticBarWidth)
-    : Math.min(automaticBarWidth, Math.max(minimumWidth, automaticBarWidth));
+    : automaticBarWidth;
   const seriesGap = barSeriesCount === 1 ? 0 : barWidth * gapRatio;
   const groupSpan = barWidth * barSeriesCount + seriesGap * (barSeriesCount - 1);
   return {
@@ -265,6 +272,7 @@ export function resolveBarGroupGeometry(input: {
     availableGroupSpan,
     barWidth,
     barMaxWidth: barWidth,
+    minimumWidthFeasible,
     categoryGapPercent,
     seriesGapPercent,
     minimumSlotSpan: Math.max(0, finite(input.minimumSlotSpan, categorySlotSpan)),
@@ -273,7 +281,7 @@ export function resolveBarGroupGeometry(input: {
 
 export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeometry {
   const normalizedInput = normalizeInput(input);
-  const categoryMetrics = measureCategories(normalizedInput.categories, normalizedInput.axisFontSize);
+  const categoryMetrics = measureCategoryMetrics(normalizedInput.categories, normalizedInput.axisFontSize);
   let strategy = resolveStrategy(normalizedInput, categoryMetrics);
   const defaults = defaultViewportInput(normalizedInput, categoryMetrics);
   const viewportInput = input.viewportInput || {};
@@ -345,6 +353,5 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
       minimumWidth: strategy.bar.minimumWidth,
       minimumSlotSpan: strategy.navigator.minimumCategorySpan,
     }),
-    diagnostics: { categoryMeasurementPasses: 1 },
   };
 }
