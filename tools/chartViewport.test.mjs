@@ -139,6 +139,7 @@ await writeFile(dashboardStateTemplateOutfile, compiledDashboardStateTemplate.co
 const { ssrRender: dashboardStateSsrRender } = await import(
   `${pathToFileURL(dashboardStateTemplateOutfile).href}?v=${Date.now()}`
 );
+const runtimeRendererWarnings = [];
 async function renderRuntimeRendererTemplate({
   isTableChart,
   hasChartData,
@@ -176,6 +177,7 @@ async function renderRuntimeRendererTemplate({
         hasChartData,
         chartSeriesAccessibilitySummary: summary,
         renderKey: 'runtime-renderer-test',
+        chartUpdateOptions: { notMerge: true, lazyUpdate: false },
         chartOption: summary
           ? { series: [{ name: '销售额', data: [12] }] }
           : { series: [{ data: [12] }] },
@@ -184,6 +186,9 @@ async function renderRuntimeRendererTemplate({
       };
     },
   });
+  runtimeRendererApp.config.warnHandler = (message) => {
+    runtimeRendererWarnings.push(message);
+  };
   runtimeRendererApp.component('DashboardComponentState', {
     props: ['renderState', 'tokens', 'kind'],
     ssrRender: dashboardStateSsrRender,
@@ -302,6 +307,11 @@ const invalidConfigWithRowsHtml = await renderRuntimeRendererTemplate({
 assert.doesNotMatch(invalidConfigWithRowsHtml, /data-table-stub="mounted"/, 'invalid-config 携带旧表格行时不能挂载 a-table');
 assert.doesNotMatch(invalidConfigWithRowsHtml, /data-v-chart-stub="mounted"/, 'invalid-config 不能挂载 VChart');
 assert.match(invalidConfigWithRowsHtml, /图表定义已失效/, 'invalid-config 必须只渲染共享错误态');
+assert.deepEqual(
+  runtimeRendererWarnings,
+  [],
+  'RuntimeChartRenderer SSR 模板测试桩必须提供模板所需的全部 setup 绑定，禁止产生 Vue warning',
+);
 
 const verticalNavigatorInput = {
   chartType: 'combo',
