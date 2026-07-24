@@ -1,7 +1,7 @@
 <template>
   <div
     class="editor-component"
-    :class="{ 'is-active': isActive, 'is-dragging': isDragging }"
+    :class="{ 'is-active': isActive, 'is-dragging': isDragging, 'is-resizing': isResizing }"
     :data-component-id="element.id || element.componentCode"
     data-runtime-state="ready"
     tabindex="0"
@@ -19,6 +19,13 @@
     <!-- 选中态边框 -->
     <div v-if="isActive" class="comp-selection-border" />
 
+    <output
+      v-if="isResizing"
+      :class="['resize-size-preview', `resize-size-preview--${resizePreviewPlacement}`]"
+      aria-live="polite"
+      aria-atomic="true"
+    >{{ resizePreviewLabel }}</output>
+
     <!-- 8 方向 resize handles -->
     <template v-if="isActive && !element.attr?.isLock">
       <div class="resize-handle top-left" aria-hidden="true" @mousedown.stop="startResize($event, 'nw')" />
@@ -34,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, markRaw, shallowRef, watch } from "vue";
+import { ref, computed, markRaw, onBeforeUnmount, shallowRef, watch } from "vue";
 import type { Component, VNode } from "vue";
 import type { EditorComponent as EditorComponentType } from "@/types/dashboard-center";
 import { useDashboardEditorStore } from "@/stores/dashboardEditor";
@@ -44,6 +51,11 @@ import {
   type DashboardThemeRuntime,
 } from "@shared/dashboardThemes";
 import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
+import {
+  resizeComponentRect,
+  type ComponentRect,
+  type ResizeDirection,
+} from "./componentResize";
 
 // ---- 组件映射 ----
 const COMPONENT_MAP: Record<string, () => Promise<Component>> = {
@@ -70,6 +82,8 @@ const emit = defineEmits<{
   select: [el: EditorComponentType];
   updatePosition: [pos: { x?: number; y?: number; sizeX?: number; sizeY?: number }];
   updateGuide: [guide: { x?: number; y?: number } | null];
+  transformStart: [payload: { kind: "move" | "resize"; rect: ComponentRect }];
+  transformEnd: [payload: { kind: "move" | "resize"; rect: ComponentRect }];
 }>();
 
 const store = useDashboardEditorStore();
@@ -112,6 +126,22 @@ watch(
 
 // ---- 拖拽/缩放 ----
 const isDragging = ref(false);
+const isResizing = ref(false);
+const resizePreviewRect = ref<ComponentRect | null>(null);
+const resizePreviewLabel = computed(() => {
+  const rect = resizePreviewRect.value || componentRect();
+  const pixelsPerUnit = props.gridSize * 2;
+  return `${rect.sizeX * pixelsPerUnit} x ${rect.sizeY * pixelsPerUnit}`;
+});
+const resizePreviewPlacement = computed(() => {
+  const rect = resizePreviewRect.value || componentRect();
+  const bounds = canvasUnitBounds();
+  if (rect.y > 1) return "top";
+  if (rect.y + rect.sizeY < bounds.height - 1) return "bottom";
+  if (rect.x + rect.sizeX < bounds.width - 4) return "right";
+  if (rect.x > 4) return "left";
+  return "inside";
+});
 
 const componentStyle = computed(() => {
   const el = props.element;
@@ -137,7 +167,7 @@ const componentStyle = computed(() => {
     backgroundColor: surface.backgroundColor,
     color: el.style.color || tokens.text.primary,
     boxShadow: surface.boxShadow,
-    zIndex: isDragging.value ? 1000 : 1,
+    zIndex: isDragging.value || isResizing.value ? 1000 : 1,
     "--dashboard-surface-component": tokens.surface.component,
     "--dashboard-surface-plot": tokens.surface.plot,
     "--dashboard-surface-tint": tokens.surface.tint,
@@ -154,6 +184,16 @@ let dragStartX = 0;
 let dragStartY = 0;
 let dragOrigX = 0;
 let dragOrigY = 0;
+let removePointerListeners: (() => void) | null = null;
+
+function componentRect(): ComponentRect {
+  return {
+    x: props.element.x,
+    y: props.element.y,
+    sizeX: props.element.sizeX,
+    sizeY: props.element.sizeY,
+  };
+}
 
 function canvasUnitBounds() {
   const pxPerUnit = props.gridSize * 2;
@@ -175,6 +215,17 @@ function clampDashboardComponentRect(rect: { x?: number; y?: number; sizeX?: num
   return { x, y, sizeX, sizeY };
 }
 
+function listenForPointerTransform(onMove: (event: MouseEvent) => void, onUp: () => void) {
+  removePointerListeners?.();
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+  removePointerListeners = () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    removePointerListeners = null;
+  };
+}
+
 function handleMouseDown(e: MouseEvent) {
   selectComponent();
 
@@ -185,6 +236,9 @@ function handleMouseDown(e: MouseEvent) {
   dragStartY = e.clientY;
   dragOrigX = props.element.x;
   dragOrigY = props.element.y;
+  const startRect = componentRect();
+  let finalRect = startRect;
+  emit("transformStart", { kind: "move", rect: startRect });
 
   const onMove = (ev: MouseEvent) => {
     const scale = props.scale || 1;
@@ -196,6 +250,7 @@ function handleMouseDown(e: MouseEvent) {
     const newX = Math.round((dragOrigX * pxPerUnit + scaledDx) / pxPerUnit);
     const newY = Math.round((dragOrigY * pxPerUnit + scaledDy) / pxPerUnit);
     const nextRect = clampDashboardComponentRect({ x: newX, y: newY });
+    finalRect = nextRect;
     emit("updatePosition", { x: nextRect.x, y: nextRect.y });
     emit("updateGuide", { x: nextRect.x * pxPerUnit, y: nextRect.y * pxPerUnit });
   };
@@ -203,77 +258,97 @@ function handleMouseDown(e: MouseEvent) {
   const onUp = () => {
     isDragging.value = false;
     emit("updateGuide", null);
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
+    removePointerListeners?.();
+    emit("transformEnd", { kind: "move", rect: finalRect });
   };
 
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
+  listenForPointerTransform(onMove, onUp);
 }
 
 // ---- 缩放 ----
-let resizeDir = "";
+const MINIMUM_COMPONENT_PIXELS = 100;
+let resizeDir: ResizeDirection = "se";
 let resizeStartX = 0;
 let resizeStartY = 0;
-let resizeOrigX = 0;
-let resizeOrigY = 0;
-let resizeOrigW = 0;
-let resizeOrigH = 0;
+let resizeStartRect: ComponentRect = { x: 0, y: 0, sizeX: 1, sizeY: 1 };
+let finalResizeRect: ComponentRect = resizeStartRect;
+let pendingResizeRect: ComponentRect | null = null;
+let resizeFrame = 0;
 
-function startResize(e: MouseEvent, dir: string) {
+function commitPendingResize() {
+  if (!pendingResizeRect) return;
+  const nextRect = pendingResizeRect;
+  pendingResizeRect = null;
+  finalResizeRect = nextRect;
+  emit("updatePosition", nextRect);
+  const pixelsPerUnit = props.gridSize * 2;
+  emit("updateGuide", { x: nextRect.x * pixelsPerUnit, y: nextRect.y * pixelsPerUnit });
+}
+
+function scheduleResize(rect: ComponentRect) {
+  pendingResizeRect = rect;
+  resizePreviewRect.value = rect;
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    commitPendingResize();
+  });
+}
+
+function flushPendingResize() {
+  if (resizeFrame) {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = 0;
+  }
+  commitPendingResize();
+}
+
+function startResize(e: MouseEvent, dir: ResizeDirection) {
   e.preventDefault();
   e.stopPropagation();
 
   resizeDir = dir;
   resizeStartX = e.clientX;
   resizeStartY = e.clientY;
-  resizeOrigX = props.element.x;
-  resizeOrigY = props.element.y;
-  resizeOrigW = props.element.sizeX;
-  resizeOrigH = props.element.sizeY;
+  resizeStartRect = componentRect();
+  finalResizeRect = resizeStartRect;
+  resizePreviewRect.value = resizeStartRect;
+  isResizing.value = true;
+  emit("transformStart", { kind: "resize", rect: resizeStartRect });
 
   const onMove = (ev: MouseEvent) => {
-    const scale = props.scale || 1;
-    const dx = ev.clientX - resizeStartX;
-    const dy = ev.clientY - resizeStartY;
-    const scaledDx = dx / scale;
-    const scaledDy = dy / scale;
-    const pxPerUnit = props.gridSize * 2;
-
-    let newX = resizeOrigX;
-    let newY = resizeOrigY;
-    let newW = resizeOrigW;
-    let newH = resizeOrigH;
-
-    if (resizeDir.includes("e")) {
-      newW = Math.max(4, Math.round((resizeOrigW * pxPerUnit + scaledDx) / pxPerUnit));
-    }
-    if (resizeDir.includes("w")) {
-      newW = Math.max(4, Math.round((resizeOrigW * pxPerUnit - scaledDx) / pxPerUnit));
-      newX = Math.max(0, Math.round((resizeOrigX * pxPerUnit + scaledDx) / pxPerUnit));
-    }
-    if (resizeDir.includes("s")) {
-      newH = Math.max(4, Math.round((resizeOrigH * pxPerUnit + scaledDy) / pxPerUnit));
-    }
-    if (resizeDir.includes("n")) {
-      newH = Math.max(4, Math.round((resizeOrigH * pxPerUnit - scaledDy) / pxPerUnit));
-      newY = Math.max(0, Math.round((resizeOrigY * pxPerUnit + scaledDy) / pxPerUnit));
-    }
-
-    const nextRect = clampDashboardComponentRect({ x: newX, y: newY, sizeX: newW, sizeY: newH });
-    emit("updatePosition", nextRect);
-    emit("updateGuide", { x: nextRect.x * pxPerUnit, y: nextRect.y * pxPerUnit });
+    scheduleResize(resizeComponentRect({
+      start: resizeStartRect,
+      direction: resizeDir,
+      deltaPixels: { x: ev.clientX - resizeStartX, y: ev.clientY - resizeStartY },
+      gridSize: props.gridSize,
+      canvasPixels: {
+        width: Number(store.canvasStyle.width) || 1920,
+        height: Number(store.canvasStyle.height) || 1080,
+      },
+      minimumPixels: MINIMUM_COMPONENT_PIXELS,
+      scale: props.scale || 1,
+    }));
   };
 
   const onUp = () => {
+    flushPendingResize();
+    isResizing.value = false;
+    resizePreviewRect.value = null;
     emit("updateGuide", null);
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
+    removePointerListeners?.();
+    emit("transformEnd", { kind: "resize", rect: finalResizeRect });
   };
 
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
+  listenForPointerTransform(onMove, onUp);
 }
+
+onBeforeUnmount(() => {
+  removePointerListeners?.();
+  if (resizeFrame) cancelAnimationFrame(resizeFrame);
+  resizeFrame = 0;
+  pendingResizeRect = null;
+});
 </script>
 
 <style scoped>
@@ -282,7 +357,7 @@ function startResize(e: MouseEvent, dir: string) {
   cursor: move;
   transition: box-shadow 0.15s, border-color 0.15s;
   user-select: none;
-  overflow: hidden;
+  overflow: visible;
 }
 .editor-component:hover {
   box-shadow: 0 0 0 1px rgba(19, 168, 168, 0.32);
@@ -297,6 +372,9 @@ function startResize(e: MouseEvent, dir: string) {
 .editor-component.is-dragging {
   transition: none;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.editor-component.is-resizing {
+  transition: none;
 }
 
 .comp-content {
@@ -313,6 +391,28 @@ function startResize(e: MouseEvent, dir: string) {
   border: 1px solid #13a8a8;
   pointer-events: none;
 }
+
+.resize-size-preview {
+  position: absolute;
+  z-index: 12;
+  min-width: 74px;
+  padding: 3px 7px;
+  border: 1px solid rgba(15, 118, 110, 0.34);
+  border-radius: 3px;
+  background: #ffffff;
+  color: #134e4a;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.resize-size-preview--top { top: -6px; left: 50%; transform: translate(-50%, -100%); }
+.resize-size-preview--bottom { bottom: -6px; left: 50%; transform: translate(-50%, 100%); }
+.resize-size-preview--right { top: 50%; right: -6px; transform: translate(100%, -50%); }
+.resize-size-preview--left { top: 50%; left: -6px; transform: translate(-100%, -50%); }
+.resize-size-preview--inside { top: 10px; left: 50%; transform: translateX(-50%); }
 
 /* Resize handles */
 .resize-handle {

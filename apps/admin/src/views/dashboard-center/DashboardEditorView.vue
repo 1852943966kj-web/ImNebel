@@ -231,6 +231,8 @@
                     @select="onCanvasComponentSelect"
                     @updatePosition="(pos: any) => store.updateComponentPosition(comp.id, pos)"
                     @updateGuide="handleDragGuide"
+                    @transform-start="(payload: any) => handleComponentTransformStart(comp.id, payload)"
+                    @transform-end="(payload: any) => handleComponentTransformEnd(comp.id, payload)"
                   />
                   <div v-if="store.currentPageComponents.length === 0" class="canvas-empty">
                     <BorderOutlined class="empty-icon" aria-hidden="true" />
@@ -545,6 +547,7 @@ import PageStatePanel from "@shared/components/PageStatePanel.vue";
 import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
 import type { AnalysisChartAsset } from "@sanqingqi/schemas";
 import type { DashboardConfigSaveResult, DashboardLayoutMode, EditorComponent } from "@/types/dashboard-center";
+import type { ComponentRect } from "@/editor-components/canvas/componentResize";
 import EditorComponentWrapper from "@/editor-components/canvas/EditorComponent.vue";
 import ComponentAttr from "@/editor-components/CommonAttr.vue";
 import ChartAttr from "@/editor-components/chart/Attr.vue";
@@ -712,6 +715,7 @@ const canvasWrapper = ref<HTMLElement>();
 const canvasWorkbenchRef = ref<HTMLElement>();
 const canvasGridRef = ref<HTMLElement>();
 const dragGuide = ref<{ x?: number; y?: number } | null>(null);
+const componentTransformStarts = new Map<string, ComponentRect>();
 const simpleImage = false;
 const viewportWidth = ref(1280);
 const viewportHeight = ref(720);
@@ -900,6 +904,23 @@ function placeComponentSafely(
 
 function handleDragGuide(guide: { x?: number; y?: number } | null) {
   dragGuide.value = guide;
+}
+
+function handleComponentTransformStart(
+  componentId: string,
+  payload: { rect: ComponentRect },
+) {
+  componentTransformStarts.set(componentId, { ...payload.rect });
+}
+
+function handleComponentTransformEnd(
+  componentId: string,
+  _payload: { rect: ComponentRect },
+) {
+  const start = componentTransformStarts.get(componentId);
+  componentTransformStarts.delete(componentId);
+  if (!start) return;
+  store.commitComponentTransform(componentId, start);
 }
 
 async function handlePreview() {
@@ -1999,6 +2020,7 @@ onUnmounted(() => {
   liveSync.stop();
   canvasResizeObserver?.disconnect();
   canvasResizeObserver = null;
+  componentTransformStarts.clear();
   window.removeEventListener("resize", refreshViewport);
   store.resetEditor();
 });

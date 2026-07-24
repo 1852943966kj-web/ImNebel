@@ -536,6 +536,21 @@ export const useDashboardEditorStore = defineStore('dashboardEditor', () => {
     }
   }
 
+  function commitComponentTransform(
+    id: string,
+    start: { x: number; y: number; sizeX: number; sizeY: number },
+  ): boolean {
+    const comp = componentData.value.find((component) => component.id === id);
+    if (!comp) return false;
+    const changed = comp.x !== start.x
+      || comp.y !== start.y
+      || comp.sizeX !== start.sizeX
+      || comp.sizeY !== start.sizeY;
+    if (!changed) return false;
+    recordSnapshot();
+    return true;
+  }
+
   function moveComponentLayer(id: string, direction: -1 | 1) {
     const currentIndex = componentData.value.findIndex((component) => component.id === id);
     if (currentIndex < 0) return;
@@ -958,6 +973,7 @@ export const useDashboardEditorStore = defineStore('dashboardEditor', () => {
     setCurComponent,
     updateComponentStyle,
     updateComponentPosition,
+    commitComponentTransform,
     moveComponentLayer,
     filterValues,
     chartSelections,
