@@ -4,7 +4,9 @@ import {
   type ChartViewportGeometryStrategy,
   type ChartViewportInput,
   type ChartViewportMode,
+  type ChartViewportTextMeasurements,
 } from './chartViewport';
+import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
 export const CHART_FONT_FAMILY = 'SimSun, "宋体", STSong, serif';
 export const MINIMUM_CHART_FONT_SIZE = 11;
@@ -104,14 +106,12 @@ function normalizedPercent(value: unknown, maximum: number, fallback: number): n
   return Number.isFinite(numeric) ? clamp(numeric, 0, maximum) : fallback;
 }
 
-function estimateTextWidth(
+function measureChartText(
   value: unknown,
   fontSize = MINIMUM_CHART_FONT_SIZE,
-  _fontFamily = CHART_FONT_FAMILY,
+  fontFamily = CHART_FONT_FAMILY,
 ): number {
-  return [...String(value ?? '')].reduce((width, character) => (
-    width + (/^[\x00-\xff]$/.test(character) ? fontSize * 0.62 : fontSize)
-  ), 0);
+  return measureZrenderText(String(value ?? ''), `${fontSize}px ${fontFamily}`).width;
 }
 
 function percentile(values: number[], fraction: number): number {
@@ -138,7 +138,7 @@ export type CategoryMetrics = {
 export function measureCategoryMetrics(
   categories: readonly unknown[],
   fontSize: number,
-  measureText: (category: string, fontSize: number, fontFamily: string) => number = estimateTextWidth,
+  measureText: (category: string, fontSize: number, fontFamily: string) => number = measureChartText,
   fontFamily = CHART_FONT_FAMILY,
 ): CategoryMetrics {
   const widths = categories.map((value) => (
@@ -150,6 +150,26 @@ export function measureCategoryMetrics(
     cappedWidths,
     longestWidth: Math.max(fontSize, ...widths),
     percentile80: percentile(cappedWidths, 0.8),
+  };
+}
+
+function measureViewportText(
+  labels: string[] | undefined,
+  fontSize: number,
+  measureText: (text: string, fontSize: number, fontFamily: string) => number,
+  fontFamily: string,
+): ChartViewportTextMeasurements {
+  const normalizedLabels = (labels || []).map((label) => String(label || ''));
+  return {
+    fontSize,
+    labelWidths: normalizedLabels.map((label) => (
+      Math.max(0, finite(measureText(label, fontSize, fontFamily), 0))
+    )),
+    characterWidths: normalizedLabels.map((label) => (
+      [...label].map((character) => (
+        Math.max(0, finite(measureText(character, fontSize, fontFamily), 0))
+      ))
+    )),
   };
 }
 
@@ -217,6 +237,7 @@ function resolveStrategy(
   input: NormalizedChartGeometryInput,
   categoryMetrics: CategoryMetrics,
   plotSize?: { width: number; height: number },
+  explicitRightLabels = false,
 ): ChartGeometryStrategy {
   const scale = input.renderScale;
   const width = Math.max(0, finite(plotSize?.width, input.logicalSize.width) * scale);
@@ -255,8 +276,10 @@ function resolveStrategy(
       )
     : Math.max(
         Math.ceil(MINIMUM_CHART_FONT_SIZE * 1.35),
-        Math.ceil(horizontalCategoryTextHeight),
-        Math.ceil(horizontalLabelLanesHeight),
+        ...(explicitRightLabels ? [] : [
+          Math.ceil(horizontalCategoryTextHeight),
+          Math.ceil(horizontalLabelLanesHeight),
+        ]),
         (4 * barSeriesCount
           + 4 * (input.seriesGapPercent / 100) * Math.max(0, barSeriesCount - 1))
           / Math.max(0.01, 1 - input.categoryGapPercent / 100),
@@ -323,15 +346,16 @@ export function resolveBarGroupGeometry(input: {
 
 export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeometry {
   const normalizedInput = normalizeInput(input);
+  const viewportInput = input.viewportInput || {};
+  const explicitRightLabels = viewportInput.dataLabels?.placement === 'right';
   const categoryMetrics = measureCategoryMetrics(
     normalizedInput.categories,
     normalizedInput.axisFontSize,
-    input.measureText ?? estimateTextWidth,
+    input.measureText ?? measureChartText,
     normalizedInput.fontFamily,
   );
-  let strategy = resolveStrategy(normalizedInput, categoryMetrics);
+  let strategy = resolveStrategy(normalizedInput, categoryMetrics, undefined, explicitRightLabels);
   const defaults = defaultViewportInput(normalizedInput, categoryMetrics);
-  const viewportInput = input.viewportInput || {};
   const categoryNavigation = viewportInput.categoryNavigation || defaults.categoryNavigation;
   const spatialInput: ChartViewportInput = {
     ...defaults,
@@ -359,7 +383,13 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
       ...defaults.dataLabels,
       ...viewportInput.dataLabels,
       fontSize: strategy.text.labelFontSize,
-      minimumFontSize: strategy.text.labelFontSize,
+      minimumFontSize: Math.max(
+        MINIMUM_CHART_FONT_SIZE / normalizedInput.renderScale,
+        Math.min(
+          strategy.text.labelFontSize,
+          finitePositive(viewportInput.dataLabels?.minimumFontSize, strategy.text.labelFontSize),
+        ),
+      ),
     },
     categoryNavigation: {
       categoryCount: normalizedInput.sourceCategoryCount,
@@ -370,11 +400,42 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
     },
     geometryStrategy: strategy,
   };
+  const measureText = input.measureText ?? measureChartText;
+  const visualAxisFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, strategy.text.axisFontSize * normalizedInput.renderScale);
+  const visualDataLabelFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, strategy.text.labelFontSize * normalizedInput.renderScale);
+  spatialInput.axes.x.measurements = measureViewportText(
+    spatialInput.axes.x.labels,
+    visualAxisFontSize,
+    measureText,
+    normalizedInput.fontFamily,
+  );
+  spatialInput.axes.yLeft.measurements = measureViewportText(
+    spatialInput.axes.yLeft.labels,
+    visualAxisFontSize,
+    measureText,
+    normalizedInput.fontFamily,
+  );
+  if (spatialInput.axes.yRight) {
+    spatialInput.axes.yRight.measurements = measureViewportText(
+      spatialInput.axes.yRight.labels,
+      visualAxisFontSize,
+      measureText,
+      normalizedInput.fontFamily,
+    );
+  }
+  spatialInput.dataLabels.measurements = measureViewportText(
+    spatialInput.dataLabels.labels,
+    visualDataLabelFontSize,
+    measureText,
+    normalizedInput.fontFamily,
+  );
   let viewport = resolveChartViewport(spatialInput);
-  const measuredStrategy = resolveStrategy(normalizedInput, categoryMetrics, {
-    width: viewport.safePlot.width,
-    height: viewport.safePlot.height,
-  });
+  const measuredStrategy = resolveStrategy(
+    normalizedInput,
+    categoryMetrics,
+    { width: viewport.safePlot.width, height: viewport.safePlot.height },
+    explicitRightLabels,
+  );
   const modeDowngraded = strategy.mode === 'regular'
     ? measuredStrategy.mode !== 'regular'
     : strategy.mode === 'compact' && measuredStrategy.mode === 'micro';

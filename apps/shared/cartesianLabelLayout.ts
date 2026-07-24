@@ -73,8 +73,8 @@ export function resolveHorizontalBarLabelPlacement(
   const barRight = Math.max(rectX, rectRight);
   const rectY = finite(input.rect.y);
   const rectBottom = rectY + finite(input.rect.height);
-  const labelWidth = Math.min(plotWidth, Math.max(0, finite(input.labelRect.width)));
-  const labelHeight = Math.min(plotHeight, Math.max(0, finite(input.labelRect.height)));
+  const labelWidth = Math.max(0, finite(input.labelRect.width));
+  const labelHeight = Math.max(0, finite(input.labelRect.height));
   const distance = Math.max(0, finite(input.distance));
   const numericValue = Number(input.value);
   const positive = input.value === undefined || !Number.isFinite(numericValue) || numericValue >= 0;
@@ -87,11 +87,13 @@ export function resolveHorizontalBarLabelPlacement(
   const insideFits = positive
     ? end - distance - labelWidth >= visibleBarLeft && end - distance <= visibleBarRight
     : end + distance >= visibleBarLeft && end + distance + labelWidth <= visibleBarRight;
-  const y = clamp(
-    (Math.min(rectY, rectBottom) + Math.max(rectY, rectBottom)) / 2,
-    plotTop + labelHeight / 2,
-    plotBottom - labelHeight / 2,
-  );
+  const y = labelHeight <= plotHeight
+    ? clamp(
+        (Math.min(rectY, rectBottom) + Math.max(rectY, rectBottom)) / 2,
+        plotTop + labelHeight / 2,
+        plotBottom - labelHeight / 2,
+      )
+    : (plotTop + plotBottom) / 2;
 
   if (outsideFits) {
     return {
@@ -117,9 +119,7 @@ export function resolveHorizontalBarLabelPlacement(
 
   return {
     placement: 'safe-band',
-    x: positive
-      ? clamp(end - distance, plotLeft + labelWidth, plotRight)
-      : clamp(end + distance, plotLeft, plotRight - labelWidth),
+    x: positive ? plotRight : plotLeft,
     y,
     align: positive ? 'right' : 'left',
     verticalAlign: 'middle',
@@ -224,8 +224,12 @@ export function createCartesianLabelLayoutSolver(input: {
       const neighborhoodRadius = Math.max(0, categorySlotWidth * 0.48 - neighborhoodMeasurementSafety);
       const neighborhoodLeft = markCenterX - neighborhoodRadius;
       const neighborhoodRight = markCenterX + neighborhoodRadius;
-      const placedWidth = Math.min(measuredWidth, containerWidth);
-      const placedHeight = Math.min(measuredHeight, containerHeight);
+      const placedWidth = orientation === 'horizontal'
+        ? measuredWidth
+        : Math.min(measuredWidth, containerWidth);
+      const placedHeight = orientation === 'horizontal'
+        ? measuredHeight
+        : Math.min(measuredHeight, containerHeight);
       if (orientation === 'horizontal') {
         const laneStep = placedHeight;
         const laneOffset = seriesIndex - (seriesCount - 1) / 2;

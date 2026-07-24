@@ -224,7 +224,7 @@ await writeFile(resolve(browserProbeDir, 'main.ts'), `
   const state = ref({ width: 420, height: 260, renderKey: 0 });
   const theme = resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-mist-light' });
   const spec = {
-    id: 'single-instance-probe', version: 2, chartType: 'horizontalBar', title: '',
+    id: 'single-instance-probe', version: 2, chartType: 'horizontalBar', title: '运行时图表标题',
     dataSource: { kind: 'analysis', analysisTableId: '1' },
     dimensions: [{ id: 'category', field: 'category', displayName: '类别' }],
     measures: [{ id: 'value', kind: 'value', field: 'value', displayName: '数值', aggregation: 'SUM' }],
@@ -280,10 +280,14 @@ try {
       chartCount: document.querySelectorAll('.runtime-chart-echarts').length,
       renderRootCount: document.querySelectorAll('.runtime-chart-echarts canvas, .runtime-chart-echarts svg').length,
       width: renderRoot instanceof HTMLCanvasElement ? renderRoot.width : renderRoot?.getBoundingClientRect().width,
+      titleFontFamily: getComputedStyle(document.querySelector('.runtime-chart-title')).fontFamily,
+      titleTextShadow: getComputedStyle(document.querySelector('.runtime-chart-title')).textShadow,
     };
   });
   assert.equal(initial.chartCount, 1, '首次挂载只能有一个 echarts-for-vue 根');
   assert.equal(initial.renderRootCount, 1, '首次挂载只能有一个活动 canvas/SVG 根');
+  assert.match(initial.titleFontFamily, /SimSun.*宋体.*STSong/, '运行时 DOM 标题必须使用统一宋体栈');
+  assert.equal(initial.titleTextShadow, 'none', '运行时 DOM 标题不得使用文字阴影');
 
   for (const [width, height] of [[300, 220], [560, 300], [280, 210]]) {
     await page.evaluate(([nextWidth, nextHeight]) => window.__runtimeProbeResize(nextWidth, nextHeight), [width, height]);

@@ -26,6 +26,8 @@ function rightLabelViewport({
   categoryCount,
   laneCount,
   labels,
+  axesVisible = true,
+  textBorderWidth = 2,
   categories = Array.from({ length: categoryCount }, (_, index) => `类目-${index + 1}`),
 }) {
   return resolveChartGeometry({
@@ -42,8 +44,8 @@ function rightLabelViewport({
       title: { visible: false, height: 0 },
       legend: { visible: false, position: 'none', height: 0 },
       axes: {
-        x: { visible: true, type: 'value', labels: ['0', '100,000,000'], fontSize: 9 },
-        yLeft: { visible: true, type: 'category', labels: categories, fontSize: 9 },
+        x: { visible: axesVisible, type: 'value', labels: ['0', '100,000,000'], fontSize: 9 },
+        yLeft: { visible: axesVisible, type: 'category', labels: categories, fontSize: 9 },
       },
       dataLabels: {
         visible: true,
@@ -51,7 +53,7 @@ function rightLabelViewport({
         labels,
         fontSize: 9,
         minimumFontSize: 6,
-        textBorderWidth: 2,
+        textBorderWidth,
         laneCount,
         distance: 4,
       },
@@ -68,13 +70,24 @@ function rightLabelViewport({
 
 const longLabels = Array.from({ length: 21 * 6 }, (_, index) => `${99_999_999 - index}.00万元`);
 
-test('right-label solver returns explicit feasible and accessible-micro states without invalid lanes', () => {
+test('right-label solver keeps six-series micro values visible and reserves accessible micro for truly infeasible input', () => {
   const sixSeriesMicro = rightLabelViewport({
     width: 100,
     height: 100,
     categoryCount: 21,
     laneCount: 6,
     labels: longLabels,
+    axesVisible: false,
+    textBorderWidth: 0,
+  });
+  const physicallyInfeasible = rightLabelViewport({
+    width: 80,
+    height: 60,
+    categoryCount: 21,
+    laneCount: 100,
+    labels: Array.from({ length: 21 * 100 }, (_, index) => `${99_999_999 - index}.00万元`),
+    axesVisible: false,
+    textBorderWidth: 0,
   });
   const fiveSeriesFeasible = rightLabelViewport({
     width: 400,
@@ -91,9 +104,19 @@ test('right-label solver returns explicit feasible and accessible-micro states w
     labels: longLabels,
   });
 
-  assert.equal(sixSeriesMicro.dataLabels.layoutFeasible, false);
-  assert.equal(sixSeriesMicro.dataLabels.visibilityMode, 'accessibleMicro');
-  assert.deepEqual(sixSeriesMicro.dataLabels.laneOffsets, [], '不可行状态不得返回已知越界 lane');
+  assert.equal(sixSeriesMicro.dataLabels.layoutFeasible, true);
+  assert.equal(sixSeriesMicro.dataLabels.visibilityMode, 'visible');
+  assert.equal(
+    sixSeriesMicro.dataLabels.fontSize >= 11,
+    true,
+    JSON.stringify(sixSeriesMicro.dataLabels),
+  );
+  assert.equal(sixSeriesMicro.dataLabels.laneOffsets.length, 6);
+  assert.equal(sixSeriesMicro.dataLabels.laneColumnOffsets.length, 6);
+  assert.equal(physicallyInfeasible.dataLabels.layoutFeasible, false);
+  assert.equal(physicallyInfeasible.dataLabels.visibilityMode, 'accessibleMicro');
+  assert.deepEqual(physicallyInfeasible.dataLabels.laneOffsets, [], '不可行状态不得返回已知越界 lane');
+  assert.deepEqual(physicallyInfeasible.dataLabels.laneColumnOffsets, [], '不可行状态不得返回伪造列坐标');
   assert.equal(fiveSeriesFeasible.dataLabels.layoutFeasible, true);
   assert.equal(fiveSeriesFeasible.dataLabels.visibilityMode, 'visible');
   assert.equal(fiveSeriesFeasible.dataLabels.laneOffsets.length, 5);

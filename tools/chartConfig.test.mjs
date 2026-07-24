@@ -3,6 +3,7 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import * as echarts from 'echarts';
+import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
 const outdir = new URL('../.tmp-chart-config-test/', import.meta.url);
 await rm(outdir, { recursive: true, force: true });
@@ -1460,7 +1461,13 @@ assert.equal(explicitRightHorizontalOption.series[0].label.position, 'right');
 assert.equal(typeof explicitRightHorizontalOption.series[0].labelLayout, 'function', '显式 right 必须应用 viewport 的确定性垂直 lane');
 const explicitRightLayout = explicitRightHorizontalOption.series[0].labelLayout({ dataIndex: 0 });
 assert.equal(Number.isFinite(explicitRightLayout.y), true, '显式 right lane 必须返回有限 y 坐标');
-assert.equal('x' in explicitRightLayout, false, '显式 right lane 不得覆盖 ECharts 的 bar-end x 语义');
+assert.equal(Number.isFinite(explicitRightLayout.x), true, '显式 right lane 必须返回有限的外部 band x 坐标');
+assert.equal(explicitRightLayout.align, 'left', '显式 right lane 必须从外部 band 左边界开始绘制');
+assert.equal(
+  explicitRightLayout.x >= 360 - explicitRightHorizontalOption.grid.right,
+  true,
+  '显式 right lane 不得越回 safe plot 左侧',
+);
 assert.equal(explicitRightLayout.hideOverlap, false, '显式 right lane 不得隐藏标签');
 assert.equal(autoHorizontalBudgetOption.grid.right, explicitInsideHorizontalOption.grid.right, 'auto 与 inside 不得预留永久右侧标签带');
 assert.equal(explicitRightHorizontalOption.grid.right > autoHorizontalBudgetOption.grid.right, true, '只有显式 right 才能增加最终 grid.right');
@@ -1511,9 +1518,10 @@ assert.equal(
 assert.equal(horizontalTightOption.yAxis.name, '主产品', '横向条形图必须保留类目轴名称');
 assert.equal(horizontalTightOption.yAxis.axisLabel.overflow, 'breakAll', '横向条形图长类目标签必须完整换行，不能截断');
 const longestHorizontalCategoryWidth = Math.max(...horizontalTightRows.map(({ product }) => (
-  [...product].reduce((width, character) => (
-    width + (/^[\x00-\xff]$/.test(character) ? horizontalTightOption.yAxis.axisLabel.fontSize * 0.62 : horizontalTightOption.yAxis.axisLabel.fontSize)
-  ), 0)
+  measureZrenderText(
+    product,
+    `${horizontalTightOption.yAxis.axisLabel.fontSize}px ${horizontalTightOption.yAxis.axisLabel.fontFamily}`,
+  ).width
 )));
 assert.equal(
   horizontalTightOption.yAxis.axisLabel.width * 3 + 0.5 >= longestHorizontalCategoryWidth,
@@ -1916,6 +1924,38 @@ assertVisualFontSize(
 );
 assert.equal(microBarTypography.xAxis.axisLabel.fontSize, microBarGeometry.strategy.text.axisFontSize);
 assert.equal(microBarTypography.series[0].label.fontSize, microBarGeometry.strategy.text.labelFontSize);
+
+const scaledTinyRightMeasures = Array.from({ length: 6 }, (_, index) => ({
+  field: `value${index + 1}`,
+  displayName: `指标${index + 1}`,
+  aggregation: 'SUM',
+  decimalPlaces: 2,
+  unitSuffix: '万元',
+}));
+const scaledTinyRightOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: scaledTinyRightMeasures,
+    labelPosition: 'right',
+  }),
+  rows: Array.from({ length: 21 }, (_, rowIndex) => ({
+    category: `类目-${rowIndex + 1}`,
+    ...Object.fromEntries(scaledTinyRightMeasures.map((measure, seriesIndex) => [
+      measure.field,
+      99_999_999 - seriesIndex * 1_111_111 - rowIndex,
+    ])),
+  })),
+  size: { width: 200, height: 200 },
+  renderScale: 0.5,
+});
+assert.equal(scaledTinyRightOption.xAxis.show, false, '视觉 100x100 核心值模式必须隐藏 x 轴装饰');
+assert.equal(scaledTinyRightOption.yAxis.show, false, '视觉 100x100 核心值模式必须隐藏 y 轴装饰');
+assert.equal(
+  scaledTinyRightOption.series.every((series) => series.label.show === true),
+  true,
+  '视觉 100x100 核心值模式必须保留全部 right 标签',
+);
 
 for (const renderScale of [0.05, 0.1, 0.2]) {
   const option = buildAxisChartOption({

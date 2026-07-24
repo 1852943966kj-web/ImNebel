@@ -110,6 +110,7 @@ import {
 } from '../metricCard';
 import type { RenderMetrics } from '../renderMetrics';
 import { createRenderMetrics } from '../renderMetrics';
+import { CHART_FONT_FAMILY } from '../chartGeometry';
 import MetricCardRenderer from './MetricCardRenderer.vue';
 import DashboardComponentState from './DashboardComponentState.vue';
 
@@ -613,6 +614,7 @@ const rootStyle = computed(() => ({
   '--runtime-title-height': `${runtimeTitleMetrics.value.height}px`,
   '--runtime-title-padding': runtimeTitleMetrics.value.padding,
   '--runtime-title-font-weight': runtimeTitleMetrics.value.fontWeight,
+  '--runtime-chart-font-family': CHART_FONT_FAMILY,
 }));
 
 function sourceIndexForParams(params: any) {
@@ -664,11 +666,12 @@ function handleChartClick(params: unknown) {
   padding: var(--runtime-title-padding);
   overflow: hidden;
   color: var(--runtime-text-primary);
+  font-family: var(--runtime-chart-font-family);
   font-size: var(--runtime-title-font-size);
   font-weight: var(--runtime-title-font-weight);
   line-height: var(--runtime-title-line-height);
   text-overflow: ellipsis;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  text-shadow: none;
   white-space: nowrap;
   pointer-events: none;
 }

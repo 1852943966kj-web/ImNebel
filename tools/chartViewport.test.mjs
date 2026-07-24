@@ -6,6 +6,7 @@ import { compileTemplate, parse } from '@vue/compiler-sfc';
 import { computed, createSSRApp, h } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { build } from 'esbuild';
+import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
 const outdir = resolve('.tmp-chart-viewport-test');
 const outfile = resolve(outdir, 'chartViewport.mjs');
@@ -52,6 +53,17 @@ await build({
 
 const { resolveChartViewport: resolveSpatialChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
 const { resolveChartGeometry } = await import(`${pathToFileURL(geometryOutfile).href}?v=${Date.now()}`);
+const measuredText = (labels, fontSize) => {
+  const normalizedLabels = (labels || []).map((label) => String(label || ''));
+  const font = `${fontSize}px SimSun, "宋体", STSong, serif`;
+  return {
+    fontSize,
+    labelWidths: normalizedLabels.map((label) => measureZrenderText(label, font).width),
+    characterWidths: normalizedLabels.map((label) => (
+      [...label].map((character) => measureZrenderText(character, font).width)
+    )),
+  };
+};
 const resolveChartViewport = (input) => {
   const horizontal = input.chartType === 'horizontalBar';
   const categories = horizontal ? input.axes.yLeft.labels : input.axes.x.labels;
@@ -65,8 +77,66 @@ const resolveChartViewport = (input) => {
     legendRequested: input.legend.visible,
     viewportInput: input,
   });
-  return resolveSpatialChartViewport({ ...input, geometryStrategy: geometry.strategy });
+  const rawScale = Number(input.renderScale);
+  const scale = Number.isFinite(rawScale) && rawScale > 0
+    ? Math.min(4, Math.max(0.05, rawScale))
+    : 1;
+  const axisFontSize = (axis) => Math.max(11, (Number(axis?.fontSize) || 11) * scale);
+  const labelFontSize = Math.max(11, (Number(input.dataLabels?.fontSize) || 11) * scale);
+  return resolveSpatialChartViewport({
+    ...input,
+    axes: {
+      ...input.axes,
+      x: {
+        ...input.axes.x,
+        measurements: measuredText(input.axes.x.labels, axisFontSize(input.axes.x)),
+      },
+      yLeft: {
+        ...input.axes.yLeft,
+        measurements: measuredText(input.axes.yLeft.labels, axisFontSize(input.axes.yLeft)),
+      },
+      ...(input.axes.yRight
+        ? {
+            yRight: {
+              ...input.axes.yRight,
+              measurements: measuredText(input.axes.yRight.labels, axisFontSize(input.axes.yRight)),
+            },
+          }
+        : {}),
+    },
+    dataLabels: {
+      ...input.dataLabels,
+      measurements: measuredText(input.dataLabels?.labels, labelFontSize),
+    },
+    geometryStrategy: geometry.strategy,
+  });
 };
+
+const measurementContractStrategy = resolveChartGeometry({
+  chartType: 'horizontalBar',
+  logicalSize: { width: 320, height: 180 },
+  renderScale: 1,
+  categories: ['类目'],
+  totalSeriesCount: 1,
+  barSeriesCount: 1,
+}).strategy;
+assert.throws(
+  () => resolveSpatialChartViewport({
+    chartType: 'horizontalBar',
+    logicalSize: { width: 320, height: 180 },
+    renderScale: 1,
+    title: { visible: false, height: 0 },
+    legend: { visible: false, position: 'none', height: 0 },
+    axes: {
+      x: { visible: true, type: 'value', labels: ['0', '100'], fontSize: 11 },
+      yLeft: { visible: true, type: 'category', labels: ['类目'], fontSize: 11 },
+    },
+    dataLabels: { visible: false, placement: 'inside', labels: [], fontSize: 11, laneCount: 1 },
+    geometryStrategy: measurementContractStrategy,
+  }),
+  /axes\.x requires complete text measurements/,
+  'viewport 入口必须拒绝缺少真实字体 metrics 的可见标签',
+);
 const {
   applyCategoryNavigatorRuntimeOption,
   buildCategoryNavigator,
@@ -94,6 +164,7 @@ assert.match(
 );
 const viewportSource = await readFile(resolve('apps/shared/chartViewport.ts'), 'utf8');
 assert.doesNotMatch(viewportSource, /rotate\??:/, 'viewport 输入不应继续承载旋转决策');
+assert.doesNotMatch(viewportSource, /0\.62|estimateTextWidth/, 'viewport 只能消费真实字体 metrics，不得保留第二套字符宽度估算');
 
 const runtimeRendererSfc = parse(runtimeRendererSource, {
   filename: 'RuntimeChartRenderer.vue',

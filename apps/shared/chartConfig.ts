@@ -760,6 +760,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     )),
   );
   const resolvedLabelPosition = normalizeLabelPosition(config.chartType, config.labelPosition);
+  const prioritizeCoreHorizontalLabels = isHorizontal
+    && size.width * renderScale <= 100
+    && size.height * renderScale <= 100
+    && (
+      (resolvedLabelPosition === 'right' && seriesRoles.length >= 6)
+      || (resolvedLabelPosition === 'auto' && seriesRoles.length === 1)
+    );
   const configuredFixedBarWidth = config.barWidthMode === 'fixed'
     ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
     : undefined;
@@ -779,7 +786,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     categories,
     totalSeriesCount: seriesRoles.length,
     barSeriesCount: seriesRoles.filter((role) => role.type === 'bar').length,
-    legendRequested,
+    legendRequested: legendRequested && !prioritizeCoreHorizontalLabels,
     axisFontSize,
     dataLabelFontSize,
     titleFontSize: 13,
@@ -791,19 +798,21 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     viewportInput: {
       title: { visible: false, height: 0 },
       legend: {
-        visible: legendRequested,
-        position: legendRequested ? 'bottom' : 'none',
-        height: legendRequested ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
+        visible: legendRequested && !prioritizeCoreHorizontalLabels,
+        position: legendRequested && !prioritizeCoreHorizontalLabels ? 'bottom' : 'none',
+        height: legendRequested && !prioritizeCoreHorizontalLabels
+          ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale)
+          : 0,
       },
       axes: {
       x: {
-        visible: showCartesianAxis && showXAxisLabels,
+        visible: showCartesianAxis && showXAxisLabels && !prioritizeCoreHorizontalLabels,
         type: isHorizontal ? 'value' : 'category',
         labels: isHorizontal ? valueAxisLabels(rows, config.yFields, estimatedValueSplitNumber) : categories,
         fontSize: axisFontSize,
       },
       yLeft: {
-        visible: showCartesianAxis,
+        visible: showCartesianAxis && !prioritizeCoreHorizontalLabels,
         type: isHorizontal ? 'category' : 'value',
         labels: isHorizontal
           ? categories
@@ -861,12 +870,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     && resolvedLabelPosition === 'right'
     && viewport.dataLabels.layoutFeasible === false
     && viewport.dataLabels.visibilityMode === 'accessibleMicro';
-  const explicitRightLabelFontSize = dataLabelFontSize;
+  const explicitRightLabelFontSize = viewport.dataLabels.fontSize ?? dataLabelFontSize;
   const explicitRightLabelLineHeight = isHorizontal && resolvedLabelPosition === 'right'
     ? viewport.dataLabels.lineHeight
     : undefined;
   const explicitRightCategorySlotHeight = viewport.dataLabels.categorySlotHeight;
   const explicitRightLaneOffsets = viewport.dataLabels.laneOffsets || [];
+  const explicitRightLaneColumnOffsets = viewport.dataLabels.laneColumnOffsets || [];
   const inlineHorizontalLabelFontSize = dataLabelFontSize;
   const plotLabelWidth = Math.max(1, size.width - viewport.grid.left - viewport.grid.right);
   const constrainedPlotLabelWidth = estimatedLabelWidth > plotLabelWidth
@@ -902,6 +912,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     const labelVisible = dataLabelsVisible && labelPosition !== 'none' && !accessibleMicroRightLabels;
     const labelDistance = type === 'line' ? 8 : 4;
     const explicitRightLaneOffset = explicitRightLaneOffsets[index] || 0;
+    const explicitRightLaneColumnOffset = explicitRightLaneColumnOffsets[index] || 0;
     const seriesData = rows.map((row) => readValue(row, measure));
     const labelFormatter = (params: any) => {
       return formatOptionalMeasureValue(params?.value, measure, formatValue);
@@ -973,10 +984,12 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         : undefined,
       labelLayout: labelVisible && isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
         ? (params: any) => ({
+            x: size.width - viewport.grid.right + labelDistance + explicitRightLaneColumnOffset,
             y: viewport.grid.top
               + (Math.max(0, Math.trunc(Number(params?.dataIndex) || 0)) + 0.5)
                 * explicitRightCategorySlotHeight
               + explicitRightLaneOffset,
+            align: 'left',
             verticalAlign: 'middle',
             hideOverlap: false,
           })
@@ -1097,12 +1110,12 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     ...(viewport.navigator.enabled ? { dataZoom: [viewport.navigator.option] } : {}),
     xAxis: {
       ...axisVisual,
-      show: showCartesianAxis,
+      show: showCartesianAxis && !prioritizeCoreHorizontalLabels,
       type: isHorizontal ? 'value' : 'category',
       name: config.xAxisName || '',
       data: isHorizontal ? undefined : categories,
       axisLabel: {
-        show: showXAxisLabels,
+        show: showXAxisLabels && !prioritizeCoreHorizontalLabels,
         fontSize: viewport.axes.x.fontSize,
         color: input.renderTokens?.text.secondary,
         rotate: 0,
@@ -1157,13 +1170,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       ]
       : {
         ...axisVisual,
-        show: showCartesianAxis,
+        show: showCartesianAxis && !prioritizeCoreHorizontalLabels,
         type: isHorizontal ? 'category' : 'value',
         splitNumber: !isHorizontal ? valueSplitNumber : undefined,
         name: showAxisNames ? config.leftYAxisName || config.xAxisName || '' : '',
         data: isHorizontal ? categories : undefined,
         axisLabel: isHorizontal
-          ? { show: isMiniTrend ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
+          ? { show: isMiniTrend || prioritizeCoreHorizontalLabels ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
           : { show: isMiniTrend ? false : showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
         inverse: isHorizontal || undefined,
       },
