@@ -38,6 +38,7 @@ const matrix = [
     sources.filter,
     [
       'surface.component',
+      'text.primary',
       'text.secondary',
       'border.subtle',
       'focus.ring',
@@ -150,13 +151,21 @@ for (const tokenName of [
 assert.match(sources.filter, /mode\s*===\s*['"]dark['"]\s*\?\s*['"]36px['"]\s*:\s*['"]38px['"]/);
 assert.match(sources.filter, /ant-select-selector/);
 assert.match(sources.filter, /ant-picker/);
+assert.match(sources.filter, /background:\s*['"]transparent['"]/);
+assert.match(sources.filter, /border:\s*['"]0px solid transparent['"]/);
+assert.match(sources.filter, /'--filter-control-surface':\s*renderTokens\.value\.surface\.component/);
+assert.match(sources.filter, /'--filter-label-text':\s*renderTokens\.value\.text\.primary/);
+assert.match(sources.filter, /\.filter-component\s*\{[^}]*background:\s*transparent/s);
+assert.match(sources.filter, /\.filter-label\s*\{[^}]*color:\s*var\(--filter-label-text\)/s);
 
-for (const token of ['metric.divider', 'metric.valueColor', 'metric.labelColor', 'text.secondary', 'text.primary', 'state.positive', 'state.warning', 'state.negative']) {
+for (const token of ['metric.divider', 'metric.valueColor', 'text.primary', 'state.positive', 'state.warning', 'state.negative']) {
   assert.match(sources.metric, new RegExp(escapeRegExp(token)), `Metric renderer must consume ${token}`);
 }
 assert.match(sources.metric, /metric-status--positive/);
 assert.match(sources.metric, /metric-status--warning/);
 assert.match(sources.metric, /metric-status--negative/);
+assert.match(sources.metric, /DashboardComponentState[^>]*kind="chart"/);
+assert.match(sources.metric, /'--metric-label':\s*props\.tokens\.text\.primary/);
 assert.doesNotMatch(sources.metric, /\.metric-item\s*\{[^}]*box-shadow|\.metric-item\s*\{[^}]*border-radius/s, 'Metric strip items must not become nested cards');
 
 for (const runtimeState of ['loading', 'empty', 'invalid-config', 'query-error', 'stale-data']) {
@@ -207,8 +216,13 @@ assert.match(
 );
 assert.match(
   sources.portal,
-  /const theme = componentTheme\(comp\)[\s\S]*const tokens = theme\.tokens[\s\S]*backgroundColor: theme\.component\.background/,
+  /const theme = componentTheme\(comp\)[\s\S]*const surface = resolveDashboardComponentSurface\(\{[\s\S]*componentKind: comp\.innerType[\s\S]*backgroundColor: surface\.backgroundColor/,
   'Portal widgets must consume component material and chart tokens from the same theme runtime',
+);
+assert.match(
+  sources.renderer,
+  /const surface = resolveDashboardComponentSurface\(\{[\s\S]*componentKind: comp\.innerType[\s\S]*backgroundColor: surface\.backgroundColor/,
+  'Dashboard canvas widgets must consume the shared component surface policy',
 );
 assert.match(
   sources.portal,
@@ -236,6 +250,8 @@ for (const tokenName of [
   assert.match(sources.portal, new RegExp(escapeRegExp(tokenName)), `Portal focus detail table must consume ${tokenName}`);
 }
 assert.match(sources.portal, /mode\s*===\s*["']dark["']\s*\?\s*["']36px["']\s*:\s*["']38px["']/);
+assert.match(sources.portal, /\.filter-component\s*\{[^}]*background:\s*transparent/s);
+assert.match(sources.portal, /\.filter-component :deep\([^)]*\)[\s\S]*background:\s*var\(--portal-filter-control-surface\)/);
 assert.doesNotMatch(sources.portal, /\.filter-component\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255/s);
 assert.doesNotMatch(sources.portal, /\.page-switcher\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255/s);
 

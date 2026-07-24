@@ -32,6 +32,7 @@ const FORMAL_THEME_IDS_BY_LAYOUT: Record<DashboardLayoutMode, readonly string[]>
   commandScreen: [COMMAND_SCREEN_DASHBOARD_THEME_ID],
 };
 const FORMAL_THEME_IDS = new Set(Object.values(FORMAL_THEME_IDS_BY_LAYOUT).flat());
+const TRANSPARENT_BUSINESS_COMPONENT_KINDS = new Set(['chart', 'metricCard', 'filter']);
 
 function themeById(themeId: string): DashboardThemeDefinition | undefined {
   return DASHBOARD_THEME_REGISTRY.find((theme) => theme.id === themeId);
@@ -186,7 +187,7 @@ export function resolveDashboardComponentSurface(input: {
 }): DashboardComponentSurface {
   if (
     input.themeRuntime.layoutMode === 'business'
-    && input.componentKind === 'chart'
+    && TRANSPARENT_BUSINESS_COMPONENT_KINDS.has(input.componentKind)
   ) {
     return {
       backgroundColor: 'transparent',

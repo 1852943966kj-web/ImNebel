@@ -1,5 +1,5 @@
 <template>
-  <DashboardComponentState :render-state="renderState" :tokens="tokens" kind="metric-card">
+  <DashboardComponentState :render-state="renderState" :tokens="tokens" kind="chart">
     <div
       class="metric-card-renderer"
       :class="[layoutModeClass, { 'metric-card-renderer--overflow': layout.overflow === 'vertical' }]"
@@ -74,7 +74,7 @@ const rootStyle = computed(() => ({
   height: props.layout.overflow === 'vertical' ? px(props.layout.contentVisualHeight) : '100%',
   color: props.tokens.metric.valueColor ?? props.tokens.text.primary,
   '--metric-divider': props.tokens.metric.divider,
-  '--metric-label': props.tokens.metric.labelColor ?? props.tokens.text.secondary,
+  '--metric-label': props.tokens.text.primary,
   '--metric-value': props.tokens.metric.valueColor ?? props.tokens.text.primary,
   '--metric-status-positive': props.tokens.state.positive,
   '--metric-status-warning': props.tokens.state.warning,

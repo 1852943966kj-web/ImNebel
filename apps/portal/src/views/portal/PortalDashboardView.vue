@@ -2760,7 +2760,7 @@ watch(currentPageId, (pageId, previousPageId) => {
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background: var(--portal-filter-control-surface);
+  background: transparent;
 }
 
 .filter-label {

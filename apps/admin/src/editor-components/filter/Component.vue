@@ -59,10 +59,10 @@ const remoteOptionsError = ref('');
 const optionsLoading = ref(false);
 const renderTokens = computed(() => props.themeRuntime.tokens);
 const filterTokenStyle = computed(() => ({
-  background: renderTokens.value.surface.component,
-  color: renderTokens.value.text.secondary,
-  border: `1px solid ${remoteOptionsError.value ? renderTokens.value.state.invalidSurface : renderTokens.value.border.subtle}`,
-  '--filter-surface-component': renderTokens.value.surface.component,
+  background: 'transparent',
+  color: renderTokens.value.text.primary,
+  border: '0px solid transparent',
+  '--filter-label-text': renderTokens.value.text.primary,
   '--filter-text-secondary': renderTokens.value.text.secondary,
   '--filter-border-subtle': renderTokens.value.border.subtle,
   '--filter-state-selected-surface': renderTokens.value.state.selectedSurface,
@@ -169,9 +169,9 @@ onMounted(() => {
 <style scoped>
 .filter-component {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 100%; padding: 10px 14px;
-  background: var(--filter-surface-component);
+  background: transparent;
 }
-.filter-label { font-size: 13px; font-weight: 500; color: var(--filter-text-secondary); white-space: nowrap; }
+.filter-label { font-size: 13px; font-weight: 500; color: var(--filter-label-text); white-space: nowrap; }
 .filter-control { flex: 1; min-width: 0; height: var(--filter-control-height); color: var(--filter-control-text); }
 .filter-control:focus-within { outline: 2px solid var(--filter-focus-ring); outline-offset: 2px; }
 .filter-component :deep(.ant-select-selector),

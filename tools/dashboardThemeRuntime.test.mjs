@@ -24,6 +24,25 @@ const {
   themesForDashboardLayout,
 } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
 
+function relativeLuminance(hexColor) {
+  const channels = hexColor
+    .replace('#', '')
+    .match(/.{2}/g)
+    .map((channel) => Number.parseInt(channel, 16) / 255)
+    .map((channel) => channel <= 0.04045
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4);
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+
+function contrastRatio(foreground, background) {
+  const foregroundLuminance = relativeLuminance(foreground);
+  const backgroundLuminance = relativeLuminance(background);
+  const lighter = Math.max(foregroundLuminance, backgroundLuminance);
+  const darker = Math.min(foregroundLuminance, backgroundLuminance);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 const businessDefault = resolveDashboardThemeRuntime({ layoutMode: 'business' });
 assert.equal(businessDefault.id, 'business-management-light');
 assert.equal(businessDefault.layoutMode, 'business');
@@ -45,6 +64,14 @@ assert.equal(
 assert.notDeepEqual(businessMist.tokens.chart.palette, businessDefault.tokens.chart.palette);
 assert.notEqual(businessMist.tokens.chart.axis, businessDefault.tokens.chart.axis);
 assert.notEqual(businessMist.fingerprint, businessDefault.fingerprint);
+
+for (const runtime of [businessDefault, businessMist]) {
+  assert.equal(
+    contrastRatio(runtime.tokens.text.primary, runtime.tokens.canvas.background) >= 4.5,
+    true,
+    `${runtime.id} primary text must remain readable on its transparent business canvas`,
+  );
+}
 
 const incompatibleTheme = resolveDashboardThemeRuntime({
   layoutMode: 'business',
@@ -140,23 +167,23 @@ const normalizedNegativeBorderWidthOverride = resolveDashboardThemeRuntime({
 });
 assert.equal(normalizedNegativeBorderWidthOverride.component.borderWidth, 0);
 
-const transparentBusinessChart = resolveDashboardComponentSurface({
-  componentKind: 'chart',
-  themeRuntime: businessDefault,
-});
-assert.deepEqual(transparentBusinessChart, {
-  backgroundColor: 'transparent',
-  border: '0px solid transparent',
-  boxShadow: 'none',
-});
-
-for (const componentKind of ['metricCard', 'filter', 'table']) {
+for (const componentKind of ['chart', 'metricCard', 'filter']) {
   const surface = resolveDashboardComponentSurface({
     componentKind,
     themeRuntime: businessDefault,
   });
-  assert.notEqual(surface.backgroundColor, 'transparent', `${componentKind} 必须保留主题表面`);
+  assert.deepEqual(surface, {
+    backgroundColor: 'transparent',
+    border: '0px solid transparent',
+    boxShadow: 'none',
+  }, `${componentKind} must merge with the business canvas`);
 }
+
+const businessTableSurface = resolveDashboardComponentSurface({
+  componentKind: 'table',
+  themeRuntime: businessDefault,
+});
+assert.notEqual(businessTableSurface.backgroundColor, 'transparent');
 
 const explicitBusinessChartRuntime = resolveDashboardThemeRuntime({
   layoutMode: 'business',
@@ -169,29 +196,33 @@ const explicitBusinessChartRuntime = resolveDashboardThemeRuntime({
     },
   },
 });
-const explicitBusinessChart = resolveDashboardComponentSurface({
-  componentKind: 'chart',
-  themeRuntime: explicitBusinessChartRuntime,
-  borderStyle: 'dashed',
-  dashboardVisualOverrides: {
-    component: {
-      background: 'rgba(255, 255, 255, 0.72)',
-      border: '#D7E2F0',
-      borderWidth: 1,
-      shadow: '0 8px 24px rgba(30, 52, 85, 0.08)',
+for (const componentKind of ['chart', 'metricCard', 'filter']) {
+  const explicitBusinessSurface = resolveDashboardComponentSurface({
+    componentKind,
+    themeRuntime: explicitBusinessChartRuntime,
+    borderStyle: 'dashed',
+    dashboardVisualOverrides: {
+      component: {
+        background: 'rgba(255, 255, 255, 0.72)',
+        border: '#D7E2F0',
+        borderWidth: 1,
+        shadow: '0 8px 24px rgba(30, 52, 85, 0.08)',
+      },
     },
-  },
-});
-assert.deepEqual(explicitBusinessChart, {
-  backgroundColor: 'transparent',
-  border: '0px solid transparent',
-  boxShadow: 'none',
-});
+  });
+  assert.deepEqual(explicitBusinessSurface, {
+    backgroundColor: 'transparent',
+    border: '0px solid transparent',
+    boxShadow: 'none',
+  });
+}
 
-const commandScreenChart = resolveDashboardComponentSurface({
-  componentKind: 'chart',
-  themeRuntime: commandDefault,
-});
-assert.notEqual(commandScreenChart.backgroundColor, 'transparent');
+for (const componentKind of ['chart', 'metricCard', 'filter']) {
+  const commandScreenSurface = resolveDashboardComponentSurface({
+    componentKind,
+    themeRuntime: commandDefault,
+  });
+  assert.notEqual(commandScreenSurface.backgroundColor, 'transparent');
+}
 
 console.log('dashboard theme runtime tests passed');
