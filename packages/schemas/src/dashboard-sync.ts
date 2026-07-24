@@ -482,6 +482,12 @@ export function chartVisualSpecForNewWrite(input: unknown): Partial<ChartVisualS
   ) as Partial<ChartVisualSpec>;
 }
 
+export function chartSpecForNewWrite<T extends ChartSpec>(input: T): T {
+  const output = structuredClone(input) as T;
+  output.visual = chartVisualSpecForNewWrite(output.visual) as ChartVisualSpec;
+  return output;
+}
+
 function containsDashboardQueryShape(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(containsDashboardQueryShape);
   if (!isPlainRecord(value)) return false;

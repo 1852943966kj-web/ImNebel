@@ -56,6 +56,54 @@ assert.equal(commandCanvas.themeId, 'commerce-command-dark');
 assert.equal(commandCanvas.backgroundColor, '#031B31');
 assert.equal(commandCanvas.backgroundImage, '/dashboard-templates/backgrounds/tmall-command-screen.webp');
 
+const businessCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'business',
+  themeId: 'commerce-command-dark',
+  backgroundColor: '#031B31',
+  backgroundImage: '/dashboard-templates/backgrounds/tmall-command-screen.webp',
+});
+assert.equal(businessCanvas.themeId, 'business-management-light');
+assert.equal(businessCanvas.backgroundColor, '#FFFFFF');
+assert.equal(businessCanvas.backgroundImage, null);
+
+const posterCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'poster',
+  themeId: 'platform-operations-light',
+  backgroundColor: '#f2f6fd',
+  backgroundImage: null,
+});
+assert.equal(posterCanvas.layoutMode, 'commandScreen', 'legacy poster-like mode 必须按命令屏安全归一化');
+assert.equal(posterCanvas.backgroundColor, '#031B31');
+assert.equal(posterCanvas.backgroundImage, '/dashboard-templates/backgrounds/tmall-command-screen.webp');
+
+const unknownModeCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'unexpected-layout',
+  themeId: 'unknown-theme',
+  backgroundColor: '#f2f6fd',
+  backgroundImage: null,
+});
+assert.equal(unknownModeCanvas.layoutMode, 'commandScreen');
+assert.equal(unknownModeCanvas.backgroundColor, '#031B31');
+
+for (const customized of [
+  {
+    layoutMode: 'business', themeId: 'business-management-light',
+    backgroundColor: '#123456', backgroundImage: '/custom-business.png', backgroundFit: 'contain',
+  },
+  {
+    layoutMode: 'commandScreen', themeId: 'commerce-command-dark',
+    backgroundColor: '#102030', backgroundImage: '/custom-command.png', backgroundFit: 'fill',
+  },
+]) {
+  const normalized = normalizeDashboardCanvasStyleForLayout(customized);
+  assert.equal(normalized.backgroundColor, customized.backgroundColor,
+    '源 theme 已属于目标布局时必须保留显式背景色');
+  assert.equal(normalized.backgroundImage, customized.backgroundImage,
+    '源 theme 已属于目标布局时必须保留显式背景图');
+  assert.equal(normalized.backgroundFit, customized.backgroundFit,
+    '源 theme 已属于目标布局时必须保留显式背景适配');
+}
+
 assert.match(
   portalSource,
   /function\s+detailThemeSnapshot[\s\S]*resolveDashboardLayoutThemeId/,

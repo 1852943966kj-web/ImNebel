@@ -219,12 +219,24 @@ export function normalizeDashboardCanvasStyleForLayout<T extends object>(
   const layoutMode = resolveDashboardLayoutMode(source);
   const themeId = resolveDashboardLayoutThemeId(source);
   const layoutCanvas = Object.values(LAYOUT_THEME_CANVAS).find((item) => item.themeId === themeId);
+  const sourceThemeId = String(source.themeId || '').trim();
+  const sourceForLayout = { ...source } as Record<string, unknown>;
+  if (sourceThemeId !== themeId) {
+    for (const key of [
+      'backgroundColor',
+      'backgroundImage',
+      'backgroundFit',
+      'backgroundPosition',
+      'backgroundImageHeight',
+      'backgroundOverlay',
+    ]) delete sourceForLayout[key];
+  }
   return {
     ...(layoutCanvas || {}),
-    ...source,
+    ...sourceForLayout,
     layoutMode,
     themeId,
-    themeVersion: Number(source.themeVersion) > 0
+    themeVersion: sourceThemeId === themeId && Number(source.themeVersion) > 0
       ? Number(source.themeVersion)
       : Number(layoutCanvas?.themeVersion || 1),
   } as T & {

@@ -1326,14 +1326,25 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   const size = axisOptionSize(input.size);
   const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
   const xField = config.xField[0] || '';
-  const yMeasure = config.yFields[0] || { field: '' };
-  const sizeMeasure = config.yFields[1] || null;
   const isBubble = config.chartType === 'bubble';
+  const configuredSizeField = String(config.bubbleSizeField || '').trim();
+  const configuredSizeIndex = configuredSizeField
+    ? config.yFields.findIndex((measure) => measure.id === configuredSizeField || measure.field === configuredSizeField)
+    : -1;
+  const sizeMeasureIndex = isBubble && config.yFields.length > 1
+    ? configuredSizeIndex >= 0 ? configuredSizeIndex : 1
+    : -1;
+  const sizeMeasure = sizeMeasureIndex >= 0 ? config.yFields[sizeMeasureIndex] : null;
+  const seriesMeasures = config.yFields.filter((_, index) => index !== sizeMeasureIndex);
+  const seriesBindings = measureSeriesBindings(
+    seriesMeasures.length ? seriesMeasures : [{ field: '' }],
+  );
+  const legendRequested = seriesBindings.length > 1;
+  const showLegend = legendRequested && !size.tiny;
   const xValues = rows.map((row, index) => {
     const value = xField ? Number(row[xField]) : index + 1;
     return Number.isFinite(value) ? value : index + 1;
   });
-  const yValues = rows.map((row) => readValue(row, yMeasure));
   const bubbleValues = rows.map((row) => sizeMeasure ? Math.max(0, readValue(row, sizeMeasure) ?? 0) : 0);
   const minBubble = bubbleValues.length ? Math.min(...bubbleValues) : 0;
   const maxBubble = bubbleValues.length ? Math.max(...bubbleValues) : 0;
@@ -1368,31 +1379,35 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     logicalSize: { width: size.width, height: size.height },
     renderScale,
     categories: [],
-    totalSeriesCount: 1,
+    totalSeriesCount: seriesBindings.length,
     barSeriesCount: 0,
-    legendRequested: false,
+    legendRequested,
     axisFontSize,
     dataLabelFontSize,
     titleFontSize: 13,
     viewportInput: {
       title: { visible: false, height: 0 },
-      legend: { visible: false, position: 'none', height: 0 },
+      legend: {
+        visible: showLegend,
+        position: showLegend ? 'bottom' : 'none',
+        height: showLegend ? Math.ceil((size.compact ? 20 : 24) / renderScale) : 0,
+      },
       axes: {
         x: { visible: true, type: 'value', labels: numericAxisLabels(xValues), fontSize: axisFontSize },
-        yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, [yMeasure]), fontSize: axisFontSize },
+        yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, seriesMeasures), fontSize: axisFontSize },
       },
       dataLabels: {
         visible: scatterDataLabelsVisible,
         placement: 'inside',
         labels: !scatterDataLabelsVisible
           ? []
-          : rows.map((row) => formatOptionalMeasureValue(
-              readValue(row, yMeasure),
-              yMeasure,
+          : seriesMeasures.flatMap((measure) => rows.map((row) => formatOptionalMeasureValue(
+              readValue(row, measure),
+              measure,
               input.formatValue || formatMeasureValue,
-            )),
+            ))),
         fontSize: dataLabelFontSize,
-        laneCount: 1,
+        laneCount: Math.max(1, seriesBindings.length),
       },
       topOverlay: {
         visible: Number(input.viewportTopInset) > 0,
@@ -1403,9 +1418,59 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   const viewport = geometry.viewport;
   axisFontSize = geometry.strategy.text.axisFontSize;
   dataLabelFontSize = geometry.strategy.text.labelFontSize;
+  const measureBySeriesId = new Map(seriesBindings.map((binding) => [binding.seriesId, binding.measure]));
+  const measureBySeriesName = new Map(seriesBindings.map((binding) => [binding.seriesName, binding.measure]));
+  const measureForParams = (params: any): ChartMeasure => (
+    measureBySeriesId.get(String(params?.seriesId || ''))
+    || measureBySeriesName.get(String(params?.seriesName || ''))
+    || seriesBindings[Math.max(0, Number(params?.seriesIndex) || 0)]?.measure
+    || seriesBindings[0].measure
+  );
+  const series = seriesBindings.map((binding, seriesIndex) => ({
+    id: binding.seriesId,
+    name: binding.seriesName,
+    type: 'scatter',
+    data: rows.map((row, index) => [
+      xValues[index],
+      readValue(row, binding.measure),
+      bubbleValues[index],
+      categoryLabel(row, config.xField.slice(1)) || String(row.name ?? row.shop ?? row.category ?? `项${index + 1}`),
+    ]),
+    symbolSize: isBubble ? bubbleSize : (size.compact ? 7 : 10),
+    itemStyle: {
+      color: colors[seriesIndex % colors.length],
+      opacity: isBubble ? 0.76 : 0.84,
+      shadowColor: input.renderTokens?.chart.line?.glow,
+      shadowBlur: input.renderTokens?.chart.line?.glow ? 10 : 0,
+    },
+    label: {
+      show: scatterDataLabelsVisible,
+      color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
+      fontSize: dataLabelFontSize,
+      formatter: (params: any) => {
+        const value = Array.isArray(params.value) ? params.value : [];
+        const titleText = String(value[3] || params.name || '');
+        const formattedValue = formatOptionalMeasureValue(
+          value[1],
+          binding.measure,
+          input.formatValue || formatMeasureValue,
+        );
+        return titleText ? `${titleText}: ${formattedValue}` : formattedValue;
+      },
+    },
+    emphasis: { focus: 'series' },
+  }));
+  const accessibleSummary = legendRequested && !showLegend
+    ? `系列: ${series.map((item) => item.name).join(', ')}`
+    : undefined;
   return {
+    __dashboardAccessibleSummary: accessibleSummary,
     backgroundColor: input.renderTokens?.surface?.plot,
+    color: colors,
     title: { show: false },
+    aria: accessibleSummary
+      ? { enabled: true, label: { enabled: true, description: accessibleSummary } }
+      : undefined,
     tooltip: {
       trigger: 'item',
       backgroundColor: input.renderTokens?.tooltip.background,
@@ -1414,14 +1479,31 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
       formatter: (params: any) => {
         const value = Array.isArray(params.value) ? params.value : [];
         const titleText = String(value[3] || params.name || '');
+        const seriesMeasure = measureForParams(params);
         return [
           titleText,
           `${xField || 'X'}: ${value[0] ?? ''}`,
-          `${measureLabel(yMeasure)}: ${formatOptionalMeasureValue(value[1], yMeasure, input.formatValue || formatMeasureValue)}`,
+          `${measureLabel(seriesMeasure)}: ${formatOptionalMeasureValue(value[1], seriesMeasure, input.formatValue || formatMeasureValue)}`,
           isBubble && sizeMeasure ? `${measureLabel(sizeMeasure)}: ${formatOptionalMeasureValue(value[2], sizeMeasure, input.formatValue || formatMeasureValue)}` : '',
         ].filter(Boolean).join('<br/>');
       },
     },
+    legend: showLegend
+      ? {
+          bottom: 0,
+          left: size.compact ? 8 : 12,
+          right: size.compact ? 8 : 12,
+          orient: 'horizontal',
+          type: 'scroll',
+          height: size.compact ? 20 : 24,
+          data: series.map((item) => item.name),
+          pageFormatter: () => '',
+          itemWidth: input.renderTokens?.chart.legend?.itemWidth ?? 10,
+          itemHeight: input.renderTokens?.chart.legend?.itemHeight ?? 8,
+          inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
+          textStyle: { fontSize: 10, color: input.renderTokens?.chart.legend?.color ?? input.renderTokens?.text.secondary },
+        }
+      : { show: false },
     grid: viewport.grid,
     xAxis: {
       ...axisVisual,
@@ -1431,39 +1513,9 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     yAxis: {
       ...axisVisual,
       type: 'value',
-      axisLabel: { show: true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter([yMeasure]) },
+      axisLabel: { show: true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(seriesMeasures) },
     },
-    series: [
-      {
-        name: measureLabel(yMeasure),
-        type: 'scatter',
-        data: rows.map((row, index) => [
-          xValues[index],
-          yValues[index],
-          bubbleValues[index],
-          categoryLabel(row, config.xField.slice(1)) || String(row.name ?? row.shop ?? row.category ?? `项${index + 1}`),
-        ]),
-        symbolSize: isBubble ? bubbleSize : (size.compact ? 7 : 10),
-        itemStyle: {
-          color: colors[0],
-          opacity: isBubble ? 0.76 : 0.84,
-          shadowColor: input.renderTokens?.chart.line?.glow,
-          shadowBlur: input.renderTokens?.chart.line?.glow ? 10 : 0,
-        },
-        label: {
-          show: scatterDataLabelsVisible,
-          color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
-          fontSize: dataLabelFontSize,
-          formatter: (params: any) => {
-            const value = Array.isArray(params.value) ? params.value : [];
-            const titleText = String(value[3] || params.name || '');
-            const formattedValue = formatOptionalMeasureValue(value[1], yMeasure, input.formatValue || formatMeasureValue);
-            return titleText ? `${titleText}: ${formattedValue}` : formattedValue;
-          },
-        },
-        emphasis: { focus: 'series' },
-      },
-    ],
+    series,
   };
 }
 

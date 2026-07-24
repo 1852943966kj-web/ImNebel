@@ -1,5 +1,68 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const outdir = new URL('../.tmp-dashboard-chart-import-test/', import.meta.url);
+await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+const syncOutfile = new URL('dashboard-sync.mjs', outdir);
+await build({
+  entryPoints: ['packages/schemas/src/dashboard-sync.ts'],
+  outfile: fileURLToPath(syncOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const syncContract = await import(`${pathToFileURL(fileURLToPath(syncOutfile)).href}?v=${Date.now()}`);
+
+const legacyAsset = {
+  id: 'legacy-import-asset',
+  title: '旧散点资产',
+  chartType: 'scatter',
+  sourceRef: {
+    kind: 'analysisChart',
+    analysisTableId: 'analysis-1',
+    analysisStepId: 'chart-1',
+    chartAssetId: 'legacy-import-asset',
+    sourceRevision: '7',
+    sourceFingerprint: 'legacy-fingerprint',
+  },
+  chartSpec: {
+    id: 'legacy-scatter-spec',
+    version: 2,
+    chartType: 'scatter',
+    title: '旧散点资产',
+    dataSource: { kind: 'analysis', analysisTableId: 'analysis-1', inputNodeId: 'step-output', datasetId: 'dataset-1' },
+    dimensions: [{ id: 'x', field: '投入值', displayName: '投入值' }],
+    measures: [{
+      id: 'sales', kind: 'value', field: '销售额', aggregation: 'SUM', displayName: '销售额',
+      format: { unitSuffix: '元', decimalPlaces: 0 },
+    }],
+    encodings: { x: ['x'], y: ['sales'] },
+    visual: { themeRole: 'hero', label: { visible: true }, series: { sales: { color: '#123456' } } },
+    interaction: { brush: true },
+  },
+  queryPlan: { chartId: 'legacy-scatter-spec', dimensions: [], measures: [], filters: [], requiredFields: [], cacheFields: [], fingerprint: 'query-fingerprint' },
+  outputFields: ['投入值', '销售额'],
+  displayName: '旧散点资产',
+  visualDefaults: { themeRole: 'compact', label: { visible: true } },
+  referenceCount: 0,
+  fieldsLockedInDashboard: true,
+  previewModes: ['analysis', 'dashboard-panel', 'dashboard-hero', 'compact-card'],
+};
+const untouchedLegacyAsset = structuredClone(legacyAsset);
+assert.equal(typeof syncContract.chartSpecForNewWrite, 'function',
+  'schema 必须提供整个 ChartSpec 的纯新写入清洗器');
+const newWriteSpec = syncContract.chartSpecForNewWrite(legacyAsset.chartSpec);
+assert.equal(Object.hasOwn(newWriteSpec.visual, 'themeRole'), false,
+  'legacy asset 导入生成的新 ChartSpec 不得保留 visual.themeRole');
+assert.deepEqual(newWriteSpec, {
+  ...legacyAsset.chartSpec,
+  visual: { label: { visible: true }, series: { sales: { color: '#123456' } } },
+}, 'whole-spec 清洗只能删除 visual.themeRole，必须保留 id/title/dataSource/encoding/interaction 和其它 visual');
+assert.deepEqual(legacyAsset, untouchedLegacyAsset, 'whole-spec 清洗不得修改 legacy asset 输入');
 
 const editorSource = await readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8');
 const registrySource = await readFile('apps/admin/src/editor-components/registry.ts', 'utf8');
@@ -53,6 +116,11 @@ assert.match(
   editorSource,
   /chartVisualSpecForNewWrite/,
   '导入组件必须通过 schema 新写入清洗器生成视觉覆盖',
+);
+assert.match(
+  editorSource,
+  /const\s+chartSpecSnapshot\s*=\s*chartSpecForNewWrite\(asset\.chartSpec\)/,
+  '导入组件必须在 chartSpec 和 chartSpecSnapshot 持久化前清洗整个 legacy spec',
 );
 
 assert.match(
@@ -289,5 +357,7 @@ assert.match(
   /message\.warning\([^)]*空间不足[\s\S]*未添加/,
   '画布空间不足时应明确提示未添加，而不是覆盖已有组件',
 );
+
+await rm(outdir, { recursive: true, force: true });
 
 console.log('dashboardChartImport tests passed');

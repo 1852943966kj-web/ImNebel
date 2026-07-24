@@ -417,6 +417,144 @@ for (const [name, option, visible] of legendContractOptions) {
   assertBottomOrHiddenLegend(name, option, visible);
 }
 
+const scatterBubbleRows = [
+  { x_value: 1, point_name: '华东样本', sales: 120, order_count: 30, margin: 0.25 },
+  { x_value: 2, point_name: '华南样本', sales: 90, order_count: 18, margin: 0.18 },
+];
+
+function scatterLikeRuntimeOption(chartType, size, { single = false } = {}) {
+  const sales = {
+    id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM', displayName: '销售额',
+    format: { decimalPlaces: 0, unitSuffix: '元' },
+  };
+  const orderCount = {
+    id: 'order-count', kind: 'value', field: 'order_count', aggregation: 'SUM', displayName: '订单量',
+    format: { decimalPlaces: 0, unitSuffix: '单' },
+  };
+  const margin = {
+    id: 'margin', kind: 'value', field: 'margin', aggregation: 'AVG', displayName: '利润率',
+    format: { decimalPlaces: 2, unitSuffix: '%' },
+  };
+  const measures = chartType === 'bubble'
+    ? single ? [sales, orderCount] : [sales, orderCount, margin]
+    : single ? [sales] : [sales, margin];
+  const spec = {
+    id: `${chartType}-runtime-contract`,
+    version: 2,
+    chartType,
+    title: `${chartType} 多系列合同`,
+    dataSource: { kind: 'dataset', datasetId: 'scatter-bubble-dataset' },
+    dimensions: [
+      { id: 'x', field: 'x_value', displayName: '投入值' },
+      { id: 'point', field: 'point_name', displayName: '样本' },
+    ],
+    measures,
+    encodings: {
+      x: ['x', 'point'],
+      y: measures.map((measure) => measure.id),
+    },
+    visual: { label: { visible: true } },
+    interaction: {},
+  };
+  return buildRuntimeChartOption({
+    spec,
+    result: {
+      chartId: spec.id,
+      state: 'ready',
+      rows: scatterBubbleRows,
+      categories: scatterBubbleRows.map((row) => row.point_name),
+      series: [],
+      diagnostics: [],
+      sourceFingerprint: 'scatter-bubble-fixture',
+    },
+    renderTokens: unifiedTokens,
+    container: { ...size, role: 'panel', density: 'normal' },
+  });
+}
+
+const scatterMultiRuntimeOption = scatterLikeRuntimeOption('scatter', { width: 520, height: 320 });
+assert.deepEqual(
+  scatterMultiRuntimeOption.series.map((series) => [series.id, series.name]),
+  [['measure:sales', '销售额'], ['measure:margin', '利润率']],
+  'scatter 必须按 encodings.y 的每个 measure 生成稳定且完整的 series',
+);
+assert.equal(scatterMultiRuntimeOption.series.every((series) => series.data.length === scatterBubbleRows.length), true);
+assert.equal(scatterMultiRuntimeOption.series.reduce((sum, series) => sum + series.data.length, 0), 4,
+  'scatter 不得截断源 measure 或数据点');
+assertBottomOrHiddenLegend('scatter-runtime-multi', scatterMultiRuntimeOption, true);
+assert.deepEqual(scatterMultiRuntimeOption.legend.data, ['销售额', '利润率']);
+
+const bubbleMultiRuntimeOption = scatterLikeRuntimeOption('bubble', { width: 520, height: 320 });
+assert.deepEqual(
+  bubbleMultiRuntimeOption.series.map((series) => [series.id, series.name]),
+  [['measure:sales', '销售额'], ['measure:margin', '利润率']],
+  'bubble 第二个 Y measure 必须只作为 size，剩余合法 measures 各自生成 series',
+);
+assert.equal(bubbleMultiRuntimeOption.series.every((series) => series.data.length === scatterBubbleRows.length), true);
+assert.equal(bubbleMultiRuntimeOption.series.every((series) => series.data[0][2] === 30), true,
+  'bubble 所有 series 必须共享明确的 size measure，不得把 size 重复生成为 series');
+assert.equal(bubbleMultiRuntimeOption.series.reduce((sum, series) => sum + series.data.length, 0), 4,
+  'bubble 每个非 size measure 的源数据点必须完整且不重复误配');
+assertBottomOrHiddenLegend('bubble-runtime-multi', bubbleMultiRuntimeOption, true);
+assert.deepEqual(bubbleMultiRuntimeOption.legend.data, ['销售额', '利润率']);
+
+const explicitBubbleSizeOption = buildDashboardChartOption({
+  config: {
+    chartType: 'bubble',
+    xField: ['x_value', 'point_name'],
+    bubbleSizeField: 'order_count',
+    yFields: [
+      { id: 'sales', field: 'sales', displayName: '销售额', aggregation: 'SUM' },
+      { id: 'margin', field: 'margin', displayName: '利润率', aggregation: 'AVG' },
+      { id: 'order-count', field: 'order_count', displayName: '订单量', aggregation: 'SUM' },
+    ],
+  },
+  rows: scatterBubbleRows,
+  renderTokens: unifiedTokens,
+  size: { width: 520, height: 320 },
+});
+assert.deepEqual(explicitBubbleSizeOption.series.map((series) => series.name), ['销售额', '利润率'],
+  'bubbleSizeField 必须优先于位置回退，明确 size measure 不得成为 series');
+assert.equal(explicitBubbleSizeOption.series.every((series) => series.data[0][2] === 30), true,
+  'bubbleSizeField 指定的源 measure 必须供所有 series 共享');
+
+for (const [chartType, option] of [
+  ['scatter', scatterMultiRuntimeOption],
+  ['bubble', bubbleMultiRuntimeOption],
+]) {
+  option.animation = false;
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 520, height: 320 });
+  try {
+    chart.setOption(option, true);
+    const seriesModels = chart.getModel().getSeries();
+    assert.equal(seriesModels.length, 2, `${chartType} 真实 ECharts model 必须保留两个 series`);
+    assert.deepEqual(seriesModels.map((model) => model.getData().count()), [2, 2],
+      `${chartType} 真实 ECharts model 必须保留每个 series 的全部数据点`);
+    const tooltips = seriesModels.map((model) => option.tooltip.formatter(model.getDataParams(0)));
+    assert.match(tooltips[0], /销售额: 120元/);
+    assert.match(tooltips[1], /利润率: 0\.25%/);
+    assert.doesNotMatch(tooltips[1], /销售额:/,
+      `${chartType} tooltip 必须绑定当前 series measure，而不是复用首个 measure`);
+    if (chartType === 'bubble') {
+      assert.equal(tooltips.every((text) => /订单量: 30单/.test(text)), true,
+        'bubble 每个 tooltip 必须保留共享 size measure 的格式化值');
+    }
+  } finally {
+    chart.dispose();
+  }
+}
+
+for (const chartType of ['scatter', 'bubble']) {
+  const tinyOption = scatterLikeRuntimeOption(chartType, { width: 100, height: 100 });
+  assertBottomOrHiddenLegend(`${chartType}-runtime-tiny`, tinyOption, false);
+  assert.match(String(tinyOption.__dashboardAccessibleSummary || ''), /销售额.*利润率/,
+    `${chartType} tiny 隐藏多系列图例时必须保留稳定的可访问摘要`);
+
+  const singleOption = scatterLikeRuntimeOption(chartType, { width: 520, height: 320 }, { single: true });
+  assertBottomOrHiddenLegend(`${chartType}-runtime-single`, singleOption, false);
+  assert.equal(singleOption.series.length, 1);
+}
+
 const longLegendNames = ['超长实际销售额系列名称'.repeat(8), '超长目标系列名称'.repeat(8)];
 const longLegendOption = buildDashboardChartOption({
   config: {

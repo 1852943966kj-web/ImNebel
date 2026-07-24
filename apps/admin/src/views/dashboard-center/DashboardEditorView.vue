@@ -544,7 +544,7 @@ import {
 import { resolveDashboardThemeRuntime } from "@shared/dashboardThemes";
 import DashboardCanvasBackground from "@shared/components/DashboardCanvasBackground.vue";
 import PageStatePanel from "@shared/components/PageStatePanel.vue";
-import { chartVisualSpecForNewWrite, normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
+import { chartSpecForNewWrite, chartVisualSpecForNewWrite, normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
 import type { AnalysisChartAsset } from "@sanqingqi/schemas";
 import type { DashboardConfigSaveResult, DashboardLayoutMode, EditorComponent } from "@/types/dashboard-center";
 import type { ComponentRect } from "@/editor-components/canvas/componentResize";
@@ -1100,7 +1100,8 @@ function resolveAnalysisChartAssetTitle(asset: AnalysisChartAsset): string {
 }
 
 function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: string): any {
-  const spec = asset.chartSpec || {};
+  const chartSpecSnapshot = chartSpecForNewWrite(asset.chartSpec);
+  const spec = chartSpecSnapshot;
   const queryPlan = asset.queryPlan || {};
   const sourceRef = asset.sourceRef;
   const assetTitle = resolveAnalysisChartAssetTitle(asset);
@@ -1124,7 +1125,6 @@ function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: s
     ? [...asset.outputFields]
     : [...dimensions, ...measures.map((item: any) => item.field)].filter(Boolean);
   const visualDefaults = chartVisualSpecForNewWrite(asset.visualDefaults || spec.visual || {});
-  const chartSpecSnapshot = clonePlain(asset.chartSpec);
   const queryPlanSnapshot = clonePlain(asset.queryPlan);
   const specDataSource = spec.dataSource || {};
   const specInputNodeId = 'inputNodeId' in specDataSource ? specDataSource.inputNodeId : undefined;
