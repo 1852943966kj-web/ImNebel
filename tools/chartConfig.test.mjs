@@ -364,21 +364,9 @@ const initialCapacityBySeries = [1, 3, 5].map((seriesCount) => {
   };
 });
 assert.equal(
-  initialCapacityBySeries.every((entry, index) => (
-    index === 0 || entry.visibleCount <= initialCapacityBySeries[index - 1].visibleCount
-  )),
+  initialCapacityBySeries.every((entry) => entry.visibleCount === initialCapacityBySeries[0].visibleCount),
   true,
-  '首次 viewport 的容量必须随 1/3/5 系列单调不增加',
-);
-assert.equal(
-  initialCapacityBySeries.at(-1).visibleCount < initialCapacityBySeries[0].visibleCount,
-  true,
-  '真实 5 系列必须在首次容量计算中产生可观察影响',
-);
-assert.equal(
-  initialCapacityBySeries[2].visibleCount < initialCapacityBySeries[1].visibleCount,
-  true,
-  '首次容量必须使用真实 5 系列，不能把所有多系列都猜成 2',
+  'X 类目容量必须只由可用绘图区与稳健标签槽位决定，不能把系列数混入容量策略',
 );
 initialCapacityBySeries.forEach(({ seriesCount, option }) => {
   assert.equal(option.xAxis.data.length, 21);
@@ -1453,7 +1441,7 @@ function adaptiveDualAxisOption(size, categoryCount = 18) {
 const regularAdaptiveOption = adaptiveDualAxisOption({ width: 500, height: 350 }, 6);
 assert.equal(regularAdaptiveOption.__dashboardAdaptiveMode, 'regular');
 assert.equal(regularAdaptiveOption.legend.orient, 'horizontal');
-assert.equal(regularAdaptiveOption.legend.type, 'plain', 'regular 普通比例底部图例必须使用 plain mode');
+assert.equal(regularAdaptiveOption.legend.type, 'scroll', '多系列底部图例必须使用 scroll mode');
 assert.equal(regularAdaptiveOption.yAxis[0].splitNumber, 5, 'regular 左数值轴必须使用 5 split');
 assert.equal(regularAdaptiveOption.yAxis[1].splitNumber, 5, 'regular 右数值轴必须使用 5 split');
 assert.equal(regularAdaptiveOption.yAxis[0].axisLabel.inside, false);
@@ -1464,12 +1452,11 @@ assert.equal(Number(regularAdaptiveOption.yAxis[1].nameGap) >= 0, true, '右轴�
 
 const wideAdaptiveOption = adaptiveDualAxisOption({ width: 960, height: 360 }, 9);
 assert.equal(wideAdaptiveOption.__dashboardAdaptiveMode, 'regular');
-assert.equal(wideAdaptiveOption.legend.orient, 'vertical', '宽扁 regular 图例必须进入右侧 gutter');
-assert.equal(wideAdaptiveOption.legend.type, 'plain', '宽扁 regular 右侧图例必须使用 plain mode');
-assert.equal(Number.isFinite(Number(wideAdaptiveOption.legend.right)), true);
-assert.equal(Number(wideAdaptiveOption.legend.width) > 0, true, '右侧图例必须限制在已预留的 gutter 宽度内');
-assert.equal(Number(wideAdaptiveOption.legend.height) > 0, true, '右侧 scroll 图例必须限制在 safePlot 高度内');
-assert.equal('bottom' in wideAdaptiveOption.legend, false, '右侧图例不得继续占用底部带');
+assert.equal(wideAdaptiveOption.legend.orient, 'horizontal', '宽扁 regular 图例也必须使用底部带');
+assert.equal(wideAdaptiveOption.legend.type, 'scroll', '多系列底部图例必须使用 scroll mode');
+assert.equal(Number.isFinite(Number(wideAdaptiveOption.legend.bottom)), true);
+assert.equal(wideAdaptiveOption.legend.left, wideAdaptiveOption.grid.left);
+assert.equal(wideAdaptiveOption.legend.right, wideAdaptiveOption.grid.right);
 assert.equal(wideAdaptiveOption.dataZoom, undefined, '放大后容量覆盖 9 个类目时 slider 必须消失');
 
 const compactAdaptiveOption = adaptiveDualAxisOption({ width: 240, height: 170 });

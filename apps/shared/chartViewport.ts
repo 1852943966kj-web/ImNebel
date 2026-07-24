@@ -3,12 +3,9 @@ import {
   type CategoryNavigator,
   type CategoryNavigatorInput,
 } from './categoryNavigator';
-import {
-  MINIMUM_VISUAL_TEXT_FONT_SIZE,
-  resolveChartAdaptiveLayout,
-  type ChartAdaptiveLayout,
-  type ChartAdaptiveMode,
-} from './chartAdaptiveLayout';
+import type { ChartAdaptiveMode, ChartGeometryStrategy } from './chartGeometry';
+
+const MINIMUM_VISUAL_TEXT_FONT_SIZE = 9;
 
 export type ChartViewportAxis = {
   visible: boolean;
@@ -53,7 +50,8 @@ export type ChartViewportInput = {
   dataLabels: ChartViewportDataLabels;
   topOverlay?: { visible: boolean; height: number };
   categoryNavigation?: ChartViewportCategoryNavigation;
-  adaptiveLayout?: ChartAdaptiveLayout;
+  /** Geometry policy is resolved by chartGeometry before the spatial pass. */
+  geometryStrategy?: ChartGeometryStrategy;
 };
 
 export type ChartViewport = {
@@ -81,7 +79,7 @@ export type ChartViewport = {
   navigator: CategoryNavigator;
   legend: {
     visible: boolean;
-    position: 'right' | 'bottom' | 'none';
+    position: 'bottom' | 'none';
     mode: 'plain' | 'scroll';
     band: number;
   };
@@ -273,7 +271,6 @@ function logicalNavigator(
   grid: ChartViewport['grid'],
   edge: number,
   bottomLegendBand: number,
-  rightLegendBand: number,
   horizontalLegendClearance: number,
 ): CategoryNavigator {
   if (!navigator.enabled) {
@@ -303,7 +300,7 @@ function logicalNavigator(
     band,
     option: {
       ...navigator.option,
-      right: logicalMeasurement(edge + rightLegendBand, scale),
+      right: logicalMeasurement(edge, scale),
       top: grid.top,
       bottom: grid.bottom,
       width: band,
@@ -690,9 +687,9 @@ function resolveHorizontalBarVerticalSlotLayout(input: {
   };
 }
 
-function resolveChartViewportWithAdaptiveLayout(
+function resolveChartViewportWithGeometryStrategy(
   input: ChartViewportInput,
-  adaptiveLayout: ChartAdaptiveLayout,
+  geometryStrategy: ChartGeometryStrategy,
 ): ChartViewport {
   const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
   const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
@@ -700,24 +697,18 @@ function resolveChartViewportWithAdaptiveLayout(
   const visualWidth = width * scale;
   const visualHeight = height * scale;
   const navigation = input.categoryNavigation;
-  const mode = adaptiveLayout.mode;
+  const mode = geometryStrategy.mode;
   const compact = mode !== 'regular';
   const preferredEdge = compact ? 4 : 8;
   const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
   const axisGap = compact ? 4 : 6;
   const isHorizontalBar = input.chartType === 'horizontalBar';
-  const legendVisible = Boolean(input.legend.visible && adaptiveLayout.legend.visible);
-  const legendPosition = legendVisible ? adaptiveLayout.legend.position : 'none';
+  const legendVisible = Boolean(input.legend.visible && geometryStrategy.legend.visible);
+  const legendPosition: ChartViewport['legend']['position'] = legendVisible ? 'bottom' : 'none';
   const requestedLegendBand = legendVisible
     ? Math.max(0, finitePositive(input.legend.height, 0) * scale)
     : 0;
   const bottomLegendBand = legendPosition === 'bottom' ? requestedLegendBand : 0;
-  const rightLegendBand = legendPosition === 'right'
-    ? Math.min(
-        visualWidth * 0.22,
-        Math.max(72, requestedLegendBand * 3),
-      )
-    : 0;
 
   const leftAxis = input.axes.yLeft;
   const rightAxis = input.axes.yRight;
@@ -771,7 +762,6 @@ function resolveChartViewportWithAdaptiveLayout(
       && rightLabelWidth > 0
       ? rightLabelWidth + axisGap
       : 0)
-    + rightLegendBand;
   let fittedExternalRightLabelReserve = externalRightLabelReserve;
   let right = fixedRight + fittedExternalRightLabelReserve;
   if (externalRightLabelReserve > 0) {
@@ -859,7 +849,7 @@ function resolveChartViewportWithAdaptiveLayout(
       edge,
       axisGap,
       categoryFontSize: leftAxisFontSize,
-      minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+      minimumCategorySpan: geometryStrategy.navigator.minimumCategorySpan,
     });
     const withoutNavigator = resolveRightSlots(0);
     const previewNavigator = buildNavigator(
@@ -896,9 +886,9 @@ function resolveChartViewportWithAdaptiveLayout(
           categoryFontSize: leftAxisFontSize,
           estimatedLabelHeight: navigation?.labelHeight || input.dataLabels.fontSize,
           scale,
-          minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+          minimumCategorySpan: geometryStrategy.navigator.minimumCategorySpan,
         })
-      : adaptiveLayout.navigator.minimumCategorySpan;
+      : geometryStrategy.navigator.minimumCategorySpan;
     navigatorCandidate = buildNavigator(
       plotVisualWidth,
       inlineMinimumCategorySpan,
@@ -933,7 +923,7 @@ function resolveChartViewportWithAdaptiveLayout(
         categoryFontSize: leftAxisFontSize,
         estimatedLabelHeight: navigation?.labelHeight || input.dataLabels.fontSize,
         scale,
-        minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+          minimumCategorySpan: geometryStrategy.navigator.minimumCategorySpan,
       });
       const nextNavigator = buildNavigator(plotVisualWidth, minimumCategorySpan);
       const stable = nextNavigator.visibleCount === navigatorCandidate.visibleCount
@@ -1044,7 +1034,6 @@ function resolveChartViewportWithAdaptiveLayout(
       grid,
       navigatorEdge,
       bottomLegendBand,
-      rightLegendBand,
       horizontalNavigatorLegendClearance,
     ),
     legend: {
@@ -1054,9 +1043,9 @@ function resolveChartViewportWithAdaptiveLayout(
         && navigator.orientation === 'horizontal'
         && legendPosition === 'bottom'
         ? 'scroll'
-        : adaptiveLayout.legend.mode,
+        : geometryStrategy.legend.mode,
       band: logicalMeasurement(
-        legendPosition === 'right' ? rightLegendBand : bottomLegendBand,
+        bottomLegendBand,
         scale,
       ),
     },
@@ -1098,87 +1087,63 @@ function resolveChartViewportWithAdaptiveLayout(
   };
 }
 
-function resolveFallbackAdaptiveLayout(
-  input: ChartViewportInput,
-  visualWidth: number,
-  visualHeight: number,
-  plotWidth: number,
-  plotHeight: number,
-): ChartAdaptiveLayout {
+function compatibilitySpatialStrategy(input: ChartViewportInput): ChartGeometryStrategy {
+  const horizontal = input.chartType === 'horizontalBar';
+  const categoryCount = Math.max(1, normalizedCategoryCount(input.categoryNavigation?.categoryCount));
   const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
-  const navigation = input.categoryNavigation;
-  const isHorizontalBar = input.chartType === 'horizontalBar';
-  return resolveChartAdaptiveLayout({
-    chartType: input.chartType,
-    categoryAxis: isHorizontalBar ? 'y' : 'x',
-    visualWidth,
-    visualHeight,
-    plotWidth,
-    plotHeight,
-    categoryCount: navigation?.categoryCount ?? categoryAxisCount(input, isHorizontalBar),
-    seriesCount: Math.max(
-      1,
-      Math.trunc(Number(input.seriesCount ?? navigation?.seriesCount) || 1),
-    ),
-    longestCategoryWidth: (navigation?.longestCategoryWidth ?? 0) * scale,
-    longestValueLabelWidth: (navigation?.longestValueLabelWidth ?? 0) * scale,
-  });
+  const visualWidth = finitePositive(input.logicalSize.width, 360) * scale;
+  const visualHeight = finitePositive(input.logicalSize.height, 240) * scale;
+  const mode: ChartAdaptiveMode = visualWidth < 96 || visualHeight < 64
+    ? 'micro'
+    : visualWidth < 280 || visualHeight < 150
+      ? 'compact'
+      : 'regular';
+  const seriesCount = Math.max(1, normalizedCategoryCount(input.seriesCount ?? input.categoryNavigation?.seriesCount));
+  return {
+    mode,
+    text: { axisFontSize: mode === 'regular' ? 10 : 9, labelFontSize: mode === 'regular' ? 10 : 9, titleFontSize: mode === 'regular' ? 13 : mode === 'compact' ? 12 : 11 },
+    axis: { valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2, showNames: mode === 'regular', reserveOutsideLabels: mode !== 'micro' },
+    legend: { visible: input.legend.visible && mode !== 'micro', position: input.legend.visible && mode !== 'micro' ? 'bottom' : 'none', mode: mode === 'regular' ? 'plain' : 'scroll' },
+    bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: 4 },
+    navigator: {
+      categoryAxis: horizontal ? 'y' : 'x',
+      orientation: horizontal ? 'vertical' : 'horizontal',
+      minimumCategorySpan: horizontal ? Math.max(26, seriesCount * MINIMUM_VISUAL_TEXT_FONT_SIZE) : 48,
+    },
+    minimumVisibleCategories: Math.min(1, categoryCount),
+    preserveAllSeries: true,
+  };
 }
 
 export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
-  if (input.adaptiveLayout) {
-    return resolveChartViewportWithAdaptiveLayout(input, input.adaptiveLayout);
-  }
-
-  const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
-  const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
-  const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
-  const visualWidth = width * scale;
-  const visualHeight = height * scale;
-  let adaptiveLayout = resolveFallbackAdaptiveLayout(
-    input,
-    visualWidth,
-    visualHeight,
-    visualWidth,
-    visualHeight,
-  );
-  let viewport = resolveChartViewportWithAdaptiveLayout(input, adaptiveLayout);
-  let suppressLegendForSpace = false;
-
-  for (let pass = 0; pass < 2; pass += 1) {
-    const minimumPlotRatioWithLegendAndNavigator = visualHeight <= 180 ? 0.3 : 0.5;
-    const semanticBandsStarvePlot = viewport.plotAreaRatio < minimumPlotRatioWithLegendAndNavigator
-      && viewport.legend.visible
-      && viewport.navigator.enabled;
-    if (semanticBandsStarvePlot) {
-      suppressLegendForSpace = true;
-      adaptiveLayout = {
-        ...adaptiveLayout,
-        legend: { ...adaptiveLayout.legend, visible: false, position: 'none' },
-      };
-      viewport = resolveChartViewportWithAdaptiveLayout(input, adaptiveLayout);
-      continue;
+  let geometryStrategy = input.geometryStrategy ?? compatibilitySpatialStrategy(input);
+  let viewport = resolveChartViewportWithGeometryStrategy(input, geometryStrategy);
+  if (!input.geometryStrategy) {
+    const measuredStrategy = compatibilitySpatialStrategy({
+      ...input,
+      logicalSize: { width: viewport.safePlot.width, height: viewport.safePlot.height },
+    });
+    const shouldDowngrade = geometryStrategy.mode === 'regular'
+      && measuredStrategy.mode === 'compact';
+    if (shouldDowngrade) {
+      geometryStrategy = measuredStrategy;
+      viewport = resolveChartViewportWithGeometryStrategy(input, geometryStrategy);
     }
-    const measuredLayout = resolveFallbackAdaptiveLayout(
-      input,
-      visualWidth,
-      visualHeight,
-      viewport.safePlot.width * scale,
-      viewport.safePlot.height * scale,
-    );
-    const nextLayout = suppressLegendForSpace
-      ? {
-          ...measuredLayout,
-          legend: { ...measuredLayout.legend, visible: false, position: 'none' as const },
-        }
-      : measuredLayout;
-    const shouldDowngrade = adaptiveLayout.mode === 'regular'
-      ? nextLayout.mode !== 'regular'
-      : adaptiveLayout.mode === 'compact' && nextLayout.mode === 'micro';
-    if (!shouldDowngrade) return viewport;
-    adaptiveLayout = nextLayout;
-    viewport = resolveChartViewportWithAdaptiveLayout(input, adaptiveLayout);
   }
-
+  if (
+    !input.geometryStrategy
+    && geometryStrategy.legend.visible
+    && viewport.navigator.enabled
+    && viewport.plotAreaRatio < (
+      finitePositive(input.logicalSize.height, 240) * clamp(finitePositive(input.renderScale, 1), 0.05, 4) <= 180
+        ? 0.3
+        : 0.5
+    )
+  ) {
+    viewport = resolveChartViewportWithGeometryStrategy(input, {
+      ...geometryStrategy,
+      legend: { ...geometryStrategy.legend, visible: false, position: 'none' },
+    });
+  }
   return viewport;
 }

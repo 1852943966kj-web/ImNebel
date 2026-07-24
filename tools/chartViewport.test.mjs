@@ -1510,19 +1510,17 @@ expandedPortalComboFixture.categoryNavigation = {
 };
 const expandedPortalComboViewport = resolveChartViewport(expandedPortalComboFixture);
 assert.equal(expandedPortalComboViewport.navigator.enabled, true, '门户放大组合图必须保留横向滑动轴');
-assert.equal(expandedPortalComboViewport.legend.position, 'right', '宽扁 regular 图例必须转入右侧 gutter');
+assert.equal(expandedPortalComboViewport.legend.position, 'bottom', '宽扁 regular 图例必须保留在底部带');
 assert.equal(
   expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale <= 73,
   true,
   '右侧图例应按实际内容预算，不得为 24px 底部图例带预留超过 73px 视觉宽度',
 );
 assert.equal(
-    Math.abs(
-      expandedPortalComboViewport.navigator.option.bottom * expandedPortalComboFixture.renderScale
-      - 4,
-  ) < 0.01,
+    expandedPortalComboViewport.navigator.option.bottom * expandedPortalComboFixture.renderScale
+      >= expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale + 4,
   true,
-  '右侧图例不得继续占用底部带，navigator 只保留 4px 边缘',
+  '底部图例与 navigator 必须保留独立间隔',
 );
 assert.equal(
   expandedPortalComboViewport.safePlot.width > 0 && expandedPortalComboViewport.safePlot.height > 0,

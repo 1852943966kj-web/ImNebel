@@ -1,10 +1,8 @@
 import { buildResponsiveGaugeOption } from './gaugeDisplay';
-import {
-  MINIMUM_VISUAL_TEXT_FONT_SIZE,
-  resolveChartAdaptiveLayout,
-} from './chartAdaptiveLayout';
-import { resolveChartViewport } from './chartViewport';
+import { MINIMUM_CHART_FONT_SIZE, resolveChartGeometry } from './chartGeometry';
 import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
+
+const MINIMUM_VISUAL_TEXT_FONT_SIZE = 9;
 
 export type ChartMeasure = {
   field: string;
@@ -659,8 +657,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const showXAxisLabels = !isMiniTrend;
   const showVerticalValueAxisMinLabel = !visuallyCompact;
   const baseDataLabelFontSize = Math.max(
-    MINIMUM_VISUAL_TEXT_FONT_SIZE,
-    Number(labelToken?.fontSize) || MINIMUM_VISUAL_TEXT_FONT_SIZE,
+    MINIMUM_CHART_FONT_SIZE,
+    Number(labelToken?.fontSize) || MINIMUM_CHART_FONT_SIZE,
   );
   const dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
   const dataLabelTexts = seriesMeasures.flatMap((measure) => rows.map((row) => (
@@ -683,18 +681,22 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       : resolvedLabelPosition === 'inside' || resolvedLabelPosition === 'insideRight' || resolvedLabelPosition === 'bottom'
         ? 'inside'
         : 'above';
-  const viewport = resolveChartViewport({
+  const geometry = resolveChartGeometry({
     chartType: config.chartType,
-    seriesCount: seriesRoles.length,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
-    title: { visible: false, height: 0 },
-    legend: {
-      visible: legendRequested,
-      position: legendRequested ? 'bottom' : 'none',
-      height: legendRequested ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
-    },
-    axes: {
+    categories,
+    totalSeriesCount: seriesRoles.length,
+    barSeriesCount: seriesRoles.filter((role) => role.type === 'bar').length,
+    longestValueLabelWidth: estimatedLabelWidth,
+    viewportInput: {
+      title: { visible: false, height: 0 },
+      legend: {
+        visible: legendRequested,
+        position: legendRequested ? 'bottom' : 'none',
+        height: legendRequested ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
+      },
+      axes: {
       x: {
         visible: showCartesianAxis && showXAxisLabels,
         type: isHorizontal ? 'value' : 'category',
@@ -717,58 +719,38 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             fontSize: axisFontSize,
           }
         : undefined,
-    },
-    dataLabels: {
+      },
+      dataLabels: {
       visible: dataLabelsVisible,
       placement: viewportLabelPlacement,
       labels: dataLabelTexts,
       fontSize: dataLabelFontSize,
       laneCount: isHorizontal ? Math.max(1, seriesRoles.length) : 4,
       distance: isHorizontal ? 4 : 0,
-      minimumFontSize: MINIMUM_VISUAL_TEXT_FONT_SIZE / renderScale,
+        minimumFontSize: MINIMUM_CHART_FONT_SIZE / renderScale,
       textBorderWidth: isHorizontal ? 2 : 0,
-    },
-    topOverlay: {
+      },
+      topOverlay: {
       visible: Number(input.viewportTopInset) > 0,
       height: Math.max(0, Number(input.viewportTopInset) || 0),
-    },
-    categoryNavigation: {
+      },
+      categoryNavigation: {
       categoryCount: rows.length,
       seriesCount: seriesRoles.length,
       longestCategoryWidth,
       longestValueLabelWidth: estimatedLabelWidth,
       labelHeight: estimatedLabelHeight,
+      },
     },
   });
+  const viewport = geometry.viewport;
   const showLegend = viewport.legend.visible;
-  const valueSplitNumber = viewport.mode === 'regular'
-    ? 5
-    : viewport.mode === 'compact'
-      ? 3
-      : 2;
-  const showValueAxisLabels = viewport.mode !== 'micro';
-  const showAxisNames = viewport.mode === 'regular';
+  const valueSplitNumber = geometry.strategy.axis.valueSplitNumber;
+  const showValueAxisLabels = geometry.strategy.axis.reserveOutsideLabels;
+  const showAxisNames = geometry.strategy.axis.showNames;
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || rows.length);
   const barSeriesCount = Math.max(1, seriesRoles.filter((role) => role.type === 'bar').length);
-  const adaptive = resolveChartAdaptiveLayout({
-    chartType: config.chartType,
-    categoryAxis: isHorizontal ? 'y' : 'x',
-    visualWidth: size.width * renderScale,
-    visualHeight: size.height * renderScale,
-    plotWidth: viewport.safePlot.width * renderScale,
-    plotHeight: viewport.safePlot.height * renderScale,
-    categoryCount: rows.length,
-    seriesCount: seriesRoles.length,
-    longestCategoryWidth: longestCategoryWidth * renderScale,
-    longestValueLabelWidth: estimatedLabelWidth * renderScale,
-  });
-  const categoryPlotSpan = isHorizontal ? viewport.safePlot.height : viewport.safePlot.width;
-  const slotWidth = categoryPlotSpan / visibleCategoryCount;
-  const groupWidth = slotWidth * adaptive.bar.targetOccupancy;
-  const automaticBarMaxWidth = Math.max(
-    adaptive.bar.minimumWidth,
-    groupWidth / barSeriesCount,
-  );
+  const automaticBarMaxWidth = geometry.bar.barMaxWidth;
   const rawConfiguredBarMaxWidth = config.barWidthMode === 'fixed'
     ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
     : undefined;
@@ -1191,35 +1173,39 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     ),
     renderScale,
   );
-  const viewport = resolveChartViewport({
+  const viewport = resolveChartGeometry({
     chartType: config.chartType,
-    seriesCount: 1,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
-    title: { visible: false, height: 0 },
-    legend: { visible: false, position: 'none', height: 0 },
-    axes: {
-      x: { visible: true, type: 'value', labels: numericAxisLabels(xValues), fontSize: axisFontSize },
-      yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, [yMeasure]), fontSize: axisFontSize },
+    categories: [],
+    totalSeriesCount: 1,
+    barSeriesCount: 0,
+    viewportInput: {
+      title: { visible: false, height: 0 },
+      legend: { visible: false, position: 'none', height: 0 },
+      axes: {
+        x: { visible: true, type: 'value', labels: numericAxisLabels(xValues), fontSize: axisFontSize },
+        yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, [yMeasure]), fontSize: axisFontSize },
+      },
+      dataLabels: {
+        visible: scatterDataLabelsVisible,
+        placement: 'inside',
+        labels: !scatterDataLabelsVisible
+          ? []
+          : rows.map((row) => formatOptionalMeasureValue(
+              readValue(row, yMeasure),
+              yMeasure,
+              input.formatValue || formatMeasureValue,
+            )),
+        fontSize: dataLabelFontSize,
+        laneCount: 1,
+      },
+      topOverlay: {
+        visible: Number(input.viewportTopInset) > 0,
+        height: Math.max(0, Number(input.viewportTopInset) || 0),
+      },
     },
-    dataLabels: {
-      visible: scatterDataLabelsVisible,
-      placement: 'inside',
-      labels: !scatterDataLabelsVisible
-        ? []
-        : rows.map((row) => formatOptionalMeasureValue(
-            readValue(row, yMeasure),
-            yMeasure,
-            input.formatValue || formatMeasureValue,
-          )),
-      fontSize: dataLabelFontSize,
-      laneCount: 1,
-    },
-    topOverlay: {
-      visible: Number(input.viewportTopInset) > 0,
-      height: Math.max(0, Number(input.viewportTopInset) || 0),
-    },
-  });
+  }).viewport;
   return {
     backgroundColor: input.renderTokens?.surface?.plot,
     title: { show: false },
