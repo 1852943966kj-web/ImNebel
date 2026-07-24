@@ -100,6 +100,10 @@ try {
       textColors: {
         primary: runtime.tokens.text.primary,
         secondary: runtime.tokens.text.secondary,
+        muted: runtime.tokens.text.muted,
+        metricLabel: runtime.tokens.metric.labelColor,
+        legend: runtime.tokens.chart.legend.color,
+        legendInactive: runtime.tokens.chart.legend.inactiveColor,
         positive: runtime.tokens.state.positive,
         warning: runtime.tokens.state.warning,
         negative: runtime.tokens.state.negative,
@@ -108,14 +112,14 @@ try {
     });
 
     assert.equal(result.sampledPixelCount, result.width * result.height);
-    for (const [name, measurement] of Object.entries(result.measurements)) {
-      assert.equal(
-        measurement.belowThresholdCount,
-        0,
-        `business-mist ${name} text falls below 4.5:1; minimum=${measurement.minimumContrast.toFixed(3)}`,
-      );
-      assert.equal(measurement.minimumContrast >= 4.5, true);
-    }
+    const failures = Object.entries(result.measurements)
+      .filter(([, measurement]) => measurement.belowThresholdCount > 0 || measurement.minimumContrast < 4.5)
+      .map(([name, measurement]) => ({
+        name,
+        minimumContrast: Number(measurement.minimumContrast.toFixed(3)),
+        belowThresholdCount: measurement.belowThresholdCount,
+      }));
+    assert.deepEqual(failures, [], `business-mist text contrast failures: ${JSON.stringify(failures)}`);
     console.log(`business surface contrast tests passed (${result.width}x${result.height})`, result.measurements);
   } finally {
     await browser.close();

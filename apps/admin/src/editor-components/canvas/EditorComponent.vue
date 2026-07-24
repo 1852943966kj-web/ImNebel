@@ -43,6 +43,7 @@ import {
   resolveDashboardComponentSurface,
   type DashboardThemeRuntime,
 } from "@shared/dashboardThemes";
+import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
 
 // ---- 组件映射 ----
 const COMPONENT_MAP: Record<string, () => Promise<Component>> = {
@@ -120,7 +121,7 @@ const componentStyle = computed(() => {
   const tokens = theme.tokens;
   const surface = resolveDashboardComponentSurface({
     componentKind: el.innerType,
-    chartType: el.viewConfig?.chartSpec?.chartType || el.viewConfig?.chartType,
+    chartType: resolveDashboardChartType({ innerType: el.innerType, viewConfig: el.viewConfig }),
     themeRuntime: theme,
     dashboardVisualOverrides: componentVisualOverrides.value,
     borderStyle: el.style.borderStyle || "solid",

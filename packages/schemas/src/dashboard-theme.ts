@@ -435,7 +435,7 @@ const BUSINESS_MIST_TOKENS: DashboardRenderTokens = {
     titleColor: '#14314A',
   },
   surface: { component: 'rgba(255, 255, 255, 0.82)', plot: 'transparent', tint: 'rgba(236, 249, 252, 0.86)' },
-  text: { primary: '#14314A', secondary: '#385064', muted: '#4B6274' },
+  text: { primary: '#14314A', secondary: '#385064', muted: '#385064' },
   border: { subtle: 'rgba(80, 160, 188, 0.22)', divider: 'rgba(121, 169, 190, 0.16)' },
   spacing: { compact: 12, normal: 20, roomy: 24 },
   metric: { itemGap: 12, divider: 'rgba(121, 169, 190, 0.14)', unitRatio: 0.44, valueColor: '#14314A', labelColor: '#385064' },
@@ -453,7 +453,7 @@ const BUSINESS_MIST_TOKENS: DashboardRenderTokens = {
     },
     line: { width: 2, glow: 'transparent', areaOpacity: 0.05, symbolSize: 5 },
     label: { color: '#14314A', fontSize: 11 },
-    legend: { color: '#385064', inactiveColor: '#627888', itemWidth: 12, itemHeight: 8 },
+    legend: { color: '#14314A', inactiveColor: '#385064', itemWidth: 12, itemHeight: 8 },
   },
   table: {
     headerBackground: 'rgba(236, 249, 252, 0.9)',

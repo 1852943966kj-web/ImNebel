@@ -290,6 +290,7 @@ import { resolveChartLabelVisibility } from "@shared/chartRuntimeOption";
 import { dashboardFilterValueKey } from "@shared/dashboardFilterLinkage";
 import { formatDashboardValue, resolveMetricDisplayParts } from "@shared/dashboardValueFormat";
 import { resolveDashboardComponentRenderState } from "@shared/dashboardVisualState";
+import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
 import { createRenderMetrics } from "@shared/renderMetrics";
 import {
   resolvePortalFilterChips,
@@ -1216,7 +1217,10 @@ function chartTitle(comp: EditorComponent) {
 }
 
 function chartType(comp: EditorComponent) {
-  return comp.viewConfig?.chartType || (comp.innerType === "metricCard" ? "metricCard" : "bar");
+  return resolveDashboardChartType({
+    innerType: comp.innerType,
+    viewConfig: comp.viewConfig,
+  });
 }
 
 function isTableChart(comp: EditorComponent) {

@@ -227,11 +227,11 @@ assert.match(
 );
 assert.match(
   sources.editorComponent,
-  /resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: el\.innerType,[\s\S]*?chartType: el\.viewConfig\?\.(?:chartSpec\?\.chartType|chartType)/,
+  /resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: el\.innerType,[\s\S]*?chartType: resolveDashboardChartType\(\{\s*innerType: el\.innerType,\s*viewConfig: el\.viewConfig\s*\}\)/,
   'Dashboard editor widgets must pass the semantic chart type to the shared surface policy',
 );
 assert.equal(
-  [...sources.renderer.matchAll(/resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: comp\.innerType,[\s\S]*?chartType: comp\.viewConfig\?\.(?:chartSpec\?\.chartType|chartType)/g)].length,
+  [...sources.renderer.matchAll(/resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: comp\.innerType,[\s\S]*?chartType: resolveDashboardChartType\(\{\s*innerType: comp\.innerType,\s*viewConfig: comp\.viewConfig\s*\}\)/g)].length,
   2,
   'Dashboard canvas fixed and adaptive widgets must both pass the semantic chart type',
 );
@@ -239,6 +239,11 @@ assert.match(
   sources.portal,
   /resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: comp\.innerType,[\s\S]*?chartType: chartType\(comp\)/,
   'Portal widgets must pass the semantic chart type to the shared surface policy',
+);
+assert.match(
+  sources.portal,
+  /function chartType\(comp: EditorComponent\)[\s\S]*?return resolveDashboardChartType\(\{[\s\S]*?innerType: comp\.innerType,[\s\S]*?viewConfig: comp\.viewConfig/,
+  'Portal chart semantics must use the shared snapshot/canonical/legacy precedence contract',
 );
 assert.match(
   sources.portal,
