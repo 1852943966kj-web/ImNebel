@@ -1932,30 +1932,57 @@ const scaledTinyRightMeasures = Array.from({ length: 6 }, (_, index) => ({
   decimalPlaces: 2,
   unitSuffix: '万元',
 }));
-const scaledTinyRightOption = buildAxisChartOption({
+const scaledTinyRightRows = Array.from({ length: 21 }, (_, rowIndex) => ({
+  category: `类目-${rowIndex + 1}`,
+  ...Object.fromEntries(scaledTinyRightMeasures.map((measure, seriesIndex) => [
+    measure.field,
+    99_999_999 - seriesIndex * 1_111_111 - rowIndex,
+  ])),
+}));
+const scaledTinyRightOption = (size, renderScale) => buildAxisChartOption({
   config: normalizeChartViewConfig({
     chartType: 'horizontalBar',
     xField: ['category'],
     yFields: scaledTinyRightMeasures,
     labelPosition: 'right',
   }),
-  rows: Array.from({ length: 21 }, (_, rowIndex) => ({
-    category: `类目-${rowIndex + 1}`,
-    ...Object.fromEntries(scaledTinyRightMeasures.map((measure, seriesIndex) => [
-      measure.field,
-      99_999_999 - seriesIndex * 1_111_111 - rowIndex,
-    ])),
-  })),
-  size: { width: 200, height: 200 },
-  renderScale: 0.5,
+  rows: scaledTinyRightRows,
+  size,
+  renderScale,
 });
-assert.equal(scaledTinyRightOption.xAxis.show, false, '视觉 100x100 核心值模式必须隐藏 x 轴装饰');
-assert.equal(scaledTinyRightOption.yAxis.show, false, '视觉 100x100 核心值模式必须隐藏 y 轴装饰');
+const scaledTinyRightOptions = [
+  scaledTinyRightOption({ width: 200, height: 200 }, 0.5),
+  scaledTinyRightOption({ width: 207, height: 207 }, 0.485),
+  scaledTinyRightOption({ width: 208, height: 208 }, 0.485),
+];
+const scaledTinyRightVisibleCounts = scaledTinyRightOptions.map((option) => (
+  option.series.filter((series) => series.label.show === true).length
+));
+assert.deepEqual(
+  scaledTinyRightVisibleCounts,
+  [6, 6, 6],
+  '视觉尺寸跨过核心优先阈值时，容器增大不得让六个 right 核心值从可见退化为全隐藏',
+);
+for (const option of scaledTinyRightOptions) {
+  assert.equal(option.xAxis.show, false, '核心值 policy 必须统一隐藏 x 轴装饰');
+  assert.equal(option.yAxis.show, false, '核心值 policy 必须统一隐藏 y 轴装饰');
+  assert.equal(option.legend.show, false, '核心值 policy 必须统一隐藏 legend 装饰');
+}
+const [smallestScaledTinyRightOption] = scaledTinyRightOptions;
 assert.equal(
-  scaledTinyRightOption.series.every((series) => series.label.show === true),
+  smallestScaledTinyRightOption.series.every((series) => series.label.show === true),
   true,
   '视觉 100x100 核心值模式必须保留全部 right 标签',
 );
+const restoredScaledRightOption = scaledTinyRightOption({ width: 400, height: 240 }, 1);
+assert.equal(
+  restoredScaledRightOption.series.filter((series) => series.label.show === true).length,
+  6,
+  '几何可行后退出核心值 policy 也必须保留六个标签',
+);
+assert.equal(restoredScaledRightOption.xAxis.show, true, '几何可行后必须恢复 x 轴');
+assert.equal(restoredScaledRightOption.yAxis.show, true, '几何可行后必须恢复 y 轴');
+assert.notEqual(restoredScaledRightOption.legend.show, false, '几何可行后必须恢复 legend');
 
 for (const renderScale of [0.05, 0.1, 0.2]) {
   const option = buildAxisChartOption({

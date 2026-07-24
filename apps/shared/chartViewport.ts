@@ -3,6 +3,7 @@ import {
   type CategoryNavigator,
   type CategoryNavigatorInput,
 } from './categoryNavigator';
+const CORE_LABEL_PRIORITY_VISUAL_LIMIT = 100.5;
 export type ChartViewportMode = 'regular' | 'compact' | 'micro';
 
 export type ChartViewportGeometryStrategy = {
@@ -47,7 +48,7 @@ export type AxisVisibilityContract = {
 
 export type ChartViewportDataLabels = {
   visible: boolean;
-  placement: 'above' | 'inside' | 'right';
+  placement: 'above' | 'auto' | 'inside' | 'right';
   labels: string[];
   fontSize: number;
   laneCount: number;
@@ -80,6 +81,7 @@ export type ChartViewportInput = {
 };
 
 export type ChartViewport = {
+  prioritizeCoreLabels: boolean;
   grid: {
     top: number;
     right: number;
@@ -679,9 +681,9 @@ function resolveHorizontalBarVerticalSlotLayout(input: {
   axisGap: number;
   categoryFontSize: number;
   minimumCategorySpan: number;
+  denseLabelPacking: boolean;
 }): HorizontalBarVerticalSlotLayout {
-  const denseMicro = input.visualWidth <= 100.5;
-  const minimumPlotWidth = denseMicro
+  const minimumPlotWidth = input.denseLabelPacking
     ? Math.min(input.visualWidth, Math.max(8, input.visualWidth * 0.08))
     : Math.min(input.visualWidth * 0.5, Math.max(8, input.visualWidth * 0.08));
   const maximumInsets = Math.max(0, input.visualWidth - minimumPlotWidth);
@@ -711,9 +713,9 @@ function resolveHorizontalBarVerticalSlotLayout(input: {
         const rightLabelBand = Math.min(metrics.reserve, Math.max(0, flexibleBudget - left));
         const contentWidth = Math.max(
           1,
-          rightLabelBand - metrics.distance - (denseMicro ? 0 : metrics.measurementSafety),
+          rightLabelBand - metrics.distance - (input.denseLabelPacking ? 0 : metrics.measurementSafety),
         );
-        const columnGap = denseMicro ? 0 : Math.max(0.6, fontSize * 0.1);
+        const columnGap = input.denseLabelPacking ? 0 : Math.max(0.6, fontSize * 0.1);
         const rightTextMaxWidth = Math.max(
           1,
           (contentWidth - Math.max(0, columnCount - 1) * columnGap) / columnCount,
@@ -723,7 +725,7 @@ function resolveHorizontalBarVerticalSlotLayout(input: {
         const dataLabelLineCount = dataIndex.maximumLineCount(rightTextMaxWidth);
         const lineHeight = fontSize;
         const blockHeight = Math.max(lineHeight, dataLabelLineCount * lineHeight + textBorderWidth);
-        const laneGap = denseMicro ? 0 : Math.max(0.6, fontSize * 0.1);
+        const laneGap = input.denseLabelPacking ? 0 : Math.max(0.6, fontSize * 0.1);
         const laneStep = blockHeight + laneGap;
         const rowCount = Math.ceil(laneCount / columnCount);
         const lanesHeight = rowCount * blockHeight + Math.max(0, rowCount - 1) * laneGap;
@@ -784,6 +786,7 @@ function resolveHorizontalBarVerticalSlotLayout(input: {
 function resolveChartViewportWithGeometryStrategy(
   input: ChartViewportInput,
   geometryStrategy: ChartViewportGeometryStrategy,
+  policy: { prioritizeCoreLabels: boolean; denseLabelPacking: boolean },
 ): ChartViewport {
   const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
   const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
@@ -798,10 +801,7 @@ function resolveChartViewportWithGeometryStrategy(
   );
   const compact = mode !== 'regular';
   const isHorizontalBar = input.chartType === 'horizontalBar';
-  const prioritizeCoreLabels = isHorizontalBar
-    && input.dataLabels.visible
-    && visualWidth <= 100.5
-    && visualHeight <= 100.5;
+  const { prioritizeCoreLabels, denseLabelPacking } = policy;
   const preferredEdge = prioritizeCoreLabels ? 0 : compact ? 4 : 8;
   const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
   const axisGap = compact ? 4 : 6;
@@ -955,6 +955,7 @@ function resolveChartViewportWithGeometryStrategy(
       axisGap,
       categoryFontSize: leftAxisFontSize,
       minimumCategorySpan: geometryStrategy.navigator.minimumCategorySpan,
+      denseLabelPacking,
     });
     const withoutNavigator = resolveRightSlots(0);
     const previewNavigator = buildNavigator(
@@ -1089,6 +1090,7 @@ function resolveChartViewportWithGeometryStrategy(
   const safeBottom = Math.max(grid.top, height - grid.bottom);
 
   return {
+    prioritizeCoreLabels,
     grid,
     axes: {
       x: {
@@ -1177,5 +1179,49 @@ function resolveChartViewportWithGeometryStrategy(
 
 export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
   assertViewportTextMeasurementContract(input);
-  return resolveChartViewportWithGeometryStrategy(input, input.geometryStrategy);
+  const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
+  const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
+  const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
+  const denseLabelPacking = input.chartType === 'horizontalBar'
+    && input.dataLabels.visible
+    && width * scale <= CORE_LABEL_PRIORITY_VISUAL_LIMIT
+    && height * scale <= CORE_LABEL_PRIORITY_VISUAL_LIMIT;
+  const baseline = resolveChartViewportWithGeometryStrategy(
+    input,
+    input.geometryStrategy,
+    { prioritizeCoreLabels: false, denseLabelPacking },
+  );
+  const seriesCount = Math.max(
+    1,
+    Math.trunc(finitePositive(input.seriesCount, input.dataLabels.laneCount)),
+  );
+  const explicitRightLabels = input.dataLabels.visible
+    && input.dataLabels.placement === 'right';
+  const denseCorePriorityCandidate = denseLabelPacking
+    && (
+      (explicitRightLabels && seriesCount >= 6)
+      || (input.dataLabels.placement === 'auto' && seriesCount === 1)
+    );
+  if (!denseCorePriorityCandidate
+    && !(explicitRightLabels && baseline.dataLabels.layoutFeasible === false)) {
+    return baseline;
+  }
+  const prioritized = resolveChartViewportWithGeometryStrategy(
+    {
+      ...input,
+      legend: { ...input.legend, visible: false, position: 'none', height: 0 },
+      axes: {
+        x: { ...input.axes.x, visible: false },
+        yLeft: { ...input.axes.yLeft, visible: false },
+        ...(input.axes.yRight
+          ? { yRight: { ...input.axes.yRight, visible: false } }
+          : {}),
+      },
+    },
+    input.geometryStrategy,
+    { prioritizeCoreLabels: true, denseLabelPacking: true },
+  );
+  return explicitRightLabels && prioritized.dataLabels.layoutFeasible === false
+    ? baseline
+    : prioritized;
 }

@@ -28,12 +28,13 @@ function rightLabelViewport({
   labels,
   axesVisible = true,
   textBorderWidth = 2,
+  renderScale = 1,
   categories = Array.from({ length: categoryCount }, (_, index) => `类目-${index + 1}`),
 }) {
   return resolveChartGeometry({
     chartType: 'horizontalBar',
     logicalSize: { width, height },
-    renderScale: 1,
+    renderScale,
     categories,
     totalSeriesCount: laneCount,
     barSeriesCount: laneCount,
@@ -103,7 +104,26 @@ test('right-label solver keeps six-series micro values visible and reserves acce
     laneCount: 6,
     labels: longLabels,
   });
+  const scaledBelowPriorityBoundary = rightLabelViewport({
+    width: 207,
+    height: 207,
+    renderScale: 0.485,
+    categoryCount: 21,
+    laneCount: 6,
+    labels: longLabels,
+    textBorderWidth: 0,
+  });
+  const scaledAbovePriorityBoundary = rightLabelViewport({
+    width: 208,
+    height: 208,
+    renderScale: 0.485,
+    categoryCount: 21,
+    laneCount: 6,
+    labels: longLabels,
+    textBorderWidth: 0,
+  });
 
+  assert.equal(sixSeriesMicro.prioritizeCoreLabels, true);
   assert.equal(sixSeriesMicro.dataLabels.layoutFeasible, true);
   assert.equal(sixSeriesMicro.dataLabels.visibilityMode, 'visible');
   assert.equal(
@@ -115,6 +135,7 @@ test('right-label solver keeps six-series micro values visible and reserves acce
   assert.equal(sixSeriesMicro.dataLabels.laneColumnOffsets.length, 6);
   assert.equal(physicallyInfeasible.dataLabels.layoutFeasible, false);
   assert.equal(physicallyInfeasible.dataLabels.visibilityMode, 'accessibleMicro');
+  assert.equal(physicallyInfeasible.prioritizeCoreLabels, false);
   assert.deepEqual(physicallyInfeasible.dataLabels.laneOffsets, [], '不可行状态不得返回已知越界 lane');
   assert.deepEqual(physicallyInfeasible.dataLabels.laneColumnOffsets, [], '不可行状态不得返回伪造列坐标');
   assert.equal(fiveSeriesFeasible.dataLabels.layoutFeasible, true);
@@ -123,6 +144,15 @@ test('right-label solver keeps six-series micro values visible and reserves acce
   assert.equal(restoredSixSeries.dataLabels.layoutFeasible, true);
   assert.equal(restoredSixSeries.dataLabels.visibilityMode, 'visible');
   assert.equal(restoredSixSeries.dataLabels.laneOffsets.length, 6);
+  assert.equal(restoredSixSeries.prioritizeCoreLabels, false);
+  assert.equal(scaledBelowPriorityBoundary.prioritizeCoreLabels, true);
+  assert.equal(scaledBelowPriorityBoundary.dataLabels.layoutFeasible, true);
+  assert.equal(
+    scaledAbovePriorityBoundary.prioritizeCoreLabels,
+    true,
+    '越过微型阈值后，装饰布局仍不可行时必须继续优先核心值',
+  );
+  assert.equal(scaledAbovePriorityBoundary.dataLabels.layoutFeasible, true);
 });
 
 test('dense right-label search uses bounded monotonic evaluations and one character-measurement prepass', () => {
