@@ -939,7 +939,7 @@ function resolveChartViewportWithGeometryStrategy(
           categoryCount: navigationCategoryCount,
           plotWidth: resolvedPlotWidth,
           plotHeight: plotVisualHeight,
-          longestValueLabelWidth: navigation.longestValueLabelWidth * scale,
+          longestValueLabelWidth: navigation.longestValueLabelWidth,
           minimumCategorySpan,
           leftBoundaryClearance,
           rightBoundaryClearance,

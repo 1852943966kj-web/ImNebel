@@ -65,6 +65,33 @@ const { buildChartPresentationResult } = await import(
   pathToFileURL(fileURLToPath(presentationOutfile)).href
 );
 
+const deterministicSeriesIdOption = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [
+      { id: 'business-unique', field: 'revenue', aggregation: 'SUM' },
+      { id: 'business-duplicate', field: 'cost', aggregation: 'SUM' },
+      { id: 'business-duplicate', field: 'margin', aggregation: 'SUM' },
+      { field: 'profit', aggregation: 'SUM' },
+      { field: 'profit', aggregation: 'SUM' },
+    ],
+  },
+  rows: [{ category: '华东', revenue: 100, cost: 80, margin: 20, profit: 20 }],
+  size: { width: 500, height: 320 },
+});
+assert.deepEqual(
+  deterministicSeriesIdOption.series.map((series) => series.id),
+  [
+    'measure:business-unique',
+    'measure:duplicate:business-duplicate',
+    'measure:duplicate:business-duplicate:2',
+    'measure:fallback:profit:SUM:value',
+    'measure:fallback:profit:SUM:value:2',
+  ],
+  '唯一业务 id 必须优先保留，重复或缺失 id 必须进入确定且无覆盖的 fallback 命名空间',
+);
+
 for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
   const normalizedEmptyPercent = normalizeChartViewConfig({
     chartType: 'bar',
@@ -2047,5 +2074,93 @@ for (const chartType of ['scatter', 'bubble']) {
   assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
   assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);
 }
+
+function visualScaleSnapshot(option, chartType, renderScale) {
+  const categoryAxis = chartType === 'horizontalBar' ? option.yAxis : option.xAxis;
+  const navigator = option.dataZoom?.[0];
+  return {
+    mode: option.__dashboardAdaptiveMode,
+    categoryAxisVisible: categoryAxis.show !== false,
+    categoryLabelsVisible: categoryAxis.axisLabel.show !== false,
+    navigatorOrientation: navigator?.orient ?? 'none',
+    navigatorVisibleCount: navigator
+      ? Number(navigator.endValue) - Number(navigator.startValue) + 1
+      : chartType === 'horizontalBar'
+        ? option.yAxis.data.length
+        : option.xAxis.data.length,
+    axisFont: Number(categoryAxis.axisLabel.fontSize) * renderScale,
+    axisWidth: Number(categoryAxis.axisLabel.width) * renderScale,
+    grid: Object.fromEntries(
+      ['top', 'right', 'bottom', 'left'].map((edge) => [edge, Number(option.grid[edge]) * renderScale]),
+    ),
+  };
+}
+
+const scaleInvariantRows = (longCategories) => Array.from({ length: 36 }, (_, index) => ({
+  category: longCategories
+    ? `第${index + 1}个超长业务分类标签用于验证视觉宽度`
+    : `分类${index + 1}`,
+  value: 100_000 + index * 1_337,
+}));
+const renderScaleMatrix = [0.05, 0.5, 1, 2, 4];
+const scaleInvariantMatrix = [];
+const scaleInvariantFailures = [];
+for (const chartType of ['bar', 'horizontalBar']) {
+  for (const longCategories of [false, true]) {
+    const snapshots = renderScaleMatrix.map((renderScale) => {
+      const option = buildAxisChartOption({
+        config: normalizeChartViewConfig({
+          chartType,
+          xField: ['category'],
+          yFields: [{ field: 'value', aggregation: 'SUM' }],
+        }),
+        rows: scaleInvariantRows(longCategories),
+        size: { width: 400 / renderScale, height: 240 / renderScale },
+        renderScale,
+      });
+      return {
+        scale: renderScale,
+        ...visualScaleSnapshot(option, chartType, renderScale),
+      };
+    });
+    scaleInvariantMatrix.push({ chartType, categories: longCategories ? 'long' : 'short', snapshots });
+    const baseline = snapshots.find(({ scale }) => scale === 1);
+    for (const snapshot of snapshots) {
+      for (const field of [
+        'mode',
+        'categoryAxisVisible',
+        'categoryLabelsVisible',
+        'navigatorOrientation',
+        'navigatorVisibleCount',
+      ]) {
+        if (snapshot[field] !== baseline[field]) {
+          scaleInvariantFailures.push(
+            `${chartType}/${longCategories ? 'long' : 'short'} scale=${snapshot.scale} ${field}: ${snapshot[field]} != ${baseline[field]}`,
+          );
+        }
+      }
+      for (const [field, actual, expected] of [
+        ['axisFont', snapshot.axisFont, baseline.axisFont],
+        ['axisWidth', snapshot.axisWidth, baseline.axisWidth],
+        ...['top', 'right', 'bottom', 'left'].map((edge) => [
+          `grid.${edge}`,
+          snapshot.grid[edge],
+          baseline.grid[edge],
+        ]),
+      ]) {
+        if (Math.abs(actual - expected) > 1) {
+          scaleInvariantFailures.push(
+            `${chartType}/${longCategories ? 'long' : 'short'} scale=${snapshot.scale} ${field}: ${actual} != ${expected}`,
+          );
+        }
+      }
+    }
+  }
+}
+assert.equal(
+  scaleInvariantFailures.length,
+  0,
+  `相同视觉尺寸的图表几何与策略必须与 renderScale 无关:\n${scaleInvariantFailures.join('\n')}\n${JSON.stringify(scaleInvariantMatrix, null, 2)}`,
+);
 
 console.log('chartConfig tests passed');

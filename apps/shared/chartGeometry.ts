@@ -176,11 +176,68 @@ function splitForcedLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/);
 }
 
+const combiningMarkPattern = /^\p{M}$/u;
+const extendedPictographicPattern = /^\p{Extended_Pictographic}$/u;
+
+function graphemeCodePoint(value: string): number {
+  return value.codePointAt(0) ?? 0;
+}
+
+function isRegionalIndicator(value: string): boolean {
+  const codePoint = graphemeCodePoint(value);
+  return codePoint >= 0x1F1E6 && codePoint <= 0x1F1FF;
+}
+
+function isGraphemeExtension(value: string): boolean {
+  const codePoint = graphemeCodePoint(value);
+  return combiningMarkPattern.test(value)
+    || codePoint === 0x200C
+    || (codePoint >= 0xFE00 && codePoint <= 0xFE0F)
+    || (codePoint >= 0xE0100 && codePoint <= 0xE01EF)
+    || (codePoint >= 0x1F3FB && codePoint <= 0x1F3FF)
+    || (codePoint >= 0xE0020 && codePoint <= 0xE007F);
+}
+
+function fallbackGraphemes(text: string): string[] {
+  const codePoints = Array.from(text);
+  const clusters: string[] = [];
+  let regionalIndicatorRun = 0;
+  for (const value of codePoints) {
+    const current = clusters[clusters.length - 1];
+    if (!current) {
+      clusters.push(value);
+      regionalIndicatorRun = isRegionalIndicator(value) ? 1 : 0;
+      continue;
+    }
+    const currentCodePoints = Array.from(current);
+    const previous = currentCodePoints[currentCodePoints.length - 1];
+    const joinsRegionalPair = isRegionalIndicator(value)
+      && isRegionalIndicator(previous)
+      && regionalIndicatorRun % 2 === 1;
+    const joinsEmojiSequence = previous === '\u200D'
+      && extendedPictographicPattern.test(value)
+      && currentCodePoints.slice(0, -1).some((part) => extendedPictographicPattern.test(part));
+    const joinsCurrent = value === '\u200D'
+      || isGraphemeExtension(value)
+      || joinsRegionalPair
+      || joinsEmojiSequence;
+    if (joinsCurrent) {
+      clusters[clusters.length - 1] += value;
+    } else {
+      clusters.push(value);
+    }
+    regionalIndicatorRun = isRegionalIndicator(value)
+      ? regionalIndicatorRun + 1
+      : 0;
+  }
+  return clusters;
+}
+
 function splitGraphemes(text: string): string[] {
   if (!text) return [];
   return graphemeSegmenter
     ? [...graphemeSegmenter.segment(text)].map((part) => part.segment)
-    : [...text];
+    : fallbackGraphemes(text);
 }
 
 function cachedTextWidth(
@@ -342,8 +399,8 @@ function defaultViewportInput(
       categoryCount: categories.length,
       seriesCount: input.totalSeriesCount,
       longestCategoryWidth: categoryMetrics.longestWidth,
-      longestValueLabelWidth: input.longestValueLabelWidth,
-      labelHeight: input.axisFontSize,
+      longestValueLabelWidth: input.longestValueLabelWidth * input.renderScale,
+      labelHeight: Math.max(MINIMUM_CHART_FONT_SIZE, input.axisFontSize * input.renderScale),
     },
   };
 }
@@ -371,7 +428,7 @@ function resolveStrategy(
   );
   const horizontalCategoryLineCount = Math.max(
     1,
-    Math.ceil(categoryMetrics.longestWidth * scale / Math.max(1, horizontalCategoryTextWidth)),
+    Math.ceil(categoryMetrics.longestWidth / Math.max(1, horizontalCategoryTextWidth)),
   );
   const horizontalCategoryTextHeight = horizontalCategoryLineCount * visualAxisFontSize * 1.18;
   const horizontalValueTextWidth = Math.max(visualDataLabelFontSize * 2, canvasWidth * 0.35);
@@ -385,7 +442,7 @@ function resolveStrategy(
     + Math.max(0, totalSeriesCount - 1) * horizontalLabelLaneGap;
   const minimumCategorySpan = categoryAxis === 'x'
     ? clamp(
-        Math.ceil(Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth) * scale) + 8,
+        Math.ceil(Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth * scale)) + 8,
         48,
         96,
       )
@@ -463,9 +520,17 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
   const normalizedInput = normalizeInput(input);
   const viewportInput = input.viewportInput || {};
   const explicitRightLabels = viewportInput.dataLabels?.placement === 'right';
+  const visualAxisFontSize = Math.max(
+    MINIMUM_CHART_FONT_SIZE,
+    normalizedInput.axisFontSize * normalizedInput.renderScale,
+  );
+  const visualDataLabelFontSize = Math.max(
+    MINIMUM_CHART_FONT_SIZE,
+    normalizedInput.dataLabelFontSize * normalizedInput.renderScale,
+  );
   const categoryMetrics = measureCategoryMetrics(
     normalizedInput.categories,
-    normalizedInput.axisFontSize,
+    visualAxisFontSize,
     input.measureText ?? measureChartText,
     normalizedInput.fontFamily,
   );
@@ -510,14 +575,18 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
       categoryCount: normalizedInput.sourceCategoryCount,
       seriesCount: Math.max(1, nonNegativeInteger(categoryNavigation?.seriesCount, normalizedInput.totalSeriesCount)),
       longestCategoryWidth: Math.max(0, finite(categoryNavigation?.longestCategoryWidth, categoryMetrics.longestWidth)),
-      longestValueLabelWidth: Math.max(0, finite(categoryNavigation?.longestValueLabelWidth, normalizedInput.longestValueLabelWidth)),
-      labelHeight: Math.max(0, finite(categoryNavigation?.labelHeight, strategy.text.axisFontSize)),
+      longestValueLabelWidth: Math.max(
+        0,
+        finite(
+          categoryNavigation?.longestValueLabelWidth,
+          normalizedInput.longestValueLabelWidth * normalizedInput.renderScale,
+        ),
+      ),
+      labelHeight: Math.max(0, finite(categoryNavigation?.labelHeight, visualAxisFontSize)),
     },
     geometryStrategy: strategy,
   };
   const measureText = input.measureText ?? measureChartText;
-  const visualAxisFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, strategy.text.axisFontSize * normalizedInput.renderScale);
-  const visualDataLabelFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, strategy.text.labelFontSize * normalizedInput.renderScale);
   if (spatialInput.axes.x.visible) {
     spatialInput.axes.x.measurements = measureViewportText(
       spatialInput.axes.x.labels,

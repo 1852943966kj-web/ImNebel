@@ -249,6 +249,7 @@ export function normalizeMeasure(input: ChartMeasure | string | undefined | null
   const field = String(input.field || '').trim();
   if (!field) return null;
   return {
+    id: normalizedOptionalText(input.id),
     field,
     displayName: input.displayName || undefined,
     aggregation: input.aggregation || 'SUM',
@@ -420,10 +421,33 @@ function measureLabel(measure: ChartMeasure): string {
   return String(measure.displayName || measure.field || '').trim();
 }
 
-function measureSeriesId(measure: ChartMeasure): string {
-  const identity = String(measure.id || '').trim()
-    || [measure.field, measure.aggregation || '', measure.metricKind || 'value'].join(':');
-  return `measure:${identity}`;
+function seriesIdPart(value: unknown): string {
+  return encodeURIComponent(String(value ?? '').trim());
+}
+
+function measureSeriesIds(measures: ChartMeasure[]): string[] {
+  const businessIdCounts = new Map<string, number>();
+  measures.forEach((measure) => {
+    const businessId = String(measure.id || '').trim();
+    if (businessId) businessIdCounts.set(businessId, (businessIdCounts.get(businessId) || 0) + 1);
+  });
+  const occurrences = new Map<string, number>();
+  return measures.map((measure) => {
+    const businessId = String(measure.id || '').trim();
+    const base = businessId && businessIdCounts.get(businessId) === 1
+      ? `measure:${seriesIdPart(businessId)}`
+      : businessId
+        ? `measure:duplicate:${seriesIdPart(businessId)}`
+        : [
+            'measure:fallback',
+            seriesIdPart(measure.field),
+            seriesIdPart(measure.aggregation || 'SUM'),
+            seriesIdPart(measure.metricKind || 'value'),
+          ].join(':');
+    const occurrence = (occurrences.get(base) || 0) + 1;
+    occurrences.set(base, occurrence);
+    return occurrence === 1 ? base : `${base}:${occurrence}`;
+  });
 }
 
 function normalizedUnitText(unit: unknown, unitSuffix?: string): string {
@@ -609,11 +633,7 @@ function normalizedOpacity(value: unknown): number | undefined {
 }
 
 function readableLogicalFontSize(baseFontSize: number, renderScale: number): number {
-  if (renderScale >= 0.99) return Math.max(MINIMUM_CHART_FONT_SIZE, baseFontSize);
-  const visualFontSize = Math.max(
-    MINIMUM_CHART_FONT_SIZE,
-    Math.min(11, baseFontSize * renderScale),
-  );
+  const visualFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, baseFontSize);
   return Math.round((visualFontSize / renderScale) * 1000) / 1000;
 }
 
@@ -695,13 +715,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const formatValue = input.formatValue || formatMeasureValue;
   const size = axisOptionSize(input.size);
   const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
-  const visuallyCompact = size.compact || size.width * renderScale < 300 || size.height * renderScale < 190;
+  const visuallyCompact = size.width * renderScale < 300 || size.height * renderScale < 190;
   const estimatedValueSplitNumber = size.width * renderScale < 200 || size.height * renderScale < 140
     ? 2
     : visuallyCompact
       ? 3
       : 5;
-  let axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  let axisFontSize = readableLogicalFontSize(visuallyCompact ? 9 : 10, renderScale);
   const categories = rows.map((row) => categoryLabel(row, config.xField));
   const isHorizontal = config.chartType === 'horizontalBar';
   const isMiniTrend = config.chartType === 'miniTrend';
@@ -726,6 +746,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const dataLabelsVisible = true;
 
   const seriesRoles = cartesianSeriesRoles(config);
+  const seriesIds = measureSeriesIds(seriesRoles.map((role) => role.measure));
   const seriesMeasures = seriesRoles.map((role) => role.measure);
   const leftAxisMeasures = seriesRoles
     .filter((role) => role.yAxisIndex === 0)
@@ -845,9 +866,9 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       categoryNavigation: {
       categoryCount: rows.length,
       seriesCount: seriesRoles.length,
-      longestCategoryWidth,
-      longestValueLabelWidth: estimatedLabelWidth,
-      labelHeight: estimatedLabelHeight,
+      longestCategoryWidth: longestCategoryWidth * renderScale,
+      longestValueLabelWidth: estimatedLabelWidth * renderScale,
+      labelHeight: estimatedLabelHeight * renderScale,
       },
     },
   });
@@ -908,7 +929,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       ? viewport.axes.yRight.labelWidth + viewport.axes.yRight.margin
       : 0,
   });
-  const makeSeries = (measure: ChartMeasure, index: number, type: 'bar' | 'line', yAxisIndex = 0) => {
+  const makeSeries = (
+    measure: ChartMeasure,
+    index: number,
+    type: 'bar' | 'line',
+    seriesId: string,
+    yAxisIndex = 0,
+  ) => {
     const labelPosition = resolvedLabelPosition;
     const labelVisible = dataLabelsVisible && labelPosition !== 'none' && !accessibleMicroRightLabels;
     const labelDistance = type === 'line' ? 8 : 4;
@@ -929,7 +956,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     const barGlow = visibleEffectColor(barToken?.glow);
     const lineGlow = visibleEffectColor(lineToken?.glow);
     return {
-      id: measureSeriesId(measure),
+      id: seriesId,
       name: measureLabel(measure),
       type,
       __dashboardCartesianLabelsRequired: labelVisible,
@@ -1032,10 +1059,11 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     };
   };
 
-  const series = seriesRoles.map((role) => makeSeries(
+  const series = seriesRoles.map((role, seriesIndex) => makeSeries(
     role.measure,
     role.colorIndex,
     role.type,
+    seriesIds[seriesIndex],
     role.yAxisIndex,
   ));
   const detailedAccessibleSummary = accessibleMicroRightLabels

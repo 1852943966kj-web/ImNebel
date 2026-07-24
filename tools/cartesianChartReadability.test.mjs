@@ -134,6 +134,52 @@ test('geometry and label estimators pass the shared font family into text measur
   assert.deepEqual(labelCalls, [{ text: '123.45', fontSize: 12, fontFamily: CHART_FONT_FAMILY }]);
 });
 
+test('runtime preserves distinct business measure ids for duplicate field aggregations in real ECharts SSR', () => {
+  const duplicateFieldRows = [
+    { category: '华东', revenue: 120 },
+    { category: '华南', revenue: 180 },
+  ];
+  const option = buildRuntimeChartOption({
+    spec: {
+      id: 'duplicate-field-measures',
+      version: 2,
+      chartType: 'bar',
+      title: '重复字段业务指标',
+      dataSource: { kind: 'analysis', analysisTableId: '1' },
+      dimensions: [{ id: 'category', field: 'category', displayName: '区域' }],
+      measures: [
+        { id: 'measure-a', kind: 'value', field: 'revenue', displayName: '收入A', aggregation: 'SUM' },
+        { id: 'measure-b', kind: 'value', field: 'revenue', displayName: '收入B', aggregation: 'SUM' },
+      ],
+      encodings: { x: ['category'], y: ['measure-a', 'measure-b'] },
+      visual: { themeRole: 'panel', label: { visible: true } },
+      interaction: { tooltip: true, legend: true, clickBehavior: 'none' },
+    },
+    result: {
+      state: 'ready',
+      rows: duplicateFieldRows,
+      categories: duplicateFieldRows.map((row) => row.category),
+      series: [],
+      diagnostics: [],
+      sourceFingerprint: 'duplicate-field-measures',
+    },
+    renderTokens: tokens,
+    container: { width: 400, height: 240, role: 'panel', density: 'normal', renderScale: 1 },
+  });
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 400, height: 240 });
+  try {
+    assert.doesNotThrow(() => chart.setOption(option), '合法业务 measure id 不得触发 ECharts id duplicates');
+    assert.deepEqual(
+      option.series.map((series) => series.id),
+      ['measure:measure-a', 'measure:measure-b'],
+      '相同 field+aggregation 的合法业务 measure id 必须分别保留',
+    );
+    assert.equal(new Set(option.series.map((series) => series.id)).size, 2);
+  } finally {
+    chart.dispose();
+  }
+});
+
 test('horizontal bar labels use outside-end for short bars and inside-end for long bars', () => {
   const outside = resolveHorizontalBarLabelPlacement({
     rect: { x: 40, y: 20, width: 70, height: 18 },
@@ -306,7 +352,7 @@ test('combo roles own exactly one axis and right-axis formatting belongs to line
   assert.equal(option.yAxis[0].axisLabel.formatter(820000), '82万');
 });
 
-test('renderScale=0.4 keeps Cartesian text at the 9px visual floor in external value-axis gutters', () => {
+test('renderScale=0.4 preserves axis and themed data-label visual sizes in external value-axis gutters', () => {
   const renderScale = 0.4;
   const option = buildAxisChartOption({
     config: {
@@ -332,9 +378,11 @@ test('renderScale=0.4 keeps Cartesian text at the 9px visual floor in external v
     labelRect: { x: 330, y: 145, width: 40, height: 12 },
   }).fontSize);
 
-  [...logicalAxisFontSizes, ...logicalDataLabelFontSizes, ...layoutFontSizes].forEach((fontSize) => {
-    const visualFontSize = fontSize * renderScale;
-    assert.equal(visualFontSize >= 9 && visualFontSize <= 11, true, `视觉字号 ${visualFontSize}px 必须落在 9..11px`);
+  logicalAxisFontSizes.forEach((fontSize) => {
+    assert.equal(fontSize * renderScale, 11, '坐标轴必须保持 11px 视觉字号');
+  });
+  [...logicalDataLabelFontSizes, ...layoutFontSizes].forEach((fontSize) => {
+    assert.equal(fontSize * renderScale, 12, '数据标签必须保持主题配置的 12px 视觉字号');
   });
   assert.equal(option.grid.left * renderScale > 10, true, '左数值轴必须使用独立外部 gutter');
   assert.equal(option.grid.right * renderScale > 10, true, '右数值轴必须使用独立外部 gutter');

@@ -19,14 +19,72 @@ try {
     target: 'node20',
   });
 
+  const geometryModuleUrl = pathToFileURL(outfile).href;
+  const geometryModule = await import(`${geometryModuleUrl}?v=${Date.now()}`);
   const {
     CHART_FONT_FAMILY,
     measureCategoryMetrics,
     resolveBarGroupGeometry,
     resolveChartGeometry,
-  } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+  } = geometryModule;
+
+  const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter');
+  Object.defineProperty(Intl, 'Segmenter', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  });
+  let fallbackGeometryModule;
+  try {
+    fallbackGeometryModule = await import(`${geometryModuleUrl}?fallback=${Date.now()}`);
+  } finally {
+    if (segmenterDescriptor) {
+      Object.defineProperty(Intl, 'Segmenter', segmenterDescriptor);
+    } else {
+      delete Intl.Segmenter;
+    }
+  }
 
   assert.equal(CHART_FONT_FAMILY, 'SimSun, "宋体", STSong, serif');
+
+  function chartTextMeasurementCalls(module, text) {
+    const calls = [];
+    module.resolveChartGeometry({
+      chartType: 'bar',
+      logicalSize: { width: 400, height: 240 },
+      renderScale: 1,
+      categories: [text],
+      totalSeriesCount: 1,
+      barSeriesCount: 1,
+      measureText(value, fontSize) {
+        calls.push(value);
+        return [...value].length * fontSize;
+      },
+    });
+    return calls;
+  }
+
+  for (const [name, text] of [
+    ['ZWJ family', '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}'],
+    ['combining mark', 'e\u0301'],
+    ['variation selector', '\u2708\uFE0F'],
+    ['skin tone', '\u{1F44D}\u{1F3FD}'],
+    ['regional flag', '\u{1F1E8}\u{1F1F3}'],
+    ['forced newlines', 'A\r\nB\nC'],
+  ]) {
+    const nativeCalls = chartTextMeasurementCalls(geometryModule, text);
+    const fallbackCalls = chartTextMeasurementCalls(fallbackGeometryModule, text);
+    assert.deepEqual(
+      fallbackCalls,
+      nativeCalls,
+      `${name} 在无 Intl.Segmenter 时必须保持与原生 grapheme 分段一致`,
+    );
+    assert.equal(
+      fallbackCalls.every((value) => !/[\r\n]/.test(value)),
+      true,
+      `${name} 的强制换行符不得作为 grapheme 进入文本测量`,
+    );
+  }
 
   const denseCategories = Array.from({ length: 163 }, (_, index) => (
     index === 91 ? '华东区域高端环保净味抗菌全效内墙乳胶漆重点经销商专项销售目标' : `类目-${index + 1}`
