@@ -218,6 +218,7 @@ const transformOverlayStyle = computed(() => {
     top: `${frame.top}px`,
     width: `${frame.width}px`,
     height: `${frame.height}px`,
+    "--dashboard-focus-ring": componentThemeRuntime.value.tokens.focus.ring,
   };
 });
 function resizeHandleStyle(direction: ResizeDirection) {
