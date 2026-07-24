@@ -3,6 +3,7 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { createPinia, setActivePinia } from 'pinia';
 
 const outdir = resolve('.tmp-dashboard-component-resize-test');
 const outfile = resolve(outdir, 'componentResize.mjs');
@@ -20,7 +21,12 @@ try {
     target: 'node20',
   });
 
-  const { resizeComponentRect, resolveMinimumComponentUnits } = await import(
+  const {
+    bindPointerTransformListeners,
+    createAnimationFrameCommitter,
+    resizeComponentRect,
+    resolveMinimumComponentUnits,
+  } = await import(
     `${pathToFileURL(outfile).href}?v=${Date.now()}`
   );
 
@@ -65,7 +71,7 @@ try {
     direction: 'se',
     start: { x: 90, y: 50, sizeX: 6, sizeY: 4 },
     deltaPixels: { x: 400, y: 400 },
-  }), { x: 90, y: 49, sizeX: 6, sizeY: 5 }, 'resize must remain inside the parent canvas');
+  }), { x: 90, y: 50, sizeX: 6, sizeY: 4 }, 'resize must remain inside the parent canvas without moving opposite edges');
 
   assert.deepEqual(resizeComponentRect({
     ...base,
@@ -73,6 +79,73 @@ try {
     scale: 0.5,
     deltaPixels: { x: 40, y: 20 },
   }), expectedByDirection.se, 'screen deltas must be converted through the canvas scale');
+
+  const legacyStart = { x: 10, y: 10, sizeX: 3, sizeY: 2 };
+  const legacyExpected = {
+    n: { x: 10, y: 7, sizeX: 3, sizeY: 5 },
+    s: { x: 10, y: 10, sizeX: 3, sizeY: 5 },
+    e: { x: 10, y: 10, sizeX: 5, sizeY: 2 },
+    w: { x: 8, y: 10, sizeX: 5, sizeY: 2 },
+    ne: { x: 10, y: 7, sizeX: 5, sizeY: 5 },
+    nw: { x: 8, y: 7, sizeX: 5, sizeY: 5 },
+    se: { x: 10, y: 10, sizeX: 5, sizeY: 5 },
+    sw: { x: 8, y: 10, sizeX: 5, sizeY: 5 },
+  };
+  for (const [direction, expected] of Object.entries(legacyExpected)) {
+    assert.deepEqual(resizeComponentRect({
+      ...base,
+      start: legacyStart,
+      direction,
+      deltaPixels: { x: direction.includes('w') ? -20 : 20, y: direction.includes('n') ? -20 : 20 },
+    }), expected, `${direction} must not mutate a legacy component's inactive axis`);
+  }
+
+  const frameQueue = new Map();
+  const cancelledFrames = [];
+  const frameCommits = [];
+  let nextFrameId = 1;
+  const committer = createAnimationFrameCommitter({
+    requestFrame: (callback) => {
+      const id = nextFrameId++;
+      frameQueue.set(id, callback);
+      return id;
+    },
+    cancelFrame: (id) => {
+      cancelledFrames.push(id);
+      frameQueue.delete(id);
+    },
+    commit: (value) => frameCommits.push(value),
+  });
+  committer.schedule('first');
+  committer.schedule('latest');
+  assert.equal(frameQueue.size, 1, 'multiple moves in one frame must schedule one callback');
+  assert.deepEqual(frameCommits, []);
+  const [firstFrameId, firstFrame] = [...frameQueue.entries()][0];
+  frameQueue.delete(firstFrameId);
+  firstFrame();
+  assert.deepEqual(frameCommits, ['latest'], 'the frame must commit only the latest move');
+  committer.schedule('mouseup-final');
+  committer.flush();
+  assert.deepEqual(frameCommits, ['latest', 'mouseup-final'], 'mouseup flush must synchronously commit the final move');
+  assert.equal(cancelledFrames.length, 1, 'mouseup flush must cancel its pending frame');
+  committer.schedule('discard-on-unmount');
+  committer.dispose();
+  assert.equal(frameQueue.size, 0, 'unmount must cancel the pending frame');
+  assert.deepEqual(frameCommits, ['latest', 'mouseup-final']);
+
+  const pointerListeners = new Map();
+  const removedPointerTypes = [];
+  const releasePointerListeners = bindPointerTransformListeners({
+    addEventListener: (type, listener) => pointerListeners.set(type, listener),
+    removeEventListener: (type, listener) => {
+      if (pointerListeners.get(type) === listener) pointerListeners.delete(type);
+      removedPointerTypes.push(type);
+    },
+  }, () => {}, () => {});
+  assert.deepEqual([...pointerListeners.keys()].sort(), ['mousemove', 'mouseup']);
+  releasePointerListeners();
+  assert.equal(pointerListeners.size, 0);
+  assert.deepEqual(removedPointerTypes.sort(), ['mousemove', 'mouseup']);
 
   const [editorComponentSource, dashboardEditorSource, dashboardStoreSource] = await Promise.all([
     readFile('apps/admin/src/editor-components/canvas/EditorComponent.vue', 'utf8'),
@@ -86,6 +159,10 @@ try {
   assert.match(editorComponentSource, /onBeforeUnmount/, 'global listeners and frames must be cleaned up on unmount');
   assert.match(editorComponentSource, /aria-live="polite"/, 'resize dimensions must be exposed as a polite live status');
   assert.match(editorComponentSource, /resize-size-preview/, 'resize dimensions must have a stable preview surface');
+  assert.match(editorComponentSource, /<Teleport to="body">/, 'resize preview must escape the scaled and clipped canvas');
+  assert.match(editorComponentSource, /--editor-resize-handle-size/, 'resize handles must retain a stable screen-space hit target');
+  assert.match(editorComponentSource, /resizePreviewElement[\s\S]*getBoundingClientRect/, 'preview placement must use its measured screen size');
+  assert.doesNotMatch(editorComponentSource, /resize-size-preview--inside/, 'preview fallback must not cover chart content');
   assert.match(editorComponentSource, /transformStart/, 'pointer transforms must publish their starting rectangle');
   assert.match(editorComponentSource, /transformEnd/, 'pointer transforms must publish their final rectangle');
   assert.match(dashboardEditorSource, /handleComponentTransformStart/, 'the editor view must retain each transform start');
@@ -94,6 +171,56 @@ try {
   const commitBlock = dashboardStoreSource.match(/function commitComponentTransform[\s\S]*?\n  \}/)?.[0] || '';
   assert.match(commitBlock, /recordSnapshot\(\)/, 'a changed transform must create one final snapshot');
   assert.match(commitBlock, /return false/, 'an unchanged transform must not create a snapshot');
+
+  const storeOutfile = resolve(outdir, 'dashboardEditorStore.mjs');
+  await build({
+    entryPoints: [resolve('apps/admin/src/stores/dashboardEditor.ts')],
+    outfile: storeOutfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+    alias: {
+      '@': resolve('apps/admin/src'),
+      '@shared': resolve('apps/shared'),
+      '@sanqingqi/schemas': resolve('packages/schemas/src/index.ts'),
+    },
+    external: ['vue', 'pinia'],
+  });
+  const { useDashboardEditorStore } = await import(`${pathToFileURL(storeOutfile).href}?v=${Date.now()}`);
+  setActivePinia(createPinia());
+  const store = useDashboardEditorStore();
+  store.loadConfig([{
+    id: 'resize-test',
+    componentCode: 'resize-test',
+    innerType: 'text',
+    pageId: 'page_1',
+    x: 2,
+    y: 3,
+    sizeX: 10,
+    sizeY: 8,
+    style: { width: 200, height: 160, opacity: 1 },
+    attr: { isShow: true },
+    commonBackground: {},
+    viewConfig: {},
+  }], {
+    width: 1920,
+    height: 1080,
+    scale: 1,
+    grid: 10,
+    layoutMode: 'commandScreen',
+    backgroundColor: '#ffffff',
+    backgroundImage: null,
+  });
+  const component = store.componentData.find((item) => item.id === 'resize-test');
+  const start = { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY };
+  const snapshotCount = store.snapshotData.length;
+  store.updateComponentPosition(component.id, { sizeX: component.sizeX + 1 });
+  assert.equal(store.commitComponentTransform(component.id, start), true);
+  assert.equal(store.snapshotData.length, snapshotCount + 1, 'a changed interaction must add exactly one snapshot');
+  const final = { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY };
+  assert.equal(store.commitComponentTransform(component.id, final), false);
+  assert.equal(store.snapshotData.length, snapshotCount + 1, 'an unchanged interaction must add no snapshot');
 
   console.log('dashboard component resize tests passed');
 } finally {

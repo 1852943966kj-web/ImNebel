@@ -88,7 +88,11 @@ assert.match(editorComponentSource, /deriveDashboardComponentThemeRuntime/, '画
 assert.doesNotMatch(editorComponentSource, /resolveDashboardRenderTokens/, '画布组件外壳不应逐组件重新解析主题 token');
 assert.doesNotMatch(editorComponentSource, /SOFT_CARD_SHADOW|polishedShadow|polishedBorderColor/, '画布组件不应保留旧投影/边框 fallback');
 assert.match(editorComponentSource, /border:\s*1px solid #13a8a8/, '画布组件选中态应使用 1px 青色轮廓');
-assert.match(editorComponentSource, /width:\s*7px[\s\S]*height:\s*7px/, '选中控制点应紧凑，避免厚重蓝色方块');
+assert.match(
+  editorComponentSource,
+  /--editor-resize-handle-size[\s\S]*width:\s*var\(--editor-resize-handle-size,\s*7px\)[\s\S]*height:\s*var\(--editor-resize-handle-size,\s*7px\)/,
+  '选中控制点应紧凑，并在画布缩放后保持稳定屏幕尺寸',
+);
 
 assert.match(filterAttrSource, /singleLinkedChart/, '筛选器参考字段应按单个联动图表收敛');
 assert.match(filterAttrSource, /referenceFieldDisabled/, '多个图表联动时应禁用混合参考字段下拉');
@@ -412,8 +416,8 @@ assert.doesNotMatch(analysisEditorSource, /标签密度|labelDensity/, '分析�
 assert.match(analysisEditorSource, /showLabel:\s*raw\.showLabel\s*!==\s*false/, '分析图表缺省显示标签且必须保留显式关闭');
 assert.match(chartAttrSource, /vcAny\.showLabel\s*=\s*cfg\.showLabel\s*!==\s*false/, '看板导入分析图表时不得把缺省值变成显式关闭');
 assert.match(chartAttrSource, /const cartesianChartTypes\s*=\s*new Set\([^)]*'bar'[^)]*'horizontalBar'[^)]*'line'[^)]*'area'[^)]*'combo'/s, '图表属性面板必须明确识别笛卡尔图标签硬契约');
-assert.match(chartAttrSource, /<a-form-item v-if="!isCartesianChart" label="显示数据标签">\s*<a-switch v-model:checked="vc\.showLabel"/, '笛卡尔图属性面板不得显示关闭数据标签入口');
-assert.match(chartAttrSource, /<a-form-item v-if="vc\.chartType === 'horizontalBar'" label="显示横轴刻度">\s*<a-switch v-model:checked="vc\.showXAxisLabels"/, '看板条形图必须提供独立横轴刻度开关');
+assert.doesNotMatch(chartAttrSource, /label="显示数据标签"/, '图表属性面板不得恢复已退役的数据标签关闭入口');
+assert.doesNotMatch(chartAttrSource, /label="显示横轴刻度"/, '图表属性面板不得恢复会隐藏类目标签的横轴刻度开关');
 assert.match(chartComponentSource, /xLabelsVisible:\s*viewConfig\.showXAxisLabels\s*!==\s*false/, '看板桥接层必须把横轴开关写入 ChartVisualSpec');
 assert.match(chartAttrSource, /sourceRef/, '图表属性面板应展示分析表图表资产来源引用');
 assert.match(chartAttrSource, /sourceRevision/, '图表属性面板应展示来源版本');

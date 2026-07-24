@@ -36,17 +36,20 @@ function canvasUnitBounds(canvasPixels: PixelSize, gridSize: number): PixelSize 
   };
 }
 
-function normalizeRect(start: ComponentRect, bounds: PixelSize, minimumUnits: number): ComponentRect {
-  const minimumWidth = Math.min(minimumUnits, bounds.width);
-  const minimumHeight = Math.min(minimumUnits, bounds.height);
-  const sizeX = clamp(Math.round(start.sizeX), minimumWidth, bounds.width);
-  const sizeY = clamp(Math.round(start.sizeY), minimumHeight, bounds.height);
-  return {
-    x: clamp(Math.round(start.x), 0, bounds.width - sizeX),
-    y: clamp(Math.round(start.y), 0, bounds.height - sizeY),
-    sizeX,
-    sizeY,
-  };
+function resolveActiveSize(input: {
+  startSize: number;
+  desiredSize: number;
+  minimumUnits: number;
+  maximumSize: number;
+}): number {
+  const maximumSize = Math.max(1, input.maximumSize);
+  const startSize = clamp(Math.round(input.startSize), 1, maximumSize);
+  const minimumSize = Math.min(input.minimumUnits, maximumSize);
+  if (startSize < minimumSize) {
+    if (input.desiredSize <= startSize) return startSize;
+    return clamp(Math.max(minimumSize, input.desiredSize), startSize, maximumSize);
+  }
+  return clamp(input.desiredSize, minimumSize, maximumSize);
 }
 
 export function resizeComponentRect(input: {
@@ -65,23 +68,50 @@ export function resizeComponentRect(input: {
     minimumPixels: input.minimumPixels,
     gridSize: input.gridSize,
   });
-  const start = normalizeRect(input.start, bounds, minimumUnits);
+  const startX = clamp(Math.round(input.start.x), 0, Math.max(0, bounds.width - 1));
+  const startY = clamp(Math.round(input.start.y), 0, Math.max(0, bounds.height - 1));
+  const startWidth = clamp(Math.round(input.start.sizeX), 1, bounds.width - startX);
+  const startHeight = clamp(Math.round(input.start.sizeY), 1, bounds.height - startY);
   const deltaX = Math.round(input.deltaPixels.x / scale / unitPixels);
   const deltaY = Math.round(input.deltaPixels.y / scale / unitPixels);
-  let left = start.x;
-  let right = start.x + start.sizeX;
-  let top = start.y;
-  let bottom = start.y + start.sizeY;
+  let left = startX;
+  let right = startX + startWidth;
+  let top = startY;
+  let bottom = startY + startHeight;
 
   if (input.direction.includes('e')) {
-    right = clamp(right + deltaX, left + Math.min(minimumUnits, bounds.width), bounds.width);
+    const sizeX = resolveActiveSize({
+      startSize: startWidth,
+      desiredSize: startWidth + deltaX,
+      minimumUnits,
+      maximumSize: bounds.width - left,
+    });
+    right = left + sizeX;
   } else if (input.direction.includes('w')) {
-    left = clamp(left + deltaX, 0, right - Math.min(minimumUnits, bounds.width));
+    const sizeX = resolveActiveSize({
+      startSize: startWidth,
+      desiredSize: startWidth - deltaX,
+      minimumUnits,
+      maximumSize: right,
+    });
+    left = right - sizeX;
   }
   if (input.direction.includes('s')) {
-    bottom = clamp(bottom + deltaY, top + Math.min(minimumUnits, bounds.height), bounds.height);
+    const sizeY = resolveActiveSize({
+      startSize: startHeight,
+      desiredSize: startHeight + deltaY,
+      minimumUnits,
+      maximumSize: bounds.height - top,
+    });
+    bottom = top + sizeY;
   } else if (input.direction.includes('n')) {
-    top = clamp(top + deltaY, 0, bottom - Math.min(minimumUnits, bounds.height));
+    const sizeY = resolveActiveSize({
+      startSize: startHeight,
+      desiredSize: startHeight - deltaY,
+      minimumUnits,
+      maximumSize: bottom,
+    });
+    top = bottom - sizeY;
   }
 
   return {
@@ -89,5 +119,71 @@ export function resizeComponentRect(input: {
     y: top,
     sizeX: right - left,
     sizeY: bottom - top,
+  };
+}
+
+export function createAnimationFrameCommitter<T>(input: {
+  requestFrame: (callback: () => void) => number;
+  cancelFrame: (id: number) => void;
+  commit: (value: T) => void;
+}) {
+  let frameId: number | null = null;
+  let pendingValue: T | undefined;
+  let hasPendingValue = false;
+  let disposed = false;
+
+  function commitPending() {
+    if (!hasPendingValue) return;
+    const value = pendingValue as T;
+    pendingValue = undefined;
+    hasPendingValue = false;
+    input.commit(value);
+  }
+
+  return {
+    schedule(value: T) {
+      if (disposed) return;
+      pendingValue = value;
+      hasPendingValue = true;
+      if (frameId !== null) return;
+      frameId = input.requestFrame(() => {
+        frameId = null;
+        commitPending();
+      });
+    },
+    flush() {
+      if (disposed) return;
+      if (frameId !== null) input.cancelFrame(frameId);
+      frameId = null;
+      commitPending();
+    },
+    dispose() {
+      if (frameId !== null) input.cancelFrame(frameId);
+      frameId = null;
+      pendingValue = undefined;
+      hasPendingValue = false;
+      disposed = true;
+    },
+  };
+}
+
+type PointerTransformTarget = {
+  addEventListener: (type: 'mousemove' | 'mouseup', listener: (event: MouseEvent) => void) => void;
+  removeEventListener: (type: 'mousemove' | 'mouseup', listener: (event: MouseEvent) => void) => void;
+};
+
+export function bindPointerTransformListeners(
+  target: PointerTransformTarget,
+  onMove: (event: MouseEvent) => void,
+  onUp: (event: MouseEvent) => void,
+): () => void {
+  let active = true;
+  target.addEventListener('mousemove', onMove);
+  target.addEventListener('mouseup', onUp);
+  return () => {
+    if (!active) return;
+    active = false;
+    target.removeEventListener('mousemove', onMove);
+    target.removeEventListener('mouseup', onUp);
   };
 }

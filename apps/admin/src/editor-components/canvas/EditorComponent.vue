@@ -1,5 +1,6 @@
 <template>
   <div
+    ref="editorComponentElement"
     class="editor-component"
     :class="{ 'is-active': isActive, 'is-dragging': isDragging, 'is-resizing': isResizing }"
     :data-component-id="element.id || element.componentCode"
@@ -19,13 +20,6 @@
     <!-- 选中态边框 -->
     <div v-if="isActive" class="comp-selection-border" />
 
-    <output
-      v-if="isResizing"
-      :class="['resize-size-preview', `resize-size-preview--${resizePreviewPlacement}`]"
-      aria-live="polite"
-      aria-atomic="true"
-    >{{ resizePreviewLabel }}</output>
-
     <!-- 8 方向 resize handles -->
     <template v-if="isActive && !element.attr?.isLock">
       <div class="resize-handle top-left" aria-hidden="true" @mousedown.stop="startResize($event, 'nw')" />
@@ -38,6 +32,17 @@
       <div class="resize-handle bottom-right" aria-hidden="true" @mousedown.stop="startResize($event, 'se')" />
     </template>
   </div>
+  <Teleport to="body">
+    <output
+      v-if="isResizing"
+      ref="resizePreviewElement"
+      class="resize-size-preview"
+      :data-placement="resizePreviewOverlay.placement"
+      :style="resizePreviewOverlay.style"
+      aria-live="polite"
+      aria-atomic="true"
+    >{{ resizePreviewLabel }}</output>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
@@ -52,6 +57,8 @@ import {
 } from "@shared/dashboardThemes";
 import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
 import {
+  bindPointerTransformListeners,
+  createAnimationFrameCommitter,
   resizeComponentRect,
   type ComponentRect,
   type ResizeDirection,
@@ -127,20 +134,65 @@ watch(
 // ---- 拖拽/缩放 ----
 const isDragging = ref(false);
 const isResizing = ref(false);
+const editorComponentElement = ref<HTMLElement | null>(null);
+const resizePreviewElement = ref<HTMLElement | null>(null);
 const resizePreviewRect = ref<ComponentRect | null>(null);
+const resizePointer = ref({ x: 0, y: 0 });
+const resizeDirection = ref<ResizeDirection>("se");
 const resizePreviewLabel = computed(() => {
   const rect = resizePreviewRect.value || componentRect();
   const pixelsPerUnit = props.gridSize * 2;
   return `${rect.sizeX * pixelsPerUnit} x ${rect.sizeY * pixelsPerUnit}`;
 });
-const resizePreviewPlacement = computed(() => {
-  const rect = resizePreviewRect.value || componentRect();
-  const bounds = canvasUnitBounds();
-  if (rect.y > 1) return "top";
-  if (rect.y + rect.sizeY < bounds.height - 1) return "bottom";
-  if (rect.x + rect.sizeX < bounds.width - 4) return "right";
-  if (rect.x > 4) return "left";
-  return "inside";
+const resizePreviewOverlay = computed(() => {
+  resizePreviewRect.value;
+  const host = editorComponentElement.value?.getBoundingClientRect();
+  const preview = resizePreviewElement.value?.getBoundingClientRect();
+  const pointer = resizePointer.value;
+  const width = Math.max(90, preview?.width || 0);
+  const height = Math.max(26, preview?.height || 0);
+  const viewportWidth = typeof window === "undefined" ? 1920 : window.innerWidth;
+  const viewportHeight = typeof window === "undefined" ? 1080 : window.innerHeight;
+  const margin = 8;
+  const gap = 8;
+  if (!host) {
+    return {
+      placement: "right",
+      style: { left: `${pointer.x + gap}px`, top: `${pointer.y - height / 2}px` },
+    };
+  }
+
+  const spaces = {
+    top: host.top - margin,
+    bottom: viewportHeight - host.bottom - margin,
+    left: host.left - margin,
+    right: viewportWidth - host.right - margin,
+  };
+  const required = { top: height + gap, bottom: height + gap, left: width + gap, right: width + gap };
+  const preferred = resizeDirection.value.includes("n")
+    ? "top"
+    : resizeDirection.value.includes("s")
+      ? "bottom"
+      : resizeDirection.value.includes("w")
+        ? "left"
+        : "right";
+  const sides = ([preferred, "top", "bottom", "right", "left"] as const)
+    .filter((side, index, values) => values.indexOf(side) === index);
+  const placement = sides.find((side) => spaces[side] >= required[side])
+    || sides.reduce((best, side) => spaces[side] > spaces[best] ? side : best, preferred);
+
+  let left = host.left + (host.width - width) / 2;
+  let top = host.top + (host.height - height) / 2;
+  if (placement === "top") top = host.top - gap - height;
+  if (placement === "bottom") top = host.bottom + gap;
+  if (placement === "left") left = host.left - gap - width;
+  if (placement === "right") left = host.right + gap;
+  left = Math.min(Math.max(margin, left), Math.max(margin, viewportWidth - width - margin));
+  top = Math.min(Math.max(margin, top), Math.max(margin, viewportHeight - height - margin));
+  return {
+    placement,
+    style: { left: `${left}px`, top: `${top}px` },
+  };
 });
 
 const componentStyle = computed(() => {
@@ -149,6 +201,7 @@ const componentStyle = computed(() => {
   const pxPerUnit = gs * 2;
   const theme = componentThemeRuntime.value;
   const tokens = theme.tokens;
+  const interactionScale = Math.max(0.1, Number(props.scale) || 1);
   const surface = resolveDashboardComponentSurface({
     componentKind: el.innerType,
     chartType: resolveDashboardChartType({ innerType: el.innerType, viewConfig: el.viewConfig }),
@@ -176,6 +229,9 @@ const componentStyle = computed(() => {
     "--dashboard-border-subtle": tokens.border.subtle,
     "--dashboard-state-selected-surface": tokens.state.selectedSurface,
     "--dashboard-focus-ring": tokens.focus.ring,
+    "--editor-resize-handle-size": `${7 / interactionScale}px`,
+    "--editor-resize-handle-border": `${1 / interactionScale}px`,
+    "--editor-resize-handle-offset": `${1 / interactionScale}px`,
   };
 });
 
@@ -217,13 +273,15 @@ function clampDashboardComponentRect(rect: { x?: number; y?: number; sizeX?: num
 
 function listenForPointerTransform(onMove: (event: MouseEvent) => void, onUp: () => void) {
   removePointerListeners?.();
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
-  removePointerListeners = () => {
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
-    removePointerListeners = null;
+  const release = bindPointerTransformListeners({
+    addEventListener: (type, listener) => window.addEventListener(type, listener),
+    removeEventListener: (type, listener) => window.removeEventListener(type, listener),
+  }, onMove, onUp);
+  const cleanup = () => {
+    release();
+    if (removePointerListeners === cleanup) removePointerListeners = null;
   };
+  removePointerListeners = cleanup;
 }
 
 function handleMouseDown(e: MouseEvent) {
@@ -267,49 +325,34 @@ function handleMouseDown(e: MouseEvent) {
 
 // ---- 缩放 ----
 const MINIMUM_COMPONENT_PIXELS = 100;
-let resizeDir: ResizeDirection = "se";
 let resizeStartX = 0;
 let resizeStartY = 0;
 let resizeStartRect: ComponentRect = { x: 0, y: 0, sizeX: 1, sizeY: 1 };
 let finalResizeRect: ComponentRect = resizeStartRect;
-let pendingResizeRect: ComponentRect | null = null;
-let resizeFrame = 0;
-
-function commitPendingResize() {
-  if (!pendingResizeRect) return;
-  const nextRect = pendingResizeRect;
-  pendingResizeRect = null;
-  finalResizeRect = nextRect;
-  emit("updatePosition", nextRect);
-  const pixelsPerUnit = props.gridSize * 2;
-  emit("updateGuide", { x: nextRect.x * pixelsPerUnit, y: nextRect.y * pixelsPerUnit });
-}
+const resizeCommitter = createAnimationFrameCommitter<ComponentRect>({
+  requestFrame: (callback) => requestAnimationFrame(callback),
+  cancelFrame: (id) => cancelAnimationFrame(id),
+  commit: (nextRect) => {
+    finalResizeRect = nextRect;
+    emit("updatePosition", nextRect);
+    const pixelsPerUnit = props.gridSize * 2;
+    emit("updateGuide", { x: nextRect.x * pixelsPerUnit, y: nextRect.y * pixelsPerUnit });
+  },
+});
 
 function scheduleResize(rect: ComponentRect) {
-  pendingResizeRect = rect;
   resizePreviewRect.value = rect;
-  if (resizeFrame) return;
-  resizeFrame = requestAnimationFrame(() => {
-    resizeFrame = 0;
-    commitPendingResize();
-  });
-}
-
-function flushPendingResize() {
-  if (resizeFrame) {
-    cancelAnimationFrame(resizeFrame);
-    resizeFrame = 0;
-  }
-  commitPendingResize();
+  resizeCommitter.schedule(rect);
 }
 
 function startResize(e: MouseEvent, dir: ResizeDirection) {
   e.preventDefault();
   e.stopPropagation();
 
-  resizeDir = dir;
+  resizeDirection.value = dir;
   resizeStartX = e.clientX;
   resizeStartY = e.clientY;
+  resizePointer.value = { x: e.clientX, y: e.clientY };
   resizeStartRect = componentRect();
   finalResizeRect = resizeStartRect;
   resizePreviewRect.value = resizeStartRect;
@@ -317,9 +360,10 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
   emit("transformStart", { kind: "resize", rect: resizeStartRect });
 
   const onMove = (ev: MouseEvent) => {
+    resizePointer.value = { x: ev.clientX, y: ev.clientY };
     scheduleResize(resizeComponentRect({
       start: resizeStartRect,
-      direction: resizeDir,
+      direction: resizeDirection.value,
       deltaPixels: { x: ev.clientX - resizeStartX, y: ev.clientY - resizeStartY },
       gridSize: props.gridSize,
       canvasPixels: {
@@ -332,7 +376,7 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
   };
 
   const onUp = () => {
-    flushPendingResize();
+    resizeCommitter.flush();
     isResizing.value = false;
     resizePreviewRect.value = null;
     emit("updateGuide", null);
@@ -345,9 +389,7 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
 
 onBeforeUnmount(() => {
   removePointerListeners?.();
-  if (resizeFrame) cancelAnimationFrame(resizeFrame);
-  resizeFrame = 0;
-  pendingResizeRect = null;
+  resizeCommitter.dispose();
 });
 </script>
 
@@ -357,7 +399,7 @@ onBeforeUnmount(() => {
   cursor: move;
   transition: box-shadow 0.15s, border-color 0.15s;
   user-select: none;
-  overflow: visible;
+  overflow: hidden;
 }
 .editor-component:hover {
   box-shadow: 0 0 0 1px rgba(19, 168, 168, 0.32);
@@ -393,8 +435,8 @@ onBeforeUnmount(() => {
 }
 
 .resize-size-preview {
-  position: absolute;
-  z-index: 12;
+  position: fixed;
+  z-index: 3000;
   min-width: 74px;
   padding: 3px 7px;
   border: 1px solid rgba(15, 118, 110, 0.34);
@@ -408,28 +450,23 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   pointer-events: none;
 }
-.resize-size-preview--top { top: -6px; left: 50%; transform: translate(-50%, -100%); }
-.resize-size-preview--bottom { bottom: -6px; left: 50%; transform: translate(-50%, 100%); }
-.resize-size-preview--right { top: 50%; right: -6px; transform: translate(100%, -50%); }
-.resize-size-preview--left { top: 50%; left: -6px; transform: translate(-100%, -50%); }
-.resize-size-preview--inside { top: 10px; left: 50%; transform: translateX(-50%); }
 
 /* Resize handles */
 .resize-handle {
   position: absolute;
-  width: 7px;
-  height: 7px;
+  width: var(--editor-resize-handle-size, 7px);
+  height: var(--editor-resize-handle-size, 7px);
   background: #fff;
-  border: 1px solid #13a8a8;
+  border: var(--editor-resize-handle-border, 1px) solid #13a8a8;
   border-radius: 1px;
   z-index: 10;
 }
-.top-left     { top: 1px;  left: 1px;   cursor: nw-resize; }
-.top-center   { top: 1px;  left: 50%;    transform: translateX(-50%); cursor: n-resize; }
-.top-right    { top: 1px;  right: 1px;  cursor: ne-resize; }
-.middle-left  { top: 50%;   left: 1px;   transform: translateY(-50%); cursor: w-resize; }
-.middle-right { top: 50%;   right: 1px;  transform: translateY(-50%); cursor: e-resize; }
-.bottom-left  { bottom: 1px; left: 1px;  cursor: sw-resize; }
-.bottom-center{ bottom: 1px; left: 50%;   transform: translateX(-50%); cursor: s-resize; }
-.bottom-right { bottom: 1px; right: 1px; cursor: se-resize; }
+.top-left     { top: var(--editor-resize-handle-offset, 1px); left: var(--editor-resize-handle-offset, 1px); cursor: nw-resize; }
+.top-center   { top: var(--editor-resize-handle-offset, 1px); left: 50%; transform: translateX(-50%); cursor: n-resize; }
+.top-right    { top: var(--editor-resize-handle-offset, 1px); right: var(--editor-resize-handle-offset, 1px); cursor: ne-resize; }
+.middle-left  { top: 50%; left: var(--editor-resize-handle-offset, 1px); transform: translateY(-50%); cursor: w-resize; }
+.middle-right { top: 50%; right: var(--editor-resize-handle-offset, 1px); transform: translateY(-50%); cursor: e-resize; }
+.bottom-left  { bottom: var(--editor-resize-handle-offset, 1px); left: var(--editor-resize-handle-offset, 1px); cursor: sw-resize; }
+.bottom-center{ bottom: var(--editor-resize-handle-offset, 1px); left: 50%; transform: translateX(-50%); cursor: s-resize; }
+.bottom-right { bottom: var(--editor-resize-handle-offset, 1px); right: var(--editor-resize-handle-offset, 1px); cursor: se-resize; }
 </style>
