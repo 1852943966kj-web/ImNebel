@@ -65,8 +65,10 @@ import {
 import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
 import {
   bindPointerTransformListeners,
+  bindScreenGeometryTracking,
   createAnimationFrameCommitter,
   resizeComponentRect,
+  resolvePendingComponentScreenRect,
   resolveResizePreviewPlacement,
   resolveTransformOverlayLayout,
   type ComponentRect,
@@ -147,6 +149,8 @@ const isResizing = ref(false);
 const editorComponentElement = ref<HTMLElement | null>(null);
 const resizePreviewElement = ref<HTMLElement | null>(null);
 const componentScreenRect = ref<ScreenRect | null>(null);
+const measuredComponentRect = ref<ComponentRect | null>(null);
+const measuredScreenUnitPixels = ref(1);
 const resizePreviewRect = ref<ComponentRect | null>(null);
 const resizeDirection = ref<ResizeDirection>("se");
 const resizeDirections: ResizeDirection[] = ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se'];
@@ -157,15 +161,15 @@ const resizePreviewLabel = computed(() => {
 });
 const activeComponentScreenRect = computed<ScreenRect | null>(() => {
   const pending = resizePreviewRect.value;
-  const startScreen = resizeStartScreenRect.value;
-  if (!isResizing.value || !pending || !startScreen) return componentScreenRect.value;
-  const unitScreen = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
-  return {
-    left: startScreen.left + (pending.x - resizeStartRect.x) * unitScreen,
-    top: startScreen.top + (pending.y - resizeStartRect.y) * unitScreen,
-    width: startScreen.width + (pending.sizeX - resizeStartRect.sizeX) * unitScreen,
-    height: startScreen.height + (pending.sizeY - resizeStartRect.sizeY) * unitScreen,
-  };
+  const measuredScreen = componentScreenRect.value;
+  const measuredLogical = measuredComponentRect.value;
+  if (!isResizing.value || !pending || !measuredScreen || !measuredLogical) return measuredScreen;
+  return resolvePendingComponentScreenRect({
+    measuredScreenRect: measuredScreen,
+    measuredComponentRect: measuredLogical,
+    pendingComponentRect: pending,
+    unitScreenPixels: measuredScreenUnitPixels.value,
+  });
 });
 const transformOverlayLayout = computed(() => {
   const componentRect = activeComponentScreenRect.value;
@@ -275,7 +279,6 @@ const componentStyle = computed(() => {
   };
 });
 
-let componentResizeObserver: ResizeObserver | null = null;
 let removeScreenGeometryListeners: (() => void) | null = null;
 
 function measureComponentScreenRect() {
@@ -283,28 +286,36 @@ function measureComponentScreenRect() {
   componentScreenRect.value = rect
     ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
     : null;
+  measuredComponentRect.value = rect ? componentRect() : null;
+  measuredScreenUnitPixels.value = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
 }
 
 function stopScreenGeometryTracking() {
-  componentResizeObserver?.disconnect();
-  componentResizeObserver = null;
   removeScreenGeometryListeners?.();
   removeScreenGeometryListeners = null;
 }
 
 function startScreenGeometryTracking() {
   stopScreenGeometryTracking();
-  measureComponentScreenRect();
-  window.addEventListener("resize", measureComponentScreenRect);
-  window.addEventListener("scroll", measureComponentScreenRect, true);
-  removeScreenGeometryListeners = () => {
-    window.removeEventListener("resize", measureComponentScreenRect);
-    window.removeEventListener("scroll", measureComponentScreenRect, true);
-  };
-  if (typeof ResizeObserver !== "undefined" && editorComponentElement.value) {
-    componentResizeObserver = new ResizeObserver(measureComponentScreenRect);
-    componentResizeObserver.observe(editorComponentElement.value);
-  }
+  const element = editorComponentElement.value;
+  if (!element) return;
+  removeScreenGeometryListeners = bindScreenGeometryTracking({
+    target: {
+      addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
+      removeEventListener: (type, listener, capture) => window.removeEventListener(type, listener, capture),
+    },
+    element,
+    measure: measureComponentScreenRect,
+    createResizeObserver: typeof ResizeObserver === "undefined"
+      ? undefined
+      : (listener) => {
+          const observer = new ResizeObserver(listener);
+          return {
+            observe: (target) => observer.observe(target as Element),
+            disconnect: () => observer.disconnect(),
+          };
+        },
+  });
 }
 
 watch(
@@ -314,6 +325,7 @@ watch(
     else {
       stopScreenGeometryTracking();
       componentScreenRect.value = null;
+      measuredComponentRect.value = null;
     }
   },
   { flush: "post" },
@@ -422,7 +434,6 @@ const MINIMUM_COMPONENT_PIXELS = 100;
 let resizeStartX = 0;
 let resizeStartY = 0;
 let resizeStartRect: ComponentRect = { x: 0, y: 0, sizeX: 1, sizeY: 1 };
-const resizeStartScreenRect = ref<ScreenRect | null>(null);
 let finalResizeRect: ComponentRect = resizeStartRect;
 const resizeCommitter = createAnimationFrameCommitter<ComponentRect>({
   requestFrame: (callback) => requestAnimationFrame(callback),
@@ -449,7 +460,6 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
   resizeStartY = e.clientY;
   resizeStartRect = componentRect();
   measureComponentScreenRect();
-  resizeStartScreenRect.value = componentScreenRect.value;
   finalResizeRect = resizeStartRect;
   resizePreviewRect.value = resizeStartRect;
   isResizing.value = true;
@@ -473,9 +483,10 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
   const onUp = () => {
     resizeCommitter.flush();
     componentScreenRect.value = activeComponentScreenRect.value;
+    measuredComponentRect.value = finalResizeRect;
+    measuredScreenUnitPixels.value = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
     isResizing.value = false;
     resizePreviewRect.value = null;
-    resizeStartScreenRect.value = null;
     emit("updateGuide", null);
     removePointerListeners?.();
     emit("transformEnd", { kind: "resize", rect: finalResizeRect });

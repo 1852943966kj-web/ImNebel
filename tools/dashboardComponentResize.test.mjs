@@ -23,8 +23,10 @@ try {
 
   const {
     bindPointerTransformListeners,
+    bindScreenGeometryTracking,
     createAnimationFrameCommitter,
     resizeComponentRect,
+    resolvePendingComponentScreenRect,
     resolveResizePreviewPlacement,
     resolveMinimumComponentUnits,
     resolveTransformOverlayLayout,
@@ -149,6 +151,78 @@ try {
   assert.equal(pointerListeners.size, 0);
   assert.deepEqual(removedPointerTypes.sort(), ['mousemove', 'mouseup']);
 
+  const measuredAtScale042 = resolvePendingComponentScreenRect({
+    measuredScreenRect: { left: 200, top: 160, width: 42, height: 42 },
+    measuredComponentRect: { x: 10, y: 10, sizeX: 5, sizeY: 5 },
+    pendingComponentRect: { x: 9, y: 10, sizeX: 6, sizeY: 5 },
+    unitScreenPixels: 8.4,
+  });
+  assert.deepEqual(measuredAtScale042, {
+    left: 191.6,
+    top: 160,
+    width: 50.4,
+    height: 42,
+  }, 'pending geometry must be derived from the latest measured screen and logical rects');
+  assert.deepEqual(resolvePendingComponentScreenRect({
+    measuredScreenRect: { left: 160, top: 120, width: 42, height: 42 },
+    measuredComponentRect: { x: 10, y: 10, sizeX: 5, sizeY: 5 },
+    pendingComponentRect: { x: 9, y: 10, sizeX: 6, sizeY: 5 },
+    unitScreenPixels: 8.4,
+  }), {
+    left: 151.6,
+    top: 120,
+    width: 50.4,
+    height: 42,
+  }, 'canvas scroll must move pending controls with the latest measured component');
+  assert.deepEqual(resolvePendingComponentScreenRect({
+    measuredScreenRect: { left: 160, top: 120, width: 50, height: 50 },
+    measuredComponentRect: { x: 9, y: 10, sizeX: 6, sizeY: 5 },
+    pendingComponentRect: { x: 9, y: 10, sizeX: 7, sizeY: 5 },
+    unitScreenPixels: 10,
+  }), {
+    left: 160,
+    top: 120,
+    width: 60,
+    height: 50,
+  }, 'fit-scale changes must use the new measured size and current screen unit');
+
+  const screenListeners = new Map();
+  const removedScreenTypes = [];
+  let screenMeasurements = 0;
+  let observerDisconnects = 0;
+  let observerCallback = null;
+  const releaseScreenGeometry = bindScreenGeometryTracking({
+    target: {
+      addEventListener: (type, listener) => screenListeners.set(type, listener),
+      removeEventListener: (type, listener) => {
+        if (screenListeners.get(type) === listener) screenListeners.delete(type);
+        removedScreenTypes.push(type);
+      },
+    },
+    element: {},
+    measure: () => { screenMeasurements += 1; },
+    createResizeObserver: (callback) => {
+      observerCallback = callback;
+      return {
+        observe: () => {},
+        disconnect: () => { observerDisconnects += 1; },
+      };
+    },
+  });
+  assert.equal(screenMeasurements, 1, 'tracking must measure immediately');
+  screenListeners.get('scroll')();
+  screenListeners.get('resize')();
+  observerCallback();
+  assert.equal(screenMeasurements, 4, 'scroll, window resize and element resize must all remeasure');
+  const staleScreenCallbacks = [...screenListeners.values(), observerCallback];
+  releaseScreenGeometry();
+  releaseScreenGeometry();
+  assert.equal(screenListeners.size, 0);
+  assert.deepEqual(removedScreenTypes.sort(), ['resize', 'scroll']);
+  assert.equal(observerDisconnects, 1, 'screen geometry observer cleanup must be idempotent');
+  staleScreenCallbacks.forEach((callback) => callback());
+  assert.equal(screenMeasurements, 4, 'cleaned up listeners and observer callbacks must stop updating geometry');
+
   const intersects = (first, second) => first.left < second.left + second.width
     && first.left + first.width > second.left
     && first.top < second.top + second.height
@@ -232,6 +306,8 @@ try {
   assert.match(editorComponentSource, /<Teleport to="body">/, 'resize preview must escape the scaled and clipped canvas');
   assert.match(editorComponentSource, /transform-interaction-overlay/, 'all resize handles must render in the screen-space overlay');
   assert.match(editorComponentSource, /componentScreenRect/, 'overlay geometry must be stored as reactive screen state after DOM updates');
+  assert.match(editorComponentSource, /measuredComponentRect/, 'pending geometry must use the logical rect captured with the latest screen measurement');
+  assert.match(editorComponentSource, /bindScreenGeometryTracking/, 'scroll, resize and element measurement lifecycle must share one cleanup path');
   assert.match(editorComponentSource, /resizePreviewElement[\s\S]*resolveResizePreviewPlacement/, 'preview placement must use its measured screen size and the pending host rect');
   assert.doesNotMatch(editorComponentSource, /resize-size-preview--inside/, 'preview fallback must not cover chart content');
   assert.match(editorComponentSource, /transformStart/, 'pointer transforms must publish their starting rectangle');

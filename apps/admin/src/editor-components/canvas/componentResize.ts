@@ -118,6 +118,28 @@ export function resolveTransformOverlayLayout(input: {
   };
 }
 
+export function resolvePendingComponentScreenRect(input: {
+  measuredScreenRect: ScreenRect;
+  measuredComponentRect: ComponentRect;
+  pendingComponentRect: ComponentRect;
+  unitScreenPixels: number;
+}): ScreenRect {
+  const measured = normalizedScreenRect(input.measuredScreenRect);
+  const unitScreenPixels = positiveNumber(input.unitScreenPixels, 1);
+  return {
+    left: measured.left + (input.pendingComponentRect.x - input.measuredComponentRect.x) * unitScreenPixels,
+    top: measured.top + (input.pendingComponentRect.y - input.measuredComponentRect.y) * unitScreenPixels,
+    width: Math.max(
+      0,
+      measured.width + (input.pendingComponentRect.sizeX - input.measuredComponentRect.sizeX) * unitScreenPixels,
+    ),
+    height: Math.max(
+      0,
+      measured.height + (input.pendingComponentRect.sizeY - input.measuredComponentRect.sizeY) * unitScreenPixels,
+    ),
+  };
+}
+
 export function resolveResizePreviewPlacement(input: {
   hostRect: ScreenRect;
   previewSize: PixelSize;
@@ -336,5 +358,40 @@ export function bindPointerTransformListeners(
     active = false;
     target.removeEventListener('mousemove', onMove);
     target.removeEventListener('mouseup', onUp);
+  };
+}
+
+type ScreenGeometryTarget = {
+  addEventListener: (type: 'resize' | 'scroll', listener: () => void, capture?: boolean) => void;
+  removeEventListener: (type: 'resize' | 'scroll', listener: () => void, capture?: boolean) => void;
+};
+
+type ScreenGeometryObserver = {
+  observe: (element: object) => void;
+  disconnect: () => void;
+};
+
+export function bindScreenGeometryTracking(input: {
+  target: ScreenGeometryTarget;
+  element: object;
+  measure: () => void;
+  createResizeObserver?: (listener: () => void) => ScreenGeometryObserver;
+}): () => void {
+  let active = true;
+  const measureWhileActive = () => {
+    if (active) input.measure();
+  };
+  input.target.addEventListener('resize', measureWhileActive);
+  input.target.addEventListener('scroll', measureWhileActive, true);
+  const observer = input.createResizeObserver?.(measureWhileActive);
+  observer?.observe(input.element);
+  measureWhileActive();
+
+  return () => {
+    if (!active) return;
+    active = false;
+    input.target.removeEventListener('resize', measureWhileActive);
+    input.target.removeEventListener('scroll', measureWhileActive, true);
+    observer?.disconnect();
   };
 }
