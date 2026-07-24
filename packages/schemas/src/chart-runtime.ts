@@ -366,11 +366,7 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
     : undefined;
   const normalizedBarWidthMode: 'auto' | 'fixed' = barWidthMode === 'fixed'
     ? 'fixed'
-    : barWidthMode === 'auto'
-      ? 'auto'
-      : fixedWidth === undefined
-        ? 'auto'
-        : 'fixed';
+    : 'auto';
   const barSeriesGapPercent = optionalPercent(
     nestedBar.seriesGapPercent
       ?? nestedBar.gapPercent

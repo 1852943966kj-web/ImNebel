@@ -172,11 +172,7 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   );
   const barWidthMode = visual.bar?.widthMode === 'fixed'
     ? 'fixed'
-    : visual.bar?.widthMode === 'auto' || visual.bar?.maxWidth === 'auto'
-      ? 'auto'
-      : configuredFixedWidth === undefined
-        ? 'auto'
-        : 'fixed';
+    : 'auto';
   const fixedWidth = barWidthMode === 'fixed' ? configuredFixedWidth ?? 24 : undefined;
   if (fixedWidth !== undefined) {
     visualCustomStyle.barMaxWidth = fixedWidth;

@@ -201,6 +201,54 @@ assert.equal(canonicalBarLegacyConfig.barGap, '80%');
 assert.equal(canonicalBarLegacyConfig.barWidthMode, 'fixed');
 assert.equal(canonicalBarLegacyConfig.customStyle.barMaxWidth, 72);
 
+const missingCanonicalModeSchemaSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'missing-canonical-width-mode-source',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    visual: { bar: { fixedWidth: 72 } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const missingCanonicalModeDirectSpec = {
+  ...canonicalBarGeometrySpec,
+  id: 'missing-canonical-width-mode-adapter',
+  visual: {
+    ...canonicalBarGeometrySpec.visual,
+    bar: { fixedWidth: 72 },
+  },
+};
+const invalidCanonicalModeDirectSpec = {
+  ...missingCanonicalModeDirectSpec,
+  id: 'invalid-canonical-width-mode-adapter',
+  visual: {
+    ...missingCanonicalModeDirectSpec.visual,
+    bar: { widthMode: 'invalid', fixedWidth: 72 },
+  },
+};
+const missingCanonicalModeGeometry = barGeometryModelFromVisual({ fixedWidth: 72 });
+const missingCanonicalModeAdapterConfig = runtimeSpecToLegacyChartConfig(missingCanonicalModeDirectSpec);
+assert.deepEqual(
+  {
+    schemaSource: missingCanonicalModeSchemaSpec.visual.bar.widthMode,
+    sharedHelper: missingCanonicalModeGeometry.widthMode,
+    runtimeAdapter: missingCanonicalModeAdapterConfig.barWidthMode,
+  },
+  { schemaSource: 'auto', sharedHelper: 'auto', runtimeAdapter: 'auto' },
+  'canonical widthMode 缺失时 schema SOURCE、编辑器 helper、runtime adapter 必须统一为 auto',
+);
+assert.equal(missingCanonicalModeSchemaSpec.visual.bar.fixedWidth, 72, 'schema auto 必须保留固定宽度记忆');
+assert.equal(missingCanonicalModeGeometry.fixedWidth, 72, '编辑器 auto 必须保留固定宽度记忆');
+assert.equal(
+  missingCanonicalModeAdapterConfig.customStyle?.barMaxWidth,
+  undefined,
+  'raw canonical missing mode 不得由 runtime adapter 发送记忆宽度',
+);
+const invalidCanonicalModeAdapterConfig = runtimeSpecToLegacyChartConfig(invalidCanonicalModeDirectSpec);
+assert.equal(invalidCanonicalModeAdapterConfig.barWidthMode, 'auto');
+assert.equal(invalidCanonicalModeAdapterConfig.customStyle?.barMaxWidth, undefined);
+
 const invalidFixedWidthSpec = runtime.migrateLegacyChartConfigToSpec({
   chartId: 'invalid-fixed-width',
   viewConfig: {
@@ -938,6 +986,28 @@ const runtimeOptionInput = {
   renderTokens: sharedRuntimeTokens,
   container: { width: 520, height: 300, role: 'panel', density: 'normal' },
 };
+
+for (const [modeName, modeSpec] of [
+  ['missing', missingCanonicalModeDirectSpec],
+  ['invalid', invalidCanonicalModeDirectSpec],
+]) {
+  const modeOption = buildRuntimeChartOption({
+    spec: modeSpec,
+    result: runtime.buildChartDataResult(modeSpec, [{ 月份: '7月', 销售额: 1280 }]),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 960, height: 420, role: 'panel', density: 'normal' },
+  });
+  assert.equal(modeOption.series[0].barWidth, undefined, `${modeName} mode 不得发送 barWidth`);
+  assert.equal(modeOption.series[0].barMaxWidth, undefined, `${modeName} mode 不得发送 barMaxWidth`);
+}
+const explicitFixedModeOption = buildRuntimeChartOption({
+  spec: canonicalBarGeometrySpec,
+  result: runtime.buildChartDataResult(canonicalBarGeometrySpec, [{ 月份: '7月', 销售额: 1280 }]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 960, height: 420, role: 'panel', density: 'normal' },
+});
+assert.equal(explicitFixedModeOption.series[0].barWidth, undefined);
+assert.equal(explicitFixedModeOption.series[0].barMaxWidth, 72, '显式 fixed 仍必须发送规范固定宽度');
 
 function stableOptionProjection(value) {
   if (typeof value === 'function') return `[Function:${value.name || 'anonymous'}]`;
