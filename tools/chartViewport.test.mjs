@@ -67,61 +67,106 @@ await writeFile(runtimeRendererTemplateOutfile, compiledRuntimeRendererTemplate.
 const { ssrRender: runtimeRendererSsrRender } = await import(
   `${pathToFileURL(runtimeRendererTemplateOutfile).href}?v=${Date.now()}`
 );
-const runtimeRendererApp = createSSRApp({
-  ssrRender: runtimeRendererSsrRender,
-  setup() {
-    return {
-      isMetricChart: false,
-      metricReady: false,
-      effectiveRenderState: { status: 'ready' },
-      tokens: {},
-      rootStyle: {},
-      spec: { chartType: 'bar' },
-      hasCategoryNavigator: false,
-      serializedChartOption: '{}',
-      runtimeTitleText: '',
-      plotRef: null,
-      isTableChart: false,
-      hasChartData: true,
-      chartSeriesAccessibilitySummary: '图表系列：销售额',
-      renderKey: 'named-series',
-      chartOption: { series: [{ name: '销售额', data: [12] }] },
-      handleChartClick() {},
-      handleCategoryDataZoom() {},
-    };
-  },
+async function renderRuntimeRendererTemplate({
+  isTableChart,
+  hasChartData,
+  summary = '',
+}) {
+  const runtimeRendererApp = createSSRApp({
+    ssrRender: runtimeRendererSsrRender,
+    setup() {
+      return {
+        isMetricChart: false,
+        metricReady: false,
+        effectiveRenderState: { status: 'ready' },
+        tokens: {},
+        rootStyle: {},
+        spec: { chartType: isTableChart ? 'table' : 'bar' },
+        hasCategoryNavigator: false,
+        serializedChartOption: '{}',
+        runtimeTitleText: '',
+        plotRef: null,
+        isTableChart,
+        resolvedTableColumns: [],
+        resolvedTableRows: [],
+        tablePagination: false,
+        tableScroll: {},
+        hasChartData,
+        chartSeriesAccessibilitySummary: summary,
+        renderKey: 'runtime-renderer-test',
+        chartOption: summary
+          ? { series: [{ name: '销售额', data: [12] }] }
+          : { series: [{ data: [12] }] },
+        handleChartClick() {},
+        handleCategoryDataZoom() {},
+      };
+    },
+  });
+  runtimeRendererApp.component('DashboardComponentState', {
+    setup(_props, { slots }) {
+      return () => h('section', { class: 'dashboard-state-stub' }, slots.default?.());
+    },
+  });
+  runtimeRendererApp.component('MetricCardRenderer', {
+    setup() {
+      return () => h('div', { 'data-metric-card-stub': 'mounted' });
+    },
+  });
+  runtimeRendererApp.component('a-table', {
+    setup() {
+      return () => h('div', { 'data-table-stub': 'mounted' });
+    },
+  });
+  runtimeRendererApp.component('v-chart', {
+    setup() {
+      return () => h('div', { 'data-v-chart-stub': 'mounted' });
+    },
+  });
+  return renderToString(runtimeRendererApp);
+}
+
+const tableReadyHtml = await renderRuntimeRendererTemplate({
+  isTableChart: true,
+  hasChartData: true,
 });
-runtimeRendererApp.component('DashboardComponentState', {
-  setup(_props, { slots }) {
-    return () => h('section', { class: 'dashboard-state-stub' }, slots.default?.());
-  },
+assert.match(tableReadyHtml, /data-table-stub="mounted"/, '有数据表格必须挂载 a-table');
+assert.doesNotMatch(tableReadyHtml, /data-v-chart-stub="mounted"/, '表格不能同时挂载 VChart');
+assert.doesNotMatch(tableReadyHtml, /runtime-chart-empty/, '有数据表格不能同时渲染图表空态');
+
+const tableNoDataHtml = await renderRuntimeRendererTemplate({
+  isTableChart: true,
+  hasChartData: false,
 });
-runtimeRendererApp.component('MetricCardRenderer', {
-  setup() {
-    return () => h('div', { 'data-metric-card-stub': 'mounted' });
-  },
+assert.match(tableNoDataHtml, /data-table-stub="mounted"/, '无数据表格仍由 a-table 自身处理空数据');
+assert.doesNotMatch(tableNoDataHtml, /data-v-chart-stub="mounted"/, '无数据表格不能挂载 VChart');
+assert.doesNotMatch(tableNoDataHtml, /runtime-chart-empty/, '无数据表格不能重复渲染图表空态');
+
+const namedSeriesHtml = await renderRuntimeRendererTemplate({
+  isTableChart: false,
+  hasChartData: true,
+  summary: '图表系列：销售额',
 });
-runtimeRendererApp.component('a-table', {
-  setup() {
-    return () => h('div', { 'data-table-stub': 'mounted' });
-  },
-});
-runtimeRendererApp.component('v-chart', {
-  setup() {
-    return () => h('div', { 'data-v-chart-stub': 'mounted' });
-  },
-});
-const runtimeRendererHtml = await renderToString(runtimeRendererApp);
+assert.match(namedSeriesHtml, /runtime-chart-series-summary/, '有命名系列时必须渲染 sr-only 系列摘要');
 assert.match(
-  runtimeRendererHtml,
-  /runtime-chart-series-summary/,
-  '有命名系列时必须渲染 sr-only 系列摘要',
-);
-assert.match(
-  runtimeRendererHtml,
+  namedSeriesHtml,
   /data-v-chart-stub="mounted"/,
   '有命名系列时仍必须挂载 VChart，不能被可访问摘要挤出渲染分支',
 );
+
+const unnamedSeriesHtml = await renderRuntimeRendererTemplate({
+  isTableChart: false,
+  hasChartData: true,
+});
+assert.doesNotMatch(unnamedSeriesHtml, /runtime-chart-series-summary/, '无命名系列时不渲染空摘要');
+assert.match(unnamedSeriesHtml, /data-v-chart-stub="mounted"/, '无命名系列时仍必须挂载 VChart');
+
+const chartNoDataHtml = await renderRuntimeRendererTemplate({
+  isTableChart: false,
+  hasChartData: false,
+});
+assert.doesNotMatch(chartNoDataHtml, /data-table-stub="mounted"/, '普通图表空态不能挂载 a-table');
+assert.doesNotMatch(chartNoDataHtml, /data-v-chart-stub="mounted"/, '普通图表无数据时不能挂载 VChart');
+assert.match(chartNoDataHtml, /runtime-chart-empty/, '普通图表无数据时必须只渲染图表空态');
 
 const verticalNavigatorInput = {
   chartType: 'combo',

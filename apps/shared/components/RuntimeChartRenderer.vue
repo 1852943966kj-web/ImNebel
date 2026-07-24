@@ -42,26 +42,28 @@
             row-key="__idx"
           />
 
-          <div
-            v-if="hasChartData && chartSeriesAccessibilitySummary"
-            class="runtime-chart-series-summary"
-          >
-            {{ chartSeriesAccessibilitySummary }}
-          </div>
+          <template v-else>
+            <div
+              v-if="hasChartData && chartSeriesAccessibilitySummary"
+              class="runtime-chart-series-summary"
+            >
+              {{ chartSeriesAccessibilitySummary }}
+            </div>
 
-          <v-chart
-            v-if="hasChartData"
-            :key="renderKey"
-            class="runtime-chart-echarts"
-            :option="chartOption"
-            autoresize
-            @click="handleChartClick"
-            @datazoom="handleCategoryDataZoom"
-          />
+            <v-chart
+              v-if="hasChartData"
+              :key="renderKey"
+              class="runtime-chart-echarts"
+              :option="chartOption"
+              autoresize
+              @click="handleChartClick"
+              @datazoom="handleCategoryDataZoom"
+            />
 
-          <slot v-else name="empty">
-            <div class="runtime-chart-empty">当前条件下暂无数据</div>
-          </slot>
+            <slot v-else name="empty">
+              <div class="runtime-chart-empty">当前条件下暂无数据</div>
+            </slot>
+          </template>
 
           <slot name="footer" />
         </div>
