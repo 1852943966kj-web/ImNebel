@@ -83,6 +83,8 @@ export type ChartViewport = {
       margin: number;
       fontSize: number;
       slotWidth: number;
+      labelWidth: number;
+      lineHeight: number;
       wrapMode: 'single-line' | 'character-wrap' | 'staggered-wrap';
       maxLines: number;
       inside: boolean;
@@ -205,6 +207,8 @@ type VisualXAxisMetrics = {
   margin: number;
   fontSize: number;
   slotWidth: number;
+  labelWidth: number;
+  lineHeight: number;
   wrapMode: ChartViewport['axes']['x']['wrapMode'];
   maxLines: number;
   inside: boolean;
@@ -246,7 +250,7 @@ function resolveVisualXAxisMetrics(input: {
     1,
     Math.floor((bandBudget - margin) / lineHeight) - staggeredOffsetLines,
   );
-  const maxLines = singleLine ? 1 : Math.min(3, availableContentLines);
+  const maxLines = singleLine ? 1 : Math.min(2, availableContentLines);
   const labelBand = !input.axis.visible
     ? 0
     : Math.min(
@@ -254,7 +258,17 @@ function resolveVisualXAxisMetrics(input: {
         margin + lineHeight * (maxLines + staggeredOffsetLines),
       );
 
-  return { labelBand, margin, fontSize, slotWidth, wrapMode, maxLines, inside: false };
+  return {
+    labelBand,
+    margin,
+    fontSize,
+    slotWidth,
+    labelWidth: Math.max(fontSize, slotWidth),
+    lineHeight,
+    wrapMode,
+    maxLines,
+    inside: false,
+  };
 }
 
 function normalizedCategoryCount(value: unknown): number {
@@ -968,6 +982,8 @@ function resolveChartViewportWithGeometryStrategy(
         margin: logicalMeasurement(xMetrics.margin, scale),
         fontSize: logicalMeasurement(xMetrics.fontSize, scale),
         slotWidth: logicalMeasurement(xMetrics.slotWidth, scale),
+        labelWidth: logicalMeasurement(xMetrics.labelWidth, scale),
+        lineHeight: logicalMeasurement(xMetrics.lineHeight, scale),
         wrapMode: xMetrics.wrapMode,
         maxLines: xMetrics.maxLines,
         inside: xMetrics.inside,

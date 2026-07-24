@@ -6,11 +6,11 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const outdir = resolve('.tmp-chart-viewport-right-label-policy-test');
-const outfile = resolve(outdir, 'chartViewport.mjs');
+const outfile = resolve(outdir, 'chartGeometry.mjs');
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 await build({
-  entryPoints: [resolve('apps/shared/chartViewport.ts')],
+  entryPoints: [resolve('apps/shared/chartGeometry.ts')],
   outfile,
   bundle: true,
   platform: 'node',
@@ -18,7 +18,7 @@ await build({
   target: 'node20',
 });
 
-const { resolveChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+const { resolveChartGeometry } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
 
 function rightLabelViewport({
   width,
@@ -28,33 +28,42 @@ function rightLabelViewport({
   labels,
   categories = Array.from({ length: categoryCount }, (_, index) => `类目-${index + 1}`),
 }) {
-  return resolveChartViewport({
+  return resolveChartGeometry({
     chartType: 'horizontalBar',
     logicalSize: { width, height },
     renderScale: 1,
-    title: { visible: false, height: 0 },
-    legend: { visible: false, position: 'none', height: 0 },
-    axes: {
-      x: { visible: true, type: 'value', labels: ['0', '100,000,000'], fontSize: 9 },
-      yLeft: { visible: true, type: 'category', labels: categories, fontSize: 9 },
+    categories,
+    totalSeriesCount: laneCount,
+    barSeriesCount: laneCount,
+    legendRequested: false,
+    axisFontSize: 9,
+    dataLabelFontSize: 9,
+    viewportInput: {
+      title: { visible: false, height: 0 },
+      legend: { visible: false, position: 'none', height: 0 },
+      axes: {
+        x: { visible: true, type: 'value', labels: ['0', '100,000,000'], fontSize: 9 },
+        yLeft: { visible: true, type: 'category', labels: categories, fontSize: 9 },
+      },
+      dataLabels: {
+        visible: true,
+        placement: 'right',
+        labels,
+        fontSize: 9,
+        minimumFontSize: 6,
+        textBorderWidth: 2,
+        laneCount,
+        distance: 4,
+      },
+      categoryNavigation: {
+        categoryCount,
+        longestCategoryWidth: 70,
+        longestValueLabelWidth: 90,
+        labelHeight: 9,
+        seriesCount: laneCount,
+      },
     },
-    dataLabels: {
-      visible: true,
-      placement: 'right',
-      labels,
-      fontSize: 9,
-      minimumFontSize: 6,
-      textBorderWidth: 2,
-      laneCount,
-      distance: 4,
-    },
-    categoryNavigation: {
-      categoryCount,
-      longestCategoryWidth: 70,
-      longestValueLabelWidth: 90,
-      labelHeight: 9,
-    },
-  });
+  }).viewport;
 }
 
 const longLabels = Array.from({ length: 21 * 6 }, (_, index) => `${99_999_999 - index}.00万元`);

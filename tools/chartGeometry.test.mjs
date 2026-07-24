@@ -233,6 +233,40 @@ try {
     assert.equal(geometry.viewport.legend.band > 0, visible, '未请求图例时不得保留 legend band');
   }
 
+  const nineBars = resolveChartGeometry({
+    chartType: 'horizontalBar', logicalSize: { width: 720, height: 240 }, renderScale: 1,
+    categories: Array.from({ length: 163 }, (_, index) => `类目${index + 1}`),
+    totalSeriesCount: 9, barSeriesCount: 9, categoryGapPercent: 20, seriesGapPercent: 30,
+  });
+  assert.equal(nineBars.bar.minimumSlotSpan >= 57, true, '9 柱类目槽位必须可容纳 4px 最小柱宽及组内间隔');
+  assert.equal(nineBars.bar.barWidth >= 4, true, '正常 720x240 容器的 9 柱宽不得低于 4px');
+
+  const sourceCategories = Array.from({ length: 163 }, (_, index) => `源类目${index + 1}`);
+  const sourceCountGeometry = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 360, height: 240 }, renderScale: 1,
+    categories: sourceCategories, totalSeriesCount: 1, barSeriesCount: 1,
+    viewportInput: { categoryNavigation: { categoryCount: 1, seriesCount: 1, longestCategoryWidth: 0, longestValueLabelWidth: 0, labelHeight: 11 } },
+  });
+  assert.equal(sourceCountGeometry.normalizedInput.sourceCategoryCount, 163);
+  assert.equal(sourceCountGeometry.navigator.visibleCount < 163, true, 'viewportInput 不得覆盖 categories 的源类目数');
+
+  const scaledFontGeometry = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 480, height: 300 }, renderScale: 0.5,
+    categories: ['一月'], totalSeriesCount: 1, barSeriesCount: 1,
+    axisFontSize: 14, dataLabelFontSize: 12, titleFontSize: 16,
+  });
+  assert.equal(scaledFontGeometry.strategy.text.axisFontSize * 0.5 >= 11, true);
+  assert.equal(scaledFontGeometry.strategy.text.labelFontSize * 0.5 >= 11, true);
+  assert.equal(scaledFontGeometry.strategy.text.titleFontSize * 0.5 >= 11, true);
+
+  const extreme = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: Number.MAX_VALUE, height: Number.MAX_VALUE }, renderScale: Number.MAX_VALUE,
+    categories: Array.from({ length: 10_000 }, (_, index) => `极大类目${index}`),
+    totalSeriesCount: Number.MAX_VALUE, barSeriesCount: Number.MAX_VALUE,
+  });
+  assertFiniteTree(extreme);
+  assert.equal(extreme.diagnostics.categoryMeasurementPasses, 1, '类目宽度与分位计算必须只做一次预计算');
+
   function assertFiniteTree(value) {
     if (typeof value === 'number') assert.equal(Number.isFinite(value), true, `必须是有限数值：${value}`);
     if (Array.isArray(value)) value.forEach(assertFiniteTree);

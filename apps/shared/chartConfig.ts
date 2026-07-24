@@ -618,7 +618,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     : visuallyCompact
       ? 3
       : 5;
-  const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  let axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
   const categories = rows.map((row) => categoryLabel(row, config.xField));
   const isHorizontal = config.chartType === 'horizontalBar';
   const isMiniTrend = config.chartType === 'miniTrend';
@@ -660,7 +660,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     MINIMUM_CHART_FONT_SIZE,
     Number(labelToken?.fontSize) || MINIMUM_CHART_FONT_SIZE,
   );
-  const dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
+  let dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
   const dataLabelTexts = seriesMeasures.flatMap((measure) => rows.map((row) => (
     formatOptionalMeasureValue(readValue(row, measure), measure, formatValue)
   )));
@@ -692,6 +692,9 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     totalSeriesCount: seriesRoles.length,
     barSeriesCount: seriesRoles.filter((role) => role.type === 'bar').length,
     legendRequested,
+    axisFontSize,
+    dataLabelFontSize,
+    titleFontSize: 13,
     longestValueLabelWidth: estimatedLabelWidth,
     categoryGapPercent: config.barCategoryGap,
     seriesGapPercent: config.barGap,
@@ -752,6 +755,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     },
   });
   const viewport = geometry.viewport;
+  axisFontSize = geometry.strategy.text.axisFontSize;
+  dataLabelFontSize = geometry.strategy.text.labelFontSize;
   const showLegend = viewport.legend.visible;
   const valueSplitNumber = geometry.strategy.axis.valueSplitNumber;
   const showValueAxisLabels = geometry.strategy.axis.reserveOutsideLabels;
@@ -943,6 +948,21 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       : undefined);
   const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
   const legendEdge = visuallyCompact ? 4 : 6;
+  const xCategoryCharactersPerLine = Math.max(
+    1,
+    Math.floor(viewport.axes.x.labelWidth / Math.max(1, axisFontSize)),
+  );
+  const formatXCategory = (value: unknown) => {
+    const characters = [...String(value ?? '')];
+    const visibleLimit = xCategoryCharactersPerLine * Math.max(1, viewport.axes.x.maxLines);
+    if (characters.length <= Math.max(32, visibleLimit)) return characters.join('');
+    const firstLine = characters.slice(0, xCategoryCharactersPerLine).join('');
+    const secondLine = characters.slice(
+      xCategoryCharactersPerLine,
+      Math.max(xCategoryCharactersPerLine, visibleLimit - 3),
+    ).join('');
+    return `${firstLine}\n${secondLine}...`;
+  };
   const formatCategory = (value: unknown) => String(value ?? '');
   return {
     __dashboardAdaptiveMode: viewport.mode,
@@ -1000,9 +1020,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         margin: viewport.axes.x.margin,
         inside: viewport.axes.x.inside,
         interval: isHorizontal ? undefined : 0,
-        hideOverlap: isHorizontal,
+        hideOverlap: false,
         align: isHorizontal ? 'right' : undefined,
-        formatter: isHorizontal ? axisLabelFormatter(config.yFields) : formatCategory,
+        width: isHorizontal ? undefined : viewport.axes.x.labelWidth,
+        height: isHorizontal ? undefined : viewport.axes.x.lineHeight * viewport.axes.x.maxLines,
+        lineHeight: isHorizontal ? undefined : viewport.axes.x.lineHeight,
+        overflow: isHorizontal ? undefined : 'truncate',
+        formatter: isHorizontal ? axisLabelFormatter(config.yFields) : formatXCategory,
       },
     },
     yAxis: config.chartType === 'combo' && config.lineMeasures.length > 0

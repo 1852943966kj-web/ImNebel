@@ -1286,7 +1286,7 @@ assert.equal(compactAxisOption.grid.top <= 10, true, '小尺寸普通图表不�
 assert.equal(compactAxisOption.grid.left > 10, true, '小尺寸数值轴标签必须使用独立外部 gutter');
 assert.equal(compactAxisOption.grid.right <= 10, true, '小尺寸普通图表只保留边缘安全区');
 assert.equal(compactAxisOption.grid.bottom >= 22, true, '小尺寸普通图表仍须保留可见横轴标签区');
-assert.equal(compactAxisOption.xAxis.axisLabel.fontSize <= 9, true, '小尺寸普通图表坐标标签字号应收敛');
+assert.equal(compactAxisOption.xAxis.axisLabel.fontSize >= 11, true, '小尺寸普通图表坐标标签视觉字号不得低于 11px');
 assert.equal(compactAxisOption.series[0].label.show, true, '小尺寸图也必须显示数据标签，重叠应通过布局处理');
 assert.equal(plotAreaRatio(compactAxisOption, 180, 128) >= 0.3, true, '小尺寸安全边距不能完全吞掉绘图区');
 
@@ -1501,5 +1501,23 @@ const mixedUnitAxisOption = buildAxisChartOption({
 assert.equal(mixedUnitAxisOption.yAxis[0].axisLabel.formatter, undefined, '混合单位轴不能套用单一 formatter');
 assert.equal(mixedUnitAxisOption.grid.left > 10, true, '混合单位数值轴也必须使用独立 gutter');
 assert.equal(plotAreaRatio(mixedUnitAxisOption, 560, 360) > 0, true, '混合单位轴 gutter 不得吞掉绘图区');
+
+const longCategoryText = '超长类目标签'.repeat(60);
+const longCategoryOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [{ field: 'value', aggregation: 'SUM' }],
+  }),
+  rows: [{ category: longCategoryText, value: 100 }, { category: '短标签', value: 80 }],
+  size: { width: 360, height: 260 },
+});
+assert.equal(longCategoryOption.xAxis.data[0], longCategoryText, 'axis 源数据必须保留完整类目');
+assert.equal(longCategoryOption.xAxis.axisLabel.hideOverlap, false);
+assert.equal(longCategoryOption.xAxis.axisLabel.overflow, 'truncate');
+assert.equal(longCategoryOption.xAxis.axisLabel.width > 0, true);
+assert.equal(longCategoryOption.xAxis.axisLabel.lineHeight > 0, true);
+assert.equal(longCategoryOption.xAxis.axisLabel.formatter(longCategoryText).includes('...'), true, '超长可见文本必须限制在两行槽内');
+assert.equal(longCategoryOption.xAxis.axisLabel.formatter('短标签'), '短标签', '普通短标签不得受损');
 
 console.log('chartConfig tests passed');
