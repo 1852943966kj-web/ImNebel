@@ -162,7 +162,10 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   const visualCustomStyle: Record<string, unknown> = {};
   const barRadius = clampedFiniteNumber(visual.bar?.radius, 0, Number.MAX_SAFE_INTEGER);
   if (barRadius !== undefined) visualCustomStyle.barRadius = barRadius;
-  const legacyBarMaxWidth = visual.bar?.maxWidth === 'auto'
+  const hasDeprecatedMaxWidth = Object.prototype.hasOwnProperty.call(visual.bar || {}, 'maxWidth');
+  const hasDeprecatedAuto = hasDeprecatedMaxWidth
+    && String(visual.bar?.maxWidth ?? '').trim().toLowerCase() === 'auto';
+  const legacyBarMaxWidth = hasDeprecatedAuto
     ? undefined
     : clampedFiniteNumber(visual.bar?.maxWidth, 8, 96);
   const configuredFixedWidth = clampedFiniteNumber(
@@ -173,7 +176,9 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   const hasWidthMode = Object.prototype.hasOwnProperty.call(visual.bar || {}, 'widthMode');
   const barWidthMode = hasWidthMode
     ? visual.bar?.widthMode === 'fixed' ? 'fixed' : 'auto'
-    : legacyBarMaxWidth !== undefined ? 'fixed' : 'auto';
+    : hasDeprecatedAuto
+      ? 'auto'
+      : legacyBarMaxWidth !== undefined ? 'fixed' : 'auto';
   const fixedWidth = barWidthMode === 'fixed' ? configuredFixedWidth ?? 24 : undefined;
   if (fixedWidth !== undefined) {
     visualCustomStyle.barMaxWidth = fixedWidth;

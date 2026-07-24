@@ -96,19 +96,24 @@ export function normalizeChartBarVisualSpec(
     ...asRecord(explicitVisual.bar),
   };
   const legacyBar = barVisualOverridesFromViewConfig(viewConfig);
-  const deprecatedMaxWidth = cleanText(nestedBar.maxWidth).toLowerCase() === 'auto'
+  const hasDeprecatedMaxWidth = Object.prototype.hasOwnProperty.call(nestedBar, 'maxWidth');
+  const hasDeprecatedAuto = hasDeprecatedMaxWidth
+    && cleanText(nestedBar.maxWidth).toLowerCase() === 'auto';
+  const deprecatedMaxWidth = hasDeprecatedAuto
     ? undefined
     : optionalClampedNumber(nestedBar.maxWidth, 8, 96);
   const rawFixedWidth = nestedBar.fixedWidth
     ?? deprecatedMaxWidth
-    ?? legacyBar?.fixedWidth;
+    ?? (hasDeprecatedAuto ? undefined : legacyBar?.fixedWidth);
   const hasCanonicalWidthMode = Object.prototype.hasOwnProperty.call(nestedBar, 'widthMode');
   const canonicalWidthMode = cleanText(nestedBar.widthMode).toLowerCase();
   const widthMode = hasCanonicalWidthMode
     ? canonicalWidthMode === 'fixed' ? 'fixed' : 'auto'
-    : deprecatedMaxWidth !== undefined || legacyBar?.widthMode === 'fixed'
-      ? 'fixed'
-      : 'auto';
+    : hasDeprecatedAuto
+      ? 'auto'
+      : deprecatedMaxWidth !== undefined || legacyBar?.widthMode === 'fixed'
+        ? 'fixed'
+        : 'auto';
   const fixedWidth = cleanText(rawFixedWidth)
     ? optionalClampedNumber(rawFixedWidth, 8, 96)
     : undefined;

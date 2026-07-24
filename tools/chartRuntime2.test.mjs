@@ -294,6 +294,111 @@ const explicitAutoLegacyWidthSpec = {
 };
 assert.equal(runtimeSpecToLegacyChartConfig(explicitAutoLegacyWidthSpec).barWidthMode, 'auto');
 assert.equal(runtimeSpecToLegacyChartConfig(explicitAutoLegacyWidthSpec).customStyle?.barMaxWidth, undefined);
+const mixedDeprecatedAutoSchemaSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'mixed-deprecated-auto-source',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    customStyle: { barMaxWidth: 72 },
+    visual: { bar: { maxWidth: 'auto' } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const mixedDeprecatedAutoDirectSpec = {
+  ...canonicalBarGeometrySpec,
+  id: 'mixed-deprecated-auto-adapter',
+  visual: {
+    ...canonicalBarGeometrySpec.visual,
+    bar: { maxWidth: 'auto' },
+  },
+};
+const mixedDeprecatedAutoRoundtrippedSpec = JSON.parse(JSON.stringify(mixedDeprecatedAutoDirectSpec));
+const mixedDeprecatedAutoSchemaRoundtrippedSpec = JSON.parse(JSON.stringify(mixedDeprecatedAutoSchemaSpec));
+for (const [sourceName, sourceSpec] of [
+  ['schema SOURCE', mixedDeprecatedAutoSchemaSpec],
+  ['schema JSON roundtrip', mixedDeprecatedAutoSchemaRoundtrippedSpec],
+  ['raw runtime adapter', mixedDeprecatedAutoDirectSpec],
+  ['raw JSON roundtrip', mixedDeprecatedAutoRoundtrippedSpec],
+]) {
+  const legacyConfig = runtimeSpecToLegacyChartConfig(sourceSpec);
+  assert.equal(legacyConfig.barWidthMode, 'auto', `${sourceName} 必须保留 deprecated auto`);
+  assert.equal(legacyConfig.customStyle?.barMaxWidth, undefined, `${sourceName} deprecated auto 不得发送宽度`);
+}
+assert.equal(mixedDeprecatedAutoSchemaSpec.visual.bar.widthMode, 'auto');
+assert.equal(
+  mixedDeprecatedAutoSchemaSpec.visual.bar.fixedWidth,
+  undefined,
+  '高层 deprecated auto 不得继承低层 legacy 数值为记忆宽度',
+);
+for (const precedenceCase of [
+  {
+    name: 'canonical auto wins',
+    viewConfig: {
+      customStyle: { barMaxWidth: 32 },
+      visual: { bar: { widthMode: 'auto', maxWidth: 72 } },
+    },
+    expected: { widthMode: 'auto', fixedWidth: 72, emittedWidth: undefined },
+  },
+  {
+    name: 'canonical fixed wins',
+    viewConfig: {
+      customStyle: { barMaxWidth: 72 },
+      visual: { bar: { widthMode: 'fixed', maxWidth: 'auto', fixedWidth: 40 } },
+    },
+    expected: { widthMode: 'fixed', fixedWidth: 40, emittedWidth: 40 },
+  },
+  {
+    name: 'deprecated auto beats lower numeric',
+    viewConfig: {
+      analysisVisualDefaults: { bar: { maxWidth: 64 } },
+      customStyle: { barMaxWidth: 72 },
+      visual: { bar: { maxWidth: 'auto' } },
+    },
+    expected: { widthMode: 'auto', fixedWidth: undefined, emittedWidth: undefined },
+  },
+  {
+    name: 'deprecated auto preserves canonical memory',
+    viewConfig: {
+      customStyle: { barMaxWidth: 72 },
+      visual: { bar: { maxWidth: 'auto', fixedWidth: 40 } },
+    },
+    expected: { widthMode: 'auto', fixedWidth: 40, emittedWidth: undefined },
+  },
+  {
+    name: 'deprecated numeric beats lower legacy',
+    viewConfig: {
+      customStyle: { barMaxWidth: 32 },
+      visual: { bar: { maxWidth: 72 } },
+    },
+    expected: { widthMode: 'fixed', fixedWidth: 72, emittedWidth: 72 },
+  },
+  {
+    name: 'legacy fallback without higher signal',
+    viewConfig: { customStyle: { barMaxWidth: 72 } },
+    expected: { widthMode: 'fixed', fixedWidth: 72, emittedWidth: 72 },
+  },
+]) {
+  const precedenceSpec = runtime.migrateLegacyChartConfigToSpec({
+    chartId: `bar-width-precedence-${precedenceCase.name}`,
+    viewConfig: {
+      chartType: 'bar',
+      xField: ['月份'],
+      yFields: [{ field: '销售额', aggregation: 'SUM' }],
+      ...precedenceCase.viewConfig,
+    },
+    dataSource: { kind: 'analysis', analysisTableId: '20' },
+  });
+  assert.equal(precedenceSpec.visual.bar.widthMode, precedenceCase.expected.widthMode, precedenceCase.name);
+  assert.equal(precedenceSpec.visual.bar.fixedWidth, precedenceCase.expected.fixedWidth, precedenceCase.name);
+  const precedenceLegacyConfig = runtimeSpecToLegacyChartConfig(precedenceSpec);
+  assert.equal(precedenceLegacyConfig.barWidthMode, precedenceCase.expected.widthMode, precedenceCase.name);
+  assert.equal(
+    precedenceLegacyConfig.customStyle?.barMaxWidth,
+    precedenceCase.expected.emittedWidth,
+    precedenceCase.name,
+  );
+}
 const missingCanonicalModeGeometry = barGeometryModelFromVisual({ fixedWidth: 72 });
 const missingCanonicalModeAdapterConfig = runtimeSpecToLegacyChartConfig(missingCanonicalModeDirectSpec);
 assert.deepEqual(
@@ -1058,6 +1163,10 @@ for (const [modeName, modeSpec] of [
   ['missing', missingCanonicalModeDirectSpec],
   ['invalid', invalidCanonicalModeDirectSpec],
   ['explicit auto legacy', explicitAutoLegacyWidthSpec],
+  ['mixed deprecated auto schema SOURCE', mixedDeprecatedAutoSchemaSpec],
+  ['mixed deprecated auto schema JSON roundtrip', mixedDeprecatedAutoSchemaRoundtrippedSpec],
+  ['mixed deprecated auto raw adapter', mixedDeprecatedAutoDirectSpec],
+  ['mixed deprecated auto raw JSON roundtrip', mixedDeprecatedAutoRoundtrippedSpec],
 ]) {
   const modeOption = buildRuntimeChartOption({
     spec: modeSpec,
