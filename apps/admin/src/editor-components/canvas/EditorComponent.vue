@@ -17,22 +17,29 @@
       <component :is="innerComp" :element="element" :render-scale="scale" v-bind="innerComponentThemeProps" />
     </div>
 
-    <!-- 选中态边框 -->
-    <div v-if="isActive" class="comp-selection-border" />
-
-    <!-- 8 方向 resize handles -->
-    <template v-if="isActive && !element.attr?.isLock">
-      <div class="resize-handle top-left" aria-hidden="true" @mousedown.stop="startResize($event, 'nw')" />
-      <div class="resize-handle top-center" aria-hidden="true" @mousedown.stop="startResize($event, 'n')" />
-      <div class="resize-handle top-right" aria-hidden="true" @mousedown.stop="startResize($event, 'ne')" />
-      <div class="resize-handle middle-left" aria-hidden="true" @mousedown.stop="startResize($event, 'w')" />
-      <div class="resize-handle middle-right" aria-hidden="true" @mousedown.stop="startResize($event, 'e')" />
-      <div class="resize-handle bottom-left" aria-hidden="true" @mousedown.stop="startResize($event, 'sw')" />
-      <div class="resize-handle bottom-center" aria-hidden="true" @mousedown.stop="startResize($event, 's')" />
-      <div class="resize-handle bottom-right" aria-hidden="true" @mousedown.stop="startResize($event, 'se')" />
-    </template>
   </div>
   <Teleport to="body">
+    <div
+      v-if="isActive && transformOverlayLayout"
+      class="comp-selection-border"
+      :style="selectionBorderStyle"
+    />
+    <div
+      v-if="isActive && !element.attr?.isLock && transformOverlayLayout"
+      class="transform-interaction-overlay"
+      :style="transformOverlayStyle"
+    >
+      <div
+        v-for="direction in resizeDirections"
+        :key="direction"
+        class="resize-handle"
+        :class="`resize-handle--${direction}`"
+        :data-resize-direction="direction"
+        :style="resizeHandleStyle(direction)"
+        aria-hidden="true"
+        @mousedown.stop="startResize($event, direction)"
+      />
+    </div>
     <output
       v-if="isResizing"
       ref="resizePreviewElement"
@@ -46,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, markRaw, onBeforeUnmount, shallowRef, watch } from "vue";
+import { ref, computed, markRaw, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
 import type { Component, VNode } from "vue";
 import type { EditorComponent as EditorComponentType } from "@/types/dashboard-center";
 import { useDashboardEditorStore } from "@/stores/dashboardEditor";
@@ -60,8 +67,11 @@ import {
   bindPointerTransformListeners,
   createAnimationFrameCommitter,
   resizeComponentRect,
+  resolveResizePreviewPlacement,
+  resolveTransformOverlayLayout,
   type ComponentRect,
   type ResizeDirection,
+  type ScreenRect,
 } from "./componentResize";
 
 // ---- 组件映射 ----
@@ -136,62 +146,96 @@ const isDragging = ref(false);
 const isResizing = ref(false);
 const editorComponentElement = ref<HTMLElement | null>(null);
 const resizePreviewElement = ref<HTMLElement | null>(null);
+const componentScreenRect = ref<ScreenRect | null>(null);
 const resizePreviewRect = ref<ComponentRect | null>(null);
-const resizePointer = ref({ x: 0, y: 0 });
 const resizeDirection = ref<ResizeDirection>("se");
+const resizeDirections: ResizeDirection[] = ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se'];
 const resizePreviewLabel = computed(() => {
   const rect = resizePreviewRect.value || componentRect();
   const pixelsPerUnit = props.gridSize * 2;
   return `${rect.sizeX * pixelsPerUnit} x ${rect.sizeY * pixelsPerUnit}`;
 });
+const activeComponentScreenRect = computed<ScreenRect | null>(() => {
+  const pending = resizePreviewRect.value;
+  const startScreen = resizeStartScreenRect.value;
+  if (!isResizing.value || !pending || !startScreen) return componentScreenRect.value;
+  const unitScreen = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
+  return {
+    left: startScreen.left + (pending.x - resizeStartRect.x) * unitScreen,
+    top: startScreen.top + (pending.y - resizeStartRect.y) * unitScreen,
+    width: startScreen.width + (pending.sizeX - resizeStartRect.sizeX) * unitScreen,
+    height: startScreen.height + (pending.sizeY - resizeStartRect.sizeY) * unitScreen,
+  };
+});
+const transformOverlayLayout = computed(() => {
+  const componentRect = activeComponentScreenRect.value;
+  if (!componentRect) return null;
+  return resolveTransformOverlayLayout({
+    componentRect,
+    viewport: {
+      width: typeof window === "undefined" ? 1920 : window.innerWidth,
+      height: typeof window === "undefined" ? 1080 : window.innerHeight,
+    },
+    minimumInteractiveSize: 36,
+    handleSize: 9,
+    margin: 4,
+  });
+});
+const selectionBorderStyle = computed(() => {
+  const rect = transformOverlayLayout.value?.selection;
+  if (!rect) return {};
+  return {
+    left: `${rect.left}px`,
+    top: `${rect.top}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+  };
+});
+const transformOverlayStyle = computed(() => {
+  const frame = transformOverlayLayout.value?.frame;
+  if (!frame) return {};
+  return {
+    left: `${frame.left}px`,
+    top: `${frame.top}px`,
+    width: `${frame.width}px`,
+    height: `${frame.height}px`,
+  };
+});
+function resizeHandleStyle(direction: ResizeDirection) {
+  const layout = transformOverlayLayout.value;
+  if (!layout) return {};
+  const rect = layout.handles[direction];
+  return {
+    left: `${rect.left - layout.frame.left}px`,
+    top: `${rect.top - layout.frame.top}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+  };
+}
 const resizePreviewOverlay = computed(() => {
-  resizePreviewRect.value;
-  const host = editorComponentElement.value?.getBoundingClientRect();
+  const host = activeComponentScreenRect.value;
   const preview = resizePreviewElement.value?.getBoundingClientRect();
-  const pointer = resizePointer.value;
   const width = Math.max(90, preview?.width || 0);
   const height = Math.max(26, preview?.height || 0);
   const viewportWidth = typeof window === "undefined" ? 1920 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 1080 : window.innerHeight;
-  const margin = 8;
-  const gap = 8;
   if (!host) {
     return {
       placement: "right",
-      style: { left: `${pointer.x + gap}px`, top: `${pointer.y - height / 2}px` },
+      style: { left: "8px", top: "8px" },
     };
   }
-
-  const spaces = {
-    top: host.top - margin,
-    bottom: viewportHeight - host.bottom - margin,
-    left: host.left - margin,
-    right: viewportWidth - host.right - margin,
-  };
-  const required = { top: height + gap, bottom: height + gap, left: width + gap, right: width + gap };
-  const preferred = resizeDirection.value.includes("n")
-    ? "top"
-    : resizeDirection.value.includes("s")
-      ? "bottom"
-      : resizeDirection.value.includes("w")
-        ? "left"
-        : "right";
-  const sides = ([preferred, "top", "bottom", "right", "left"] as const)
-    .filter((side, index, values) => values.indexOf(side) === index);
-  const placement = sides.find((side) => spaces[side] >= required[side])
-    || sides.reduce((best, side) => spaces[side] > spaces[best] ? side : best, preferred);
-
-  let left = host.left + (host.width - width) / 2;
-  let top = host.top + (host.height - height) / 2;
-  if (placement === "top") top = host.top - gap - height;
-  if (placement === "bottom") top = host.bottom + gap;
-  if (placement === "left") left = host.left - gap - width;
-  if (placement === "right") left = host.right + gap;
-  left = Math.min(Math.max(margin, left), Math.max(margin, viewportWidth - width - margin));
-  top = Math.min(Math.max(margin, top), Math.max(margin, viewportHeight - height - margin));
+  const placement = resolveResizePreviewPlacement({
+    hostRect: host,
+    previewSize: { width, height },
+    viewport: { width: viewportWidth, height: viewportHeight },
+    preferredDirection: resizeDirection.value,
+    gap: 8,
+    margin: 8,
+  });
   return {
-    placement,
-    style: { left: `${left}px`, top: `${top}px` },
+    placement: placement.placement,
+    style: { left: `${placement.rect.left}px`, top: `${placement.rect.top}px` },
   };
 });
 
@@ -201,7 +245,6 @@ const componentStyle = computed(() => {
   const pxPerUnit = gs * 2;
   const theme = componentThemeRuntime.value;
   const tokens = theme.tokens;
-  const interactionScale = Math.max(0.1, Number(props.scale) || 1);
   const surface = resolveDashboardComponentSurface({
     componentKind: el.innerType,
     chartType: resolveDashboardChartType({ innerType: el.innerType, viewConfig: el.viewConfig }),
@@ -229,10 +272,61 @@ const componentStyle = computed(() => {
     "--dashboard-border-subtle": tokens.border.subtle,
     "--dashboard-state-selected-surface": tokens.state.selectedSurface,
     "--dashboard-focus-ring": tokens.focus.ring,
-    "--editor-resize-handle-size": `${7 / interactionScale}px`,
-    "--editor-resize-handle-border": `${1 / interactionScale}px`,
-    "--editor-resize-handle-offset": `${1 / interactionScale}px`,
   };
+});
+
+let componentResizeObserver: ResizeObserver | null = null;
+let removeScreenGeometryListeners: (() => void) | null = null;
+
+function measureComponentScreenRect() {
+  const rect = editorComponentElement.value?.getBoundingClientRect();
+  componentScreenRect.value = rect
+    ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    : null;
+}
+
+function stopScreenGeometryTracking() {
+  componentResizeObserver?.disconnect();
+  componentResizeObserver = null;
+  removeScreenGeometryListeners?.();
+  removeScreenGeometryListeners = null;
+}
+
+function startScreenGeometryTracking() {
+  stopScreenGeometryTracking();
+  measureComponentScreenRect();
+  window.addEventListener("resize", measureComponentScreenRect);
+  window.addEventListener("scroll", measureComponentScreenRect, true);
+  removeScreenGeometryListeners = () => {
+    window.removeEventListener("resize", measureComponentScreenRect);
+    window.removeEventListener("scroll", measureComponentScreenRect, true);
+  };
+  if (typeof ResizeObserver !== "undefined" && editorComponentElement.value) {
+    componentResizeObserver = new ResizeObserver(measureComponentScreenRect);
+    componentResizeObserver.observe(editorComponentElement.value);
+  }
+}
+
+watch(
+  () => props.isActive,
+  (active) => {
+    if (active) startScreenGeometryTracking();
+    else {
+      stopScreenGeometryTracking();
+      componentScreenRect.value = null;
+    }
+  },
+  { flush: "post" },
+);
+watch(
+  () => [props.element.x, props.element.y, props.element.sizeX, props.element.sizeY, props.gridSize, props.scale],
+  () => {
+    if (props.isActive) measureComponentScreenRect();
+  },
+  { flush: "post" },
+);
+onMounted(() => {
+  if (props.isActive) startScreenGeometryTracking();
 });
 
 // ---- 拖拽移动 ----
@@ -328,6 +422,7 @@ const MINIMUM_COMPONENT_PIXELS = 100;
 let resizeStartX = 0;
 let resizeStartY = 0;
 let resizeStartRect: ComponentRect = { x: 0, y: 0, sizeX: 1, sizeY: 1 };
+const resizeStartScreenRect = ref<ScreenRect | null>(null);
 let finalResizeRect: ComponentRect = resizeStartRect;
 const resizeCommitter = createAnimationFrameCommitter<ComponentRect>({
   requestFrame: (callback) => requestAnimationFrame(callback),
@@ -352,15 +447,15 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
   resizeDirection.value = dir;
   resizeStartX = e.clientX;
   resizeStartY = e.clientY;
-  resizePointer.value = { x: e.clientX, y: e.clientY };
   resizeStartRect = componentRect();
+  measureComponentScreenRect();
+  resizeStartScreenRect.value = componentScreenRect.value;
   finalResizeRect = resizeStartRect;
   resizePreviewRect.value = resizeStartRect;
   isResizing.value = true;
   emit("transformStart", { kind: "resize", rect: resizeStartRect });
 
   const onMove = (ev: MouseEvent) => {
-    resizePointer.value = { x: ev.clientX, y: ev.clientY };
     scheduleResize(resizeComponentRect({
       start: resizeStartRect,
       direction: resizeDirection.value,
@@ -377,8 +472,10 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
 
   const onUp = () => {
     resizeCommitter.flush();
+    componentScreenRect.value = activeComponentScreenRect.value;
     isResizing.value = false;
     resizePreviewRect.value = null;
+    resizeStartScreenRect.value = null;
     emit("updateGuide", null);
     removePointerListeners?.();
     emit("transformEnd", { kind: "resize", rect: finalResizeRect });
@@ -388,6 +485,7 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
 }
 
 onBeforeUnmount(() => {
+  stopScreenGeometryTracking();
   removePointerListeners?.();
   resizeCommitter.dispose();
 });
@@ -428,9 +526,16 @@ onBeforeUnmount(() => {
 }
 
 .comp-selection-border {
-  position: absolute;
-  inset: 0;
+  position: fixed;
+  z-index: 2998;
+  box-sizing: border-box;
   border: 1px solid #13a8a8;
+  pointer-events: none;
+}
+
+.transform-interaction-overlay {
+  position: fixed;
+  z-index: 2999;
   pointer-events: none;
 }
 
@@ -454,19 +559,18 @@ onBeforeUnmount(() => {
 /* Resize handles */
 .resize-handle {
   position: absolute;
-  width: var(--editor-resize-handle-size, 7px);
-  height: var(--editor-resize-handle-size, 7px);
+  box-sizing: border-box;
   background: #fff;
-  border: var(--editor-resize-handle-border, 1px) solid #13a8a8;
+  border: 1px solid #13a8a8;
   border-radius: 1px;
-  z-index: 10;
+  pointer-events: auto;
 }
-.top-left     { top: var(--editor-resize-handle-offset, 1px); left: var(--editor-resize-handle-offset, 1px); cursor: nw-resize; }
-.top-center   { top: var(--editor-resize-handle-offset, 1px); left: 50%; transform: translateX(-50%); cursor: n-resize; }
-.top-right    { top: var(--editor-resize-handle-offset, 1px); right: var(--editor-resize-handle-offset, 1px); cursor: ne-resize; }
-.middle-left  { top: 50%; left: var(--editor-resize-handle-offset, 1px); transform: translateY(-50%); cursor: w-resize; }
-.middle-right { top: 50%; right: var(--editor-resize-handle-offset, 1px); transform: translateY(-50%); cursor: e-resize; }
-.bottom-left  { bottom: var(--editor-resize-handle-offset, 1px); left: var(--editor-resize-handle-offset, 1px); cursor: sw-resize; }
-.bottom-center{ bottom: var(--editor-resize-handle-offset, 1px); left: 50%; transform: translateX(-50%); cursor: s-resize; }
-.bottom-right { bottom: var(--editor-resize-handle-offset, 1px); right: var(--editor-resize-handle-offset, 1px); cursor: se-resize; }
+.resize-handle--nw { cursor: nw-resize; }
+.resize-handle--n { cursor: n-resize; }
+.resize-handle--ne { cursor: ne-resize; }
+.resize-handle--w { cursor: w-resize; }
+.resize-handle--e { cursor: e-resize; }
+.resize-handle--sw { cursor: sw-resize; }
+.resize-handle--s { cursor: s-resize; }
+.resize-handle--se { cursor: se-resize; }
 </style>

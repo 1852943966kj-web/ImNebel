@@ -12,12 +12,163 @@ type PixelSize = {
   height: number;
 };
 
+export type ScreenRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+type ViewportSize = {
+  width: number;
+  height: number;
+};
+
+type PreviewPlacement = 'top' | 'right' | 'bottom' | 'left';
+
 function positiveNumber(value: number, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
+}
+
+function finiteNumber(value: number, fallback = 0): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function normalizedScreenRect(rect: ScreenRect): ScreenRect {
+  return {
+    left: finiteNumber(rect.left),
+    top: finiteNumber(rect.top),
+    width: Math.max(0, finiteNumber(rect.width)),
+    height: Math.max(0, finiteNumber(rect.height)),
+  };
+}
+
+export function resolveTransformOverlayLayout(input: {
+  componentRect: ScreenRect;
+  viewport: ViewportSize;
+  minimumInteractiveSize?: number;
+  handleSize?: number;
+  margin?: number;
+}): {
+  frame: ScreenRect;
+  selection: ScreenRect;
+  handles: Record<ResizeDirection, ScreenRect>;
+} {
+  const selection = normalizedScreenRect(input.componentRect);
+  const viewportWidth = positiveNumber(input.viewport.width, 1);
+  const viewportHeight = positiveNumber(input.viewport.height, 1);
+  const margin = Math.max(0, finiteNumber(input.margin ?? 4, 4));
+  const handleSize = positiveNumber(input.handleSize ?? 9, 9);
+  const minimumInteractiveSize = Math.max(
+    positiveNumber(input.minimumInteractiveSize ?? 36, 36),
+    handleSize * 3,
+  );
+  const availableWidth = Math.max(1, viewportWidth - margin * 2);
+  const availableHeight = Math.max(1, viewportHeight - margin * 2);
+  const frameWidth = Math.min(Math.max(selection.width, minimumInteractiveSize), availableWidth);
+  const frameHeight = Math.min(Math.max(selection.height, minimumInteractiveSize), availableHeight);
+  const frame = {
+    left: clamp(
+      selection.left + (selection.width - frameWidth) / 2,
+      margin,
+      Math.max(margin, viewportWidth - margin - frameWidth),
+    ),
+    top: clamp(
+      selection.top + (selection.height - frameHeight) / 2,
+      margin,
+      Math.max(margin, viewportHeight - margin - frameHeight),
+    ),
+    width: frameWidth,
+    height: frameHeight,
+  };
+  const horizontal = {
+    left: frame.left,
+    center: frame.left + (frame.width - handleSize) / 2,
+    right: frame.left + frame.width - handleSize,
+  };
+  const vertical = {
+    top: frame.top,
+    center: frame.top + (frame.height - handleSize) / 2,
+    bottom: frame.top + frame.height - handleSize,
+  };
+  const handle = (left: number, top: number): ScreenRect => ({
+    left,
+    top,
+    width: handleSize,
+    height: handleSize,
+  });
+
+  return {
+    frame,
+    selection,
+    handles: {
+      n: handle(horizontal.center, vertical.top),
+      s: handle(horizontal.center, vertical.bottom),
+      e: handle(horizontal.right, vertical.center),
+      w: handle(horizontal.left, vertical.center),
+      ne: handle(horizontal.right, vertical.top),
+      nw: handle(horizontal.left, vertical.top),
+      se: handle(horizontal.right, vertical.bottom),
+      sw: handle(horizontal.left, vertical.bottom),
+    },
+  };
+}
+
+export function resolveResizePreviewPlacement(input: {
+  hostRect: ScreenRect;
+  previewSize: PixelSize;
+  viewport: ViewportSize;
+  preferredDirection: ResizeDirection;
+  gap?: number;
+  margin?: number;
+}): { placement: PreviewPlacement; rect: ScreenRect } {
+  const host = normalizedScreenRect(input.hostRect);
+  const viewportWidth = positiveNumber(input.viewport.width, 1);
+  const viewportHeight = positiveNumber(input.viewport.height, 1);
+  const margin = Math.max(0, finiteNumber(input.margin ?? 8, 8));
+  const gap = Math.max(0, finiteNumber(input.gap ?? 8, 8));
+  const width = Math.min(positiveNumber(input.previewSize.width, 90), Math.max(1, viewportWidth - margin * 2));
+  const height = Math.min(positiveNumber(input.previewSize.height, 26), Math.max(1, viewportHeight - margin * 2));
+  const preferred: PreviewPlacement = input.preferredDirection.includes('n')
+    ? 'top'
+    : input.preferredDirection.includes('s')
+      ? 'bottom'
+      : input.preferredDirection.includes('w')
+        ? 'left'
+        : 'right';
+  const placements = ([preferred, 'top', 'bottom', 'right', 'left'] as PreviewPlacement[])
+    .filter((placement, index, values) => values.indexOf(placement) === index);
+
+  const candidateFor = (placement: PreviewPlacement): ScreenRect => {
+    let left = host.left + (host.width - width) / 2;
+    let top = host.top + (host.height - height) / 2;
+    if (placement === 'top') top = host.top - gap - height;
+    if (placement === 'bottom') top = host.top + host.height + gap;
+    if (placement === 'left') left = host.left - gap - width;
+    if (placement === 'right') left = host.left + host.width + gap;
+    return {
+      left: clamp(left, margin, Math.max(margin, viewportWidth - width - margin)),
+      top: clamp(top, margin, Math.max(margin, viewportHeight - height - margin)),
+      width,
+      height,
+    };
+  };
+  const intersects = (first: ScreenRect, second: ScreenRect) =>
+    first.left < second.left + second.width
+    && first.left + first.width > second.left
+    && first.top < second.top + second.height
+    && first.top + first.height > second.top;
+
+  for (const placement of placements) {
+    const rect = candidateFor(placement);
+    if (!intersects(host, rect)) return { placement, rect };
+  }
+
+  return { placement: preferred, rect: candidateFor(preferred) };
 }
 
 export function resolveMinimumComponentUnits(input: {

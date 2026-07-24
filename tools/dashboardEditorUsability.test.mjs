@@ -90,8 +90,13 @@ assert.doesNotMatch(editorComponentSource, /SOFT_CARD_SHADOW|polishedShadow|poli
 assert.match(editorComponentSource, /border:\s*1px solid #13a8a8/, '画布组件选中态应使用 1px 青色轮廓');
 assert.match(
   editorComponentSource,
-  /--editor-resize-handle-size[\s\S]*width:\s*var\(--editor-resize-handle-size,\s*7px\)[\s\S]*height:\s*var\(--editor-resize-handle-size,\s*7px\)/,
-  '选中控制点应紧凑，并在画布缩放后保持稳定屏幕尺寸',
+  /\.transform-interaction-overlay[\s\S]*position:\s*fixed[\s\S]*pointer-events:\s*none/,
+  '选中控制层应脱离缩放画布，并且不能遮挡组件内容',
+);
+assert.match(
+  editorComponentSource,
+  /\.resize-handle[\s\S]*pointer-events:\s*auto/,
+  '固定屏幕尺寸的八向控制点应保持独立命中能力',
 );
 
 assert.match(filterAttrSource, /singleLinkedChart/, '筛选器参考字段应按单个联动图表收敛');

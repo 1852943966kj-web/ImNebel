@@ -25,7 +25,9 @@ try {
     bindPointerTransformListeners,
     createAnimationFrameCommitter,
     resizeComponentRect,
+    resolveResizePreviewPlacement,
     resolveMinimumComponentUnits,
+    resolveTransformOverlayLayout,
   } = await import(
     `${pathToFileURL(outfile).href}?v=${Date.now()}`
   );
@@ -147,6 +149,74 @@ try {
   assert.equal(pointerListeners.size, 0);
   assert.deepEqual(removedPointerTypes.sort(), ['mousemove', 'mouseup']);
 
+  const intersects = (first, second) => first.left < second.left + second.width
+    && first.left + first.width > second.left
+    && first.top < second.top + second.height
+    && first.top + first.height > second.top;
+  const contains = (rect, point) => point.x >= rect.left
+    && point.x <= rect.left + rect.width
+    && point.y >= rect.top
+    && point.y <= rect.top + rect.height;
+  for (const scale of [0.1, 0.42, 1, 4]) {
+    for (const logicalSize of [40, 100]) {
+      const layout = resolveTransformOverlayLayout({
+        componentRect: { left: 200, top: 160, width: logicalSize * scale, height: logicalSize * scale },
+        viewport: { width: 1440, height: 900 },
+        minimumInteractiveSize: 36,
+        handleSize: 9,
+        margin: 4,
+      });
+      assert.equal(layout.frame.width >= 36, true);
+      assert.equal(layout.frame.height >= 36, true);
+      const entries = Object.entries(layout.handles);
+      for (let index = 0; index < entries.length; index += 1) {
+        const [direction, rect] = entries[index];
+        const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        const hits = entries.filter(([, candidate]) => contains(candidate, center)).map(([name]) => name);
+        assert.deepEqual(hits, [direction], `${scale}/${logicalSize}/${direction} center must hit one handle`);
+        for (let next = index + 1; next < entries.length; next += 1) {
+          assert.equal(intersects(rect, entries[next][1]), false, `${scale}/${logicalSize} handles must not overlap`);
+        }
+      }
+    }
+  }
+
+  for (const [direction, host] of Object.entries({
+    n: { left: 200, top: 120, width: 180, height: 220 },
+    s: { left: 200, top: 120, width: 180, height: 220 },
+    e: { left: 200, top: 120, width: 420, height: 120 },
+    w: { left: 80, top: 120, width: 300, height: 120 },
+  })) {
+    const preview = resolveResizePreviewPlacement({
+      hostRect: host,
+      previewSize: { width: 90, height: 26 },
+      viewport: { width: 1000, height: 700 },
+      preferredDirection: direction,
+      gap: 8,
+      margin: 8,
+    });
+    assert.equal(intersects(host, preview.rect), false, `${direction} preview must remain outside the latest host rect`);
+  }
+  for (const host of [
+    { left: 0, top: 120, width: 180, height: 120 },
+    { left: 820, top: 120, width: 180, height: 120 },
+    { left: 200, top: 0, width: 180, height: 120 },
+    { left: 200, top: 580, width: 180, height: 120 },
+  ]) {
+    const preview = resolveResizePreviewPlacement({
+      hostRect: host,
+      previewSize: { width: 90, height: 26 },
+      viewport: { width: 1000, height: 700 },
+      preferredDirection: 'e',
+      gap: 8,
+      margin: 8,
+    });
+    assert.equal(preview.rect.left >= 8 && preview.rect.top >= 8, true);
+    assert.equal(preview.rect.left + preview.rect.width <= 992, true);
+    assert.equal(preview.rect.top + preview.rect.height <= 692, true);
+    assert.equal(intersects(host, preview.rect), false, 'edge preview must choose another external side');
+  }
+
   const [editorComponentSource, dashboardEditorSource, dashboardStoreSource] = await Promise.all([
     readFile('apps/admin/src/editor-components/canvas/EditorComponent.vue', 'utf8'),
     readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8'),
@@ -160,8 +230,9 @@ try {
   assert.match(editorComponentSource, /aria-live="polite"/, 'resize dimensions must be exposed as a polite live status');
   assert.match(editorComponentSource, /resize-size-preview/, 'resize dimensions must have a stable preview surface');
   assert.match(editorComponentSource, /<Teleport to="body">/, 'resize preview must escape the scaled and clipped canvas');
-  assert.match(editorComponentSource, /--editor-resize-handle-size/, 'resize handles must retain a stable screen-space hit target');
-  assert.match(editorComponentSource, /resizePreviewElement[\s\S]*getBoundingClientRect/, 'preview placement must use its measured screen size');
+  assert.match(editorComponentSource, /transform-interaction-overlay/, 'all resize handles must render in the screen-space overlay');
+  assert.match(editorComponentSource, /componentScreenRect/, 'overlay geometry must be stored as reactive screen state after DOM updates');
+  assert.match(editorComponentSource, /resizePreviewElement[\s\S]*resolveResizePreviewPlacement/, 'preview placement must use its measured screen size and the pending host rect');
   assert.doesNotMatch(editorComponentSource, /resize-size-preview--inside/, 'preview fallback must not cover chart content');
   assert.match(editorComponentSource, /transformStart/, 'pointer transforms must publish their starting rectangle');
   assert.match(editorComponentSource, /transformEnd/, 'pointer transforms must publish their final rectangle');
