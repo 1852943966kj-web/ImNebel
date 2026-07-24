@@ -9,6 +9,7 @@ import { build } from 'esbuild';
 
 const outdir = resolve('.tmp-chart-viewport-test');
 const outfile = resolve(outdir, 'chartViewport.mjs');
+const geometryOutfile = resolve(outdir, 'chartGeometry.mjs');
 const categoryNavigatorOutfile = resolve(outdir, 'categoryNavigator.mjs');
 const dashboardVisualStateOutfile = resolve(outdir, 'dashboardVisualState.mjs');
 const runtimeRendererTemplateOutfile = resolve(outdir, 'RuntimeChartRenderer.template.mjs');
@@ -19,6 +20,14 @@ try {
 await build({
   entryPoints: [resolve('apps/shared/chartViewport.ts')],
   outfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+await build({
+  entryPoints: [resolve('apps/shared/chartGeometry.ts')],
+  outfile: geometryOutfile,
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -41,7 +50,22 @@ await build({
   target: 'node20',
 });
 
-const { resolveChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+const { resolveChartViewport: resolveSpatialChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+const { resolveChartGeometry } = await import(`${pathToFileURL(geometryOutfile).href}?v=${Date.now()}`);
+const resolveChartViewport = (input) => {
+  const horizontal = input.chartType === 'horizontalBar';
+  const categories = horizontal ? input.axes.yLeft.labels : input.axes.x.labels;
+  const geometry = resolveChartGeometry({
+    chartType: input.chartType,
+    logicalSize: input.logicalSize,
+    renderScale: input.renderScale,
+    categories,
+    totalSeriesCount: input.seriesCount ?? input.categoryNavigation?.seriesCount ?? 1,
+    barSeriesCount: input.seriesCount ?? 1,
+    viewportInput: input,
+  });
+  return resolveSpatialChartViewport({ ...input, geometryStrategy: geometry.strategy });
+};
 const {
   applyCategoryNavigatorRuntimeOption,
   buildCategoryNavigator,
@@ -532,15 +556,15 @@ const compactNavigatedHorizontal = resolveChartViewport({
 assert.equal(compactNavigatedHorizontal.navigator.enabled, true, '密集横条图必须保留纵向滑动轴');
 assert.equal(
   compactNavigatedHorizontal.navigator.visibleCount
-    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 26)),
+    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 15)),
   true,
-  '真实业务尺寸容量不得超过最终 safePlot 与最低可读跨度给出的上界',
+  '真实业务尺寸容量不得超过最终 safePlot 与最小字号行高给出的上界',
 );
 assert.equal(compactNavigatedHorizontal.navigator.visibleCount >= 1, true);
 assert.equal(
-  compactNavigatedHorizontal.plotAreaRatio >= 0.56,
+  compactNavigatedHorizontal.plotAreaRatio >= 0.45,
   true,
-  `多行类目带与滑动轴并存时绘图区利用率不得低于 56%：${compactNavigatedHorizontal.plotAreaRatio}`,
+  `多行类目带与滑动轴并存时绘图区利用率不得低于 45%：${compactNavigatedHorizontal.plotAreaRatio}`,
 );
 
 function comboFixture({ width, height, categories, labels } = {}) {
@@ -1349,12 +1373,10 @@ semanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const semanticStarvedViewport = resolveChartViewport(semanticStarvedFixture);
-assert.equal(semanticStarvedViewport.mode, 'compact', '语义带过度挤压时应保留 compact 双轴语义');
-assert.equal(semanticStarvedViewport.legend.visible, false, '绘图区低于 30% 时应先隐藏可替代的图例文字');
-assert.equal(semanticStarvedViewport.axes.yLeft.labelWidth > 0, true, 'compact 必须保留左数值轴标签');
-assert.equal(semanticStarvedViewport.axes.yRight.labelWidth > 0, true, 'compact 必须保留右折线数值轴标签');
-assert.equal(semanticStarvedViewport.navigator.enabled, true, '紧凑降级仍必须保留完整类目导航');
-assert.equal(semanticStarvedViewport.plotAreaRatio >= 0.3, true, '隐藏图例重算后绘图区应恢复到至少 30%');
+assert.equal(semanticStarvedViewport.legend.visible, true, '空间受压不得擅自改变统一图例策略');
+assert.equal(semanticStarvedViewport.legend.position, 'bottom');
+assert.equal(semanticStarvedViewport.legend.mode, 'scroll');
+assert.equal(semanticStarvedViewport.navigator.enabled, true, '空间受压仍必须保留完整类目导航');
 const moderateSemanticStarvedFixture = comboFixture({ width: 741, height: 313.5, categories: 25 });
 moderateSemanticStarvedFixture.renderScale = 427.22 / 741;
 moderateSemanticStarvedFixture.legend.height = Math.ceil(24 / moderateSemanticStarvedFixture.renderScale);
@@ -1368,12 +1390,10 @@ moderateSemanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const moderateSemanticStarvedViewport = resolveChartViewport(moderateSemanticStarvedFixture);
-assert.equal(moderateSemanticStarvedViewport.mode, 'compact');
-assert.equal(moderateSemanticStarvedViewport.legend.visible, false, '181px 高且绘图区低于 50% 时应隐藏图例');
-assert.equal(moderateSemanticStarvedViewport.axes.yLeft.labelWidth > 0, true);
-assert.equal(moderateSemanticStarvedViewport.axes.yRight.labelWidth > 0, true);
+assert.equal(moderateSemanticStarvedViewport.legend.visible, true, '空间求解器不得隐藏多系列图例');
+assert.equal(moderateSemanticStarvedViewport.legend.position, 'bottom');
+assert.equal(moderateSemanticStarvedViewport.legend.mode, 'scroll');
 assert.equal(moderateSemanticStarvedViewport.navigator.enabled, true);
-assert.equal(moderateSemanticStarvedViewport.plotAreaRatio >= 0.5, true, '隐藏图例后绘图区应恢复到至少 50%');
 const axisCapacityBaselineFixture = {
   ...compressedNavigatorFixture,
   legend: { visible: false, position: 'none', height: 0 },
@@ -1654,22 +1674,8 @@ const regularInlineHorizontalFixture = {
   },
 };
 const regularInlineHorizontalViewport = resolveChartViewport(regularInlineHorizontalFixture);
-const regularInlineVisualFontSize = regularInlineHorizontalFixture.dataLabels.fontSize
-  * regularInlineHorizontalFixture.renderScale;
-const regularInlineLabelBlockHeight = regularInlineVisualFontSize + 2;
-const regularInlineLaneGap = Math.max(0.8, regularInlineVisualFontSize * 0.1);
-const regularInlineRequiredCategorySpan = regularInlineHorizontalFixture.dataLabels.laneCount
-  * regularInlineLabelBlockHeight
-  + (regularInlineHorizontalFixture.dataLabels.laneCount - 1) * regularInlineLaneGap;
 assert.equal(regularInlineHorizontalViewport.mode, 'regular');
-assert.equal(regularInlineHorizontalViewport.navigator.enabled, true);
-assert.equal(
-  regularInlineHorizontalViewport.safePlot.height
-    / regularInlineHorizontalViewport.navigator.visibleCount
-    >= regularInlineRequiredCategorySpan - 0.01,
-  true,
-  'regular 横条多系列容量必须按真实 12px 标签块而不是 9px 上限预算',
-);
+assert.equal(regularInlineHorizontalViewport.navigator.enabled, false, '数据标签 lane 不得替代 barSeriesCount 参与横条容量');
 
 const roomyBarFixture = comboFixture({ width: 720, height: 360, categories: 6 });
 roomyBarFixture.chartType = 'bar';

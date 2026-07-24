@@ -1,46 +1,57 @@
-import { resolveChartViewport, type ChartViewport, type ChartViewportInput } from './chartViewport';
+import {
+  resolveChartViewport,
+  type ChartViewport,
+  type ChartViewportGeometryStrategy,
+  type ChartViewportInput,
+  type ChartViewportMode,
+} from './chartViewport';
 
 export const CHART_FONT_FAMILY = 'SimSun, "宋体", STSong, serif';
 export const MINIMUM_CHART_FONT_SIZE = 11;
 
-export type ChartAdaptiveMode = 'regular' | 'compact' | 'micro';
-
-export type ChartGeometryStrategy = {
-  mode: ChartAdaptiveMode;
-  text: { axisFontSize: number; labelFontSize: number; titleFontSize: number };
-  axis: { valueSplitNumber: number; showNames: boolean; reserveOutsideLabels: boolean };
-  legend: { visible: boolean; position: 'bottom' | 'none'; mode: 'plain' | 'scroll' };
-  bar: { autoWidth: true; targetOccupancy: number; minimumWidth: number };
-  navigator: {
-    categoryAxis: 'x' | 'y';
-    orientation: 'horizontal' | 'vertical';
-    minimumCategorySpan: number;
-  };
-  minimumVisibleCategories: number;
-  preserveAllSeries: true;
-};
+export type ChartAdaptiveMode = ChartViewportMode;
+export type ChartGeometryStrategy = ChartViewportGeometryStrategy;
 
 export type ResolveChartGeometryInput = {
   chartType: string;
-  logicalSize: { width: number; height: number };
+  logicalSize?: { width?: unknown; height?: unknown };
   renderScale?: number;
   categories?: readonly unknown[];
   totalSeriesCount?: number;
   barSeriesCount?: number;
   longestValueLabelWidth?: number;
-  viewportInput?: Omit<ChartViewportInput, 'chartType' | 'logicalSize' | 'renderScale' | 'seriesCount' | 'geometryStrategy'>;
+  categoryGapPercent?: unknown;
+  seriesGapPercent?: unknown;
+  widthMode?: 'auto' | 'fixed';
+  fixedWidth?: unknown;
+  viewportInput?: Partial<Omit<ChartViewportInput, 'chartType' | 'logicalSize' | 'renderScale' | 'seriesCount' | 'geometryStrategy'>>;
 };
 
 export type BarGroupGeometry = {
   categoryGap: number;
   seriesGap: number;
   groupSpan: number;
+  barWidth: number;
   barMaxWidth: number;
+  categoryGapPercent: number;
+  seriesGapPercent: number;
   minimumSlotSpan: number;
 };
 
 export type ChartGeometry = {
-  input: ResolveChartGeometryInput;
+  normalizedInput: {
+    chartType: string;
+    logicalSize: { width: number; height: number };
+    renderScale: number;
+    categories: string[];
+    totalSeriesCount: number;
+    barSeriesCount: number;
+    longestValueLabelWidth: number;
+    categoryGapPercent: number;
+    seriesGapPercent: number;
+    widthMode: 'auto' | 'fixed';
+    fixedWidth?: number;
+  };
   strategy: ChartGeometryStrategy;
   viewport: ChartViewport;
   navigator: ChartViewport['navigator'];
@@ -53,12 +64,22 @@ function finite(value: unknown, fallback: number): number {
   return Number.isFinite(numeric) ? numeric : fallback;
 }
 
+function finitePositive(value: unknown, fallback: number): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+}
+
 function nonNegativeInteger(value: unknown, fallback = 0): number {
   return Math.max(0, Math.trunc(finite(value, fallback)));
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
+}
+
+function normalizedPercent(value: unknown, maximum: number, fallback: number): number {
+  const numeric = Number.parseFloat(String(value ?? ''));
+  return Number.isFinite(numeric) ? clamp(numeric, 0, maximum) : fallback;
 }
 
 function estimateTextWidth(value: unknown, fontSize = MINIMUM_CHART_FONT_SIZE): number {
@@ -79,14 +100,42 @@ function resolveMode(width: number, height: number): ChartAdaptiveMode {
   return 'regular';
 }
 
-function defaultViewportInput(input: ResolveChartGeometryInput): ChartViewportInput {
+type NormalizedChartGeometryInput = ChartGeometry['normalizedInput'];
+
+function normalizeInput(input: ResolveChartGeometryInput): NormalizedChartGeometryInput {
+  const categories = Array.isArray(input.categories)
+    ? input.categories.map((category) => String(category ?? ''))
+    : [];
+  const widthMode = input.widthMode === 'fixed' ? 'fixed' : 'auto';
+  const fixedWidth = finite(input.fixedWidth, 0);
+  return {
+    chartType: String(input.chartType || 'bar'),
+    logicalSize: {
+      width: finitePositive(input.logicalSize?.width, 360),
+      height: finitePositive(input.logicalSize?.height, 240),
+    },
+    renderScale: clamp(finite(input.renderScale, 1), 0.05, 4),
+    categories,
+    totalSeriesCount: Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1)),
+    barSeriesCount: nonNegativeInteger(input.barSeriesCount, 0),
+    longestValueLabelWidth: Math.max(0, finite(input.longestValueLabelWidth, 0)),
+    categoryGapPercent: normalizedPercent(input.categoryGapPercent, 80, 20),
+    seriesGapPercent: normalizedPercent(input.seriesGapPercent, 100, 30),
+    widthMode,
+    ...(widthMode === 'fixed' && fixedWidth > 0 ? { fixedWidth: clamp(fixedWidth, 0, 96) } : {}),
+  };
+}
+
+function defaultViewportInput(
+  input: NormalizedChartGeometryInput,
+): Omit<ChartViewportInput, 'geometryStrategy'> {
   const categoryAxis = input.chartType === 'horizontalBar' ? 'y' : 'x';
-  const categories = (input.categories || []).map((category) => String(category ?? ''));
+  const categories = input.categories;
   return {
     chartType: input.chartType,
-    seriesCount: Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1)),
+    seriesCount: input.totalSeriesCount,
     logicalSize: input.logicalSize,
-    renderScale: finite(input.renderScale, 1),
+    renderScale: input.renderScale,
     title: { visible: false, height: 0 },
     legend: { visible: true, position: 'bottom', height: 24 },
     axes: {
@@ -96,33 +145,35 @@ function defaultViewportInput(input: ResolveChartGeometryInput): ChartViewportIn
     dataLabels: { visible: false, placement: 'above', labels: [], fontSize: MINIMUM_CHART_FONT_SIZE, laneCount: 1 },
     categoryNavigation: {
       categoryCount: categories.length,
-      seriesCount: Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1)),
+      seriesCount: input.totalSeriesCount,
       longestCategoryWidth: Math.max(MINIMUM_CHART_FONT_SIZE, ...categories.map((category) => estimateTextWidth(category))),
-      longestValueLabelWidth: Math.max(0, finite(input.longestValueLabelWidth, 0)),
+      longestValueLabelWidth: input.longestValueLabelWidth,
       labelHeight: MINIMUM_CHART_FONT_SIZE,
     },
   };
 }
 
 function resolveStrategy(
-  input: ResolveChartGeometryInput,
+  input: NormalizedChartGeometryInput,
   plotSize?: { width: number; height: number },
 ): ChartGeometryStrategy {
-  const scale = clamp(finite(input.renderScale, 1), 0.05, 4);
-  const width = Math.max(0, finite(plotSize?.width, input.logicalSize?.width ?? 360) * scale);
-  const height = Math.max(0, finite(plotSize?.height, input.logicalSize?.height ?? 240) * scale);
+  const scale = input.renderScale;
+  const width = Math.max(0, finite(plotSize?.width, input.logicalSize.width) * scale);
+  const height = Math.max(0, finite(plotSize?.height, input.logicalSize.height) * scale);
   const mode = resolveMode(width, height);
   const categoryAxis = input.chartType === 'horizontalBar' ? 'y' : 'x';
-  const totalSeriesCount = Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1));
-  const barSeriesCount = nonNegativeInteger(input.barSeriesCount, 0);
-  const categoryWidths = (input.categories || []).map((category) => estimateTextWidth(category, MINIMUM_CHART_FONT_SIZE));
+  const totalSeriesCount = input.totalSeriesCount;
+  const barSeriesCount = input.barSeriesCount;
+  const categoryWidths = input.categories.map((category) => (
+    Math.min(128, estimateTextWidth(category, MINIMUM_CHART_FONT_SIZE)) / 2
+  ));
   const minimumCategorySpan = categoryAxis === 'x'
-    ? clamp(Math.ceil(percentile(categoryWidths, 0.8) / 2) + 8, 48, 96)
+    ? clamp(Math.ceil(percentile(categoryWidths, 0.8)) + 8, 48, 96)
     : Math.max(
         Math.ceil(MINIMUM_CHART_FONT_SIZE * 1.35),
         MINIMUM_CHART_FONT_SIZE + Math.max(0, barSeriesCount - 1) * 3,
       );
-  const legendVisible = totalSeriesCount > 1 && mode !== 'micro';
+  const legendVisible = totalSeriesCount > 1;
   return {
     mode,
     text: { axisFontSize: MINIMUM_CHART_FONT_SIZE, labelFontSize: MINIMUM_CHART_FONT_SIZE, titleFontSize: mode === 'regular' ? 13 : 11 },
@@ -138,79 +189,96 @@ function resolveStrategy(
 export function resolveBarGroupGeometry(input: {
   categorySlotSpan: unknown;
   barSeriesCount: unknown;
-  targetOccupancy?: unknown;
-  minimumWidth?: unknown;
+  categoryGapPercent?: unknown;
+  seriesGapPercent?: unknown;
+  widthMode?: unknown;
+  fixedWidth?: unknown;
   minimumSlotSpan?: unknown;
 }): BarGroupGeometry {
   const categorySlotSpan = Math.max(0, finite(input.categorySlotSpan, 0));
   const barSeriesCount = Math.max(1, nonNegativeInteger(input.barSeriesCount, 1));
-  const targetOccupancy = clamp(finite(input.targetOccupancy, 0.68), 0.1, 0.95);
-  const minimumWidth = Math.max(1, finite(input.minimumWidth, 4));
-  const groupSpan = categorySlotSpan * targetOccupancy;
-  const categoryGap = Math.max(0, categorySlotSpan - groupSpan);
-  const seriesGap = barSeriesCount === 1 ? 0 : Math.max(1, Math.min(6, groupSpan * 0.08));
-  const barMaxWidth = Math.max(
-    minimumWidth,
-    Math.max(0, (groupSpan - seriesGap * (barSeriesCount - 1)) / barSeriesCount),
-  );
+  const categoryGapPercent = normalizedPercent(input.categoryGapPercent, 80, 20);
+  const requestedSeriesGapPercent = normalizedPercent(input.seriesGapPercent, 100, 30);
+  const seriesGapPercent = barSeriesCount === 1 ? 0 : requestedSeriesGapPercent;
+  const categoryGap = categorySlotSpan * (categoryGapPercent / 100);
+  const groupSpan = Math.max(0, categorySlotSpan - categoryGap);
+  const gapRatio = seriesGapPercent / 100;
+  const automaticBarWidth = groupSpan / (barSeriesCount + (barSeriesCount - 1) * gapRatio);
+  const requestedFixedWidth = Math.max(0, finite(input.fixedWidth, 0));
+  const barWidth = input.widthMode === 'fixed'
+    ? Math.min(requestedFixedWidth, automaticBarWidth)
+    : automaticBarWidth;
+  const seriesGap = barSeriesCount === 1 ? 0 : barWidth * gapRatio;
   return {
     categoryGap,
     seriesGap,
     groupSpan,
-    barMaxWidth,
+    barWidth,
+    barMaxWidth: barWidth,
+    categoryGapPercent,
+    seriesGapPercent,
     minimumSlotSpan: Math.max(0, finite(input.minimumSlotSpan, categorySlotSpan)),
   };
 }
 
 export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeometry {
-  let strategy = resolveStrategy(input);
-  const defaults = defaultViewportInput(input);
+  const normalizedInput = normalizeInput(input);
+  let strategy = resolveStrategy(normalizedInput);
+  const defaults = defaultViewportInput(normalizedInput);
   const viewportInput = input.viewportInput || {};
   const categoryNavigation = viewportInput.categoryNavigation || defaults.categoryNavigation;
   const spatialInput: ChartViewportInput = {
     ...defaults,
     ...viewportInput,
-    chartType: input.chartType,
-    seriesCount: Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1)),
-    logicalSize: input.logicalSize,
-    renderScale: finite(input.renderScale, 1),
-    legend: { ...defaults.legend, ...viewportInput.legend, visible: strategy.legend.visible },
+    chartType: normalizedInput.chartType,
+    seriesCount: normalizedInput.totalSeriesCount,
+    logicalSize: normalizedInput.logicalSize,
+    renderScale: normalizedInput.renderScale,
+    legend: {
+      ...defaults.legend,
+      ...viewportInput.legend,
+      visible: strategy.legend.visible,
+      position: strategy.legend.position,
+    },
+    axes: { ...defaults.axes, ...viewportInput.axes },
+    dataLabels: { ...defaults.dataLabels, ...viewportInput.dataLabels },
     categoryNavigation: categoryNavigation
       ? { ...categoryNavigation, categoryCount: nonNegativeInteger(categoryNavigation.categoryCount) }
       : undefined,
     geometryStrategy: strategy,
   };
   let viewport = resolveChartViewport(spatialInput);
-  const measuredStrategy = resolveStrategy(input, {
+  const measuredStrategy = resolveStrategy(normalizedInput, {
     width: viewport.safePlot.width,
     height: viewport.safePlot.height,
   });
   const modeDowngraded = strategy.mode === 'regular'
     ? measuredStrategy.mode !== 'regular'
     : strategy.mode === 'compact' && measuredStrategy.mode === 'micro';
-  const suppressLegend = measuredStrategy.legend.visible
-    && viewport.navigator.enabled
-    && viewport.plotAreaRatio < (input.logicalSize.height * clamp(finite(input.renderScale, 1), 0.05, 4) <= 180 ? 0.3 : 0.5);
-  if (modeDowngraded || suppressLegend) {
-    strategy = suppressLegend
-      ? { ...measuredStrategy, legend: { ...measuredStrategy.legend, visible: false, position: 'none' } }
-      : measuredStrategy;
-    viewport = resolveChartViewport({ ...spatialInput, geometryStrategy: strategy });
+  if (modeDowngraded) {
+    strategy = measuredStrategy;
+    viewport = resolveChartViewport({
+      ...spatialInput,
+      legend: { ...spatialInput.legend, visible: strategy.legend.visible, position: strategy.legend.position },
+      geometryStrategy: strategy,
+    });
   }
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || nonNegativeInteger(categoryNavigation?.categoryCount));
-  const categorySlotSpan = (input.chartType === 'horizontalBar' ? viewport.safePlot.height : viewport.safePlot.width)
+  const categorySlotSpan = (normalizedInput.chartType === 'horizontalBar' ? viewport.safePlot.height : viewport.safePlot.width)
     / visibleCategoryCount;
   return {
-    input,
+    normalizedInput,
     strategy,
     viewport,
     navigator: viewport.navigator,
     legend: strategy.legend,
     bar: resolveBarGroupGeometry({
       categorySlotSpan,
-      barSeriesCount: input.barSeriesCount,
-      targetOccupancy: strategy.bar.targetOccupancy,
-      minimumWidth: strategy.bar.minimumWidth,
+      barSeriesCount: normalizedInput.barSeriesCount,
+      categoryGapPercent: normalizedInput.categoryGapPercent,
+      seriesGapPercent: normalizedInput.seriesGapPercent,
+      widthMode: normalizedInput.widthMode,
+      fixedWidth: normalizedInput.fixedWidth,
       minimumSlotSpan: strategy.navigator.minimumCategorySpan,
     }),
   };

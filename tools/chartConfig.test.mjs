@@ -234,11 +234,9 @@ const compactSuppressedLegend = buildAxisChartOption({
   renderScale: 427.22 / 741,
 });
 assert.equal(compactSuppressedLegend.__dashboardAdaptiveMode, 'compact');
-assert.equal(compactSuppressedLegend.legend.show, false, '语义带挤压时应隐藏可见图例');
-assert.equal(compactSuppressedLegend.yAxis[0].axisLabel.show, true, '隐藏图例不得隐藏左数值轴');
-assert.equal(compactSuppressedLegend.yAxis[1].axisLabel.show, true, '隐藏图例不得隐藏右折线数值轴');
-assert.match(compactSuppressedLegend.__dashboardAccessibleSummary, /销售额/);
-assert.match(compactSuppressedLegend.__dashboardAccessibleSummary, /完成率/);
+assert.notEqual(compactSuppressedLegend.legend.show, false, '空间受压不得隐藏多系列图例');
+assert.equal(compactSuppressedLegend.yAxis[0].axisLabel.show, true, '保留图例不得隐藏左数值轴');
+assert.equal(compactSuppressedLegend.yAxis[1].axisLabel.show, true, '保留图例不得隐藏右折线数值轴');
 
 const denseHorizontalNavigatorOption = buildAxisChartOption({
   config: {
@@ -332,7 +330,7 @@ for (const [option, axisKey, count] of [
   assert.equal(option[axisKey].data.length, count, '自适应柱宽不得裁剪类目源数组');
   assert.equal(option.series.every((series) => series.data.length === count), true, '自适应柱宽不得裁剪系列源数组');
   assert.equal(Number.isFinite(option.series[0].barMaxWidth), true);
-  assert.equal(option.series[0].barGap, '12%');
+  assert.equal(option.series[0].barGap, '0%');
   assert.equal(option.series[0].barCategoryGap, '8%');
 }
 assert.equal(wideSixGeometry.series[0].barMaxWidth > 44, true, '6 类目宽图不应继续固定为 44px');
@@ -874,7 +872,7 @@ const barOption = buildAxisChartOption({
 });
 
 assert.equal(barOption.series[0].type, 'bar');
-assert.equal(barOption.series[0].barGap, '8%');
+assert.equal(barOption.series[0].barGap, '0%');
 assert.equal(barOption.series[0].barCategoryGap, '35%');
 
 const ratioConfig = normalizeChartViewConfig({
@@ -1410,7 +1408,7 @@ const tinyComboOption = buildAxisChartOption({
   rows: Array.from({ length: 3 }, (_, index) => ({ owner: `负责人${index + 1}`, target: 100 + index * 20, rate: 60 + index * 5 })),
   size: { width: 160, height: 120 },
 });
-assert.equal(tinyComboOption.legend.show, false, '极小画布应隐藏次要图例，把有限空间优先交给数据标签、坐标轴和类目导航');
+assert.notEqual(tinyComboOption.legend.show, false, '极小画布的多系列图也必须保留底部图例');
 
 function adaptiveDualAxisOption(size, categoryCount = 18) {
   return buildAxisChartOption({
@@ -1475,7 +1473,7 @@ const microAdaptiveOption = adaptiveDualAxisOption({ width: 100, height: 100 }, 
 assert.equal(microAdaptiveOption.__dashboardAdaptiveMode, 'micro');
 assert.equal(microAdaptiveOption.yAxis[0].splitNumber, 2, 'micro 左数值轴必须使用 2 split');
 assert.equal(microAdaptiveOption.yAxis[1].splitNumber, 2, 'micro 右数值轴必须使用 2 split');
-assert.equal(microAdaptiveOption.legend.show, false, 'micro 可隐藏可视图例');
+assert.notEqual(microAdaptiveOption.legend.show, false, 'micro 多系列图必须保留可视图例');
 assert.equal(microAdaptiveOption.series.length, 3, 'micro 不得隐藏源系列');
 assert.equal(
   microAdaptiveOption.series.every((series) => series.data.length === 18),

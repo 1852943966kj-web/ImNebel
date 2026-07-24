@@ -674,6 +674,9 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     ...categories.map((text) => estimateCartesianLabelTextWidth(text, axisFontSize)),
   );
   const resolvedLabelPosition = normalizeLabelPosition(config.chartType, config.labelPosition);
+  const configuredFixedBarWidth = config.barWidthMode === 'fixed'
+    ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
+    : undefined;
   const viewportLabelPlacement: 'above' | 'inside' | 'right' = isHorizontal && resolvedLabelPosition === 'auto'
     ? 'inside'
     : resolvedLabelPosition === 'right'
@@ -689,6 +692,10 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     totalSeriesCount: seriesRoles.length,
     barSeriesCount: seriesRoles.filter((role) => role.type === 'bar').length,
     longestValueLabelWidth: estimatedLabelWidth,
+    categoryGapPercent: config.barCategoryGap,
+    seriesGapPercent: config.barGap,
+    widthMode: config.barWidthMode,
+    fixedWidth: configuredFixedBarWidth,
     viewportInput: {
       title: { visible: false, height: 0 },
       legend: {
@@ -749,17 +756,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const showValueAxisLabels = geometry.strategy.axis.reserveOutsideLabels;
   const showAxisNames = geometry.strategy.axis.showNames;
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || rows.length);
-  const barSeriesCount = Math.max(1, seriesRoles.filter((role) => role.type === 'bar').length);
-  const automaticBarMaxWidth = geometry.bar.barMaxWidth;
-  const rawConfiguredBarMaxWidth = config.barWidthMode === 'fixed'
-    ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
-    : undefined;
-  const configuredBarMaxWidth = rawConfiguredBarMaxWidth === undefined
-    ? undefined
-    : Math.max(8, Math.min(96, rawConfiguredBarMaxWidth));
-  const resolvedBarMaxWidth = configuredBarMaxWidth === undefined
-    ? automaticBarMaxWidth
-    : Math.min(configuredBarMaxWidth, automaticBarMaxWidth);
+  const resolvedBarMaxWidth = geometry.bar.barMaxWidth;
   const constrainedRightLabelWidth = isHorizontal
     && resolvedLabelPosition === 'right'
     && viewport.dataLabels.rightTextMaxWidth !== undefined
@@ -838,8 +835,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       data: seriesData,
       smooth: type === 'line' ? (config.line?.smooth ?? config.lineSmooth !== false) : undefined,
       yAxisIndex,
-      barGap: type === 'bar' ? config.barGap : undefined,
-      barCategoryGap: type === 'bar' ? config.barCategoryGap : undefined,
+      barGap: type === 'bar' ? `${geometry.bar.seriesGapPercent}%` : undefined,
+      barCategoryGap: type === 'bar' ? `${geometry.bar.categoryGapPercent}%` : undefined,
       barMaxWidth: type === 'bar' ? resolvedBarMaxWidth : undefined,
       lineStyle: type === 'line' ? {
         color: themedSeriesColor,
@@ -974,21 +971,11 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     legend: showLegend ? {
       ...(viewport.navigator.enabled ? { padding: 0 } : {}),
       ...(viewport.legend.mode === 'scroll' ? { pageFormatter: () => '' } : {}),
-      ...(viewport.legend.position === 'right'
-        ? {
-            right: legendEdge,
-            top: 'middle',
-            orient: 'vertical',
-            width: Math.max(1, viewport.legend.band - legendEdge),
-            height: Math.max(1, viewport.safePlot.height),
-          }
-        : {
-            bottom: legendEdge,
-            orient: 'horizontal',
-            left: viewport.grid.left,
-            right: viewport.grid.right,
-            height: Math.max(1, viewport.legend.band - legendEdge),
-          }),
+      bottom: legendEdge,
+      orient: 'horizontal',
+      left: viewport.grid.left,
+      right: viewport.grid.right,
+      height: Math.max(1, viewport.legend.band - legendEdge),
       type: viewport.legend.mode,
       data: series.map((item: any) => item.name),
       itemWidth: legendToken?.itemWidth,

@@ -3,9 +3,24 @@ import {
   type CategoryNavigator,
   type CategoryNavigatorInput,
 } from './categoryNavigator';
-import type { ChartAdaptiveMode, ChartGeometryStrategy } from './chartGeometry';
-
 const MINIMUM_VISUAL_TEXT_FONT_SIZE = 9;
+
+export type ChartViewportMode = 'regular' | 'compact' | 'micro';
+
+export type ChartViewportGeometryStrategy = {
+  mode: ChartViewportMode;
+  text: { axisFontSize: number; labelFontSize: number; titleFontSize: number };
+  axis: { valueSplitNumber: number; showNames: boolean; reserveOutsideLabels: boolean };
+  legend: { visible: boolean; position: 'bottom' | 'none'; mode: 'plain' | 'scroll' };
+  bar: { autoWidth: true; targetOccupancy: number; minimumWidth: number };
+  navigator: {
+    categoryAxis: 'x' | 'y';
+    orientation: 'horizontal' | 'vertical';
+    minimumCategorySpan: number;
+  };
+  minimumVisibleCategories: number;
+  preserveAllSeries: true;
+};
 
 export type ChartViewportAxis = {
   visible: boolean;
@@ -50,8 +65,7 @@ export type ChartViewportInput = {
   dataLabels: ChartViewportDataLabels;
   topOverlay?: { visible: boolean; height: number };
   categoryNavigation?: ChartViewportCategoryNavigation;
-  /** Geometry policy is resolved by chartGeometry before the spatial pass. */
-  geometryStrategy?: ChartGeometryStrategy;
+  geometryStrategy: ChartViewportGeometryStrategy;
 };
 
 export type ChartViewport = {
@@ -101,7 +115,7 @@ export type ChartViewport = {
     laneOffsets?: number[];
   };
   plotAreaRatio: number;
-  mode: ChartAdaptiveMode;
+  mode: ChartViewportMode;
   safePlot: {
     left: number;
     top: number;
@@ -373,42 +387,6 @@ type HorizontalBarVerticalSlotLayout = HorizontalBarSlotGeometry & {
   layoutFeasible: boolean;
   visibilityMode: 'visible' | 'accessibleMicro';
 };
-
-function horizontalBarInlineMinimumCategorySpan(input: {
-  dataLabels: ChartViewportDataLabels;
-  categoryLabels: string[];
-  categoryTextWidth: number;
-  categoryFontSize: number;
-  estimatedLabelHeight: number;
-  scale: number;
-  minimumCategorySpan: number;
-}): number {
-  const categoryTextWidth = Math.max(1, input.categoryTextWidth);
-  const categoryLineHeight = Math.max(1, input.categoryFontSize * 1.18);
-  const categoryLineCount = Math.max(
-    1,
-    ...input.categoryLabels.map((label) => Math.ceil(
-      estimateTextWidth(label, input.categoryFontSize) / categoryTextWidth,
-    )),
-  );
-  if (!input.dataLabels.visible || input.dataLabels.placement === 'right') {
-    return Math.max(input.minimumCategorySpan, categoryLineCount * categoryLineHeight);
-  }
-
-  const visualFontSize = finitePositive(input.dataLabels.fontSize, 10) * input.scale;
-  const labelBlockHeight = Math.max(
-    input.estimatedLabelHeight * input.scale,
-    visualFontSize + 2,
-  );
-  const laneCount = Math.max(1, Math.trunc(finitePositive(input.dataLabels.laneCount, 1)));
-  const laneGap = Math.max(0.8, visualFontSize * 0.1);
-  const labelsHeight = laneCount * labelBlockHeight + Math.max(0, laneCount - 1) * laneGap;
-  return Math.max(
-    input.minimumCategorySpan,
-    categoryLineCount * categoryLineHeight,
-    labelsHeight,
-  );
-}
 
 type HorizontalBarSlotCandidate = HorizontalBarSlotGeometry & {
   categoryHeight: number;
@@ -689,7 +667,7 @@ function resolveHorizontalBarVerticalSlotLayout(input: {
 
 function resolveChartViewportWithGeometryStrategy(
   input: ChartViewportInput,
-  geometryStrategy: ChartGeometryStrategy,
+  geometryStrategy: ChartViewportGeometryStrategy,
 ): ChartViewport {
   const width = Math.max(80, finitePositive(input.logicalSize.width, 360));
   const height = Math.max(60, finitePositive(input.logicalSize.height, 240));
@@ -854,20 +832,16 @@ function resolveChartViewportWithGeometryStrategy(
     const withoutNavigator = resolveRightSlots(0);
     const previewNavigator = buildNavigator(
       Math.max(0, visualWidth - withoutNavigator.left - withoutNavigator.right),
-      withoutNavigator.minimumCategorySpan,
+      geometryStrategy.navigator.minimumCategorySpan,
     );
     if (previewNavigator.enabled && previewNavigator.orientation === 'vertical') {
       const verticalNavigatorClearance = 4;
       const withNavigator = resolveRightSlots(previewNavigator.band + verticalNavigatorClearance);
-      const finalMinimumCategorySpan = Math.max(
-        withoutNavigator.minimumCategorySpan,
-        withNavigator.minimumCategorySpan,
-      );
       navigatorCandidate = buildNavigator(
         Math.max(0, visualWidth - withNavigator.left - withNavigator.right),
-        finalMinimumCategorySpan,
+        geometryStrategy.navigator.minimumCategorySpan,
       );
-      rightSlotLayout = { ...withNavigator, minimumCategorySpan: finalMinimumCategorySpan };
+      rightSlotLayout = withNavigator;
     } else {
       navigatorCandidate = previewNavigator;
       rightSlotLayout = withoutNavigator;
@@ -876,22 +850,9 @@ function resolveChartViewportWithGeometryStrategy(
     right = rightSlotLayout.right;
     plotVisualWidth = Math.max(0, visualWidth - left - right);
   } else {
-    const inlineMinimumCategorySpan = isHorizontalBar
-      && leftAxis.visible
-      && leftAxis.type === 'category'
-      ? horizontalBarInlineMinimumCategorySpan({
-          dataLabels: input.dataLabels,
-          categoryLabels: leftAxis.labels || [],
-          categoryTextWidth: Math.max(1, left - edge - axisGap),
-          categoryFontSize: leftAxisFontSize,
-          estimatedLabelHeight: navigation?.labelHeight || input.dataLabels.fontSize,
-          scale,
-          minimumCategorySpan: geometryStrategy.navigator.minimumCategorySpan,
-        })
-      : geometryStrategy.navigator.minimumCategorySpan;
     navigatorCandidate = buildNavigator(
       plotVisualWidth,
-      inlineMinimumCategorySpan,
+      geometryStrategy.navigator.minimumCategorySpan,
     );
   }
   if (
@@ -916,16 +877,10 @@ function resolveChartViewportWithGeometryStrategy(
       const categoryBandCap = Math.min(visualWidth * 0.31, 220);
       left = Math.min(categoryBandCap, wrappedLabelWidth + axisGap + edge);
       plotVisualWidth = Math.max(0, visualWidth - left - right);
-      const minimumCategorySpan = horizontalBarInlineMinimumCategorySpan({
-        dataLabels: input.dataLabels,
-        categoryLabels: leftAxis.labels || [],
-        categoryTextWidth: Math.max(1, left - edge - axisGap),
-        categoryFontSize: leftAxisFontSize,
-        estimatedLabelHeight: navigation?.labelHeight || input.dataLabels.fontSize,
-        scale,
-          minimumCategorySpan: geometryStrategy.navigator.minimumCategorySpan,
-      });
-      const nextNavigator = buildNavigator(plotVisualWidth, minimumCategorySpan);
+      const nextNavigator = buildNavigator(
+        plotVisualWidth,
+        geometryStrategy.navigator.minimumCategorySpan,
+      );
       const stable = nextNavigator.visibleCount === navigatorCandidate.visibleCount
         && nextNavigator.enabled === navigatorCandidate.enabled;
       navigatorCandidate = nextNavigator;
@@ -1087,63 +1042,6 @@ function resolveChartViewportWithGeometryStrategy(
   };
 }
 
-function compatibilitySpatialStrategy(input: ChartViewportInput): ChartGeometryStrategy {
-  const horizontal = input.chartType === 'horizontalBar';
-  const categoryCount = Math.max(1, normalizedCategoryCount(input.categoryNavigation?.categoryCount));
-  const scale = clamp(finitePositive(input.renderScale, 1), 0.05, 4);
-  const visualWidth = finitePositive(input.logicalSize.width, 360) * scale;
-  const visualHeight = finitePositive(input.logicalSize.height, 240) * scale;
-  const mode: ChartAdaptiveMode = visualWidth < 96 || visualHeight < 64
-    ? 'micro'
-    : visualWidth < 280 || visualHeight < 150
-      ? 'compact'
-      : 'regular';
-  const seriesCount = Math.max(1, normalizedCategoryCount(input.seriesCount ?? input.categoryNavigation?.seriesCount));
-  return {
-    mode,
-    text: { axisFontSize: mode === 'regular' ? 10 : 9, labelFontSize: mode === 'regular' ? 10 : 9, titleFontSize: mode === 'regular' ? 13 : mode === 'compact' ? 12 : 11 },
-    axis: { valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2, showNames: mode === 'regular', reserveOutsideLabels: mode !== 'micro' },
-    legend: { visible: input.legend.visible && mode !== 'micro', position: input.legend.visible && mode !== 'micro' ? 'bottom' : 'none', mode: mode === 'regular' ? 'plain' : 'scroll' },
-    bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: 4 },
-    navigator: {
-      categoryAxis: horizontal ? 'y' : 'x',
-      orientation: horizontal ? 'vertical' : 'horizontal',
-      minimumCategorySpan: horizontal ? Math.max(26, seriesCount * MINIMUM_VISUAL_TEXT_FONT_SIZE) : 48,
-    },
-    minimumVisibleCategories: Math.min(1, categoryCount),
-    preserveAllSeries: true,
-  };
-}
-
 export function resolveChartViewport(input: ChartViewportInput): ChartViewport {
-  let geometryStrategy = input.geometryStrategy ?? compatibilitySpatialStrategy(input);
-  let viewport = resolveChartViewportWithGeometryStrategy(input, geometryStrategy);
-  if (!input.geometryStrategy) {
-    const measuredStrategy = compatibilitySpatialStrategy({
-      ...input,
-      logicalSize: { width: viewport.safePlot.width, height: viewport.safePlot.height },
-    });
-    const shouldDowngrade = geometryStrategy.mode === 'regular'
-      && measuredStrategy.mode === 'compact';
-    if (shouldDowngrade) {
-      geometryStrategy = measuredStrategy;
-      viewport = resolveChartViewportWithGeometryStrategy(input, geometryStrategy);
-    }
-  }
-  if (
-    !input.geometryStrategy
-    && geometryStrategy.legend.visible
-    && viewport.navigator.enabled
-    && viewport.plotAreaRatio < (
-      finitePositive(input.logicalSize.height, 240) * clamp(finitePositive(input.renderScale, 1), 0.05, 4) <= 180
-        ? 0.3
-        : 0.5
-    )
-  ) {
-    viewport = resolveChartViewportWithGeometryStrategy(input, {
-      ...geometryStrategy,
-      legend: { ...geometryStrategy.legend, visible: false, position: 'none' },
-    });
-  }
-  return viewport;
+  return resolveChartViewportWithGeometryStrategy(input, input.geometryStrategy);
 }

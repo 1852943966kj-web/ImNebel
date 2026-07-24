@@ -55,7 +55,7 @@ try {
     longestValueLabelWidth: 56,
   });
   const horizontalTall = resolveChartGeometry({
-    ...horizontalShort.input,
+    ...horizontalShort.normalizedInput,
     logicalSize: { width: 520, height: 520 },
   });
   assert.equal(horizontalShort.navigator.orientation, 'vertical');
@@ -72,7 +72,7 @@ try {
     barSeriesCount: 2,
   });
   const wideColumns = resolveChartGeometry({
-    ...narrowColumns.input,
+    ...narrowColumns.normalizedInput,
     logicalSize: { width: 880, height: 280 },
   });
   assert.equal(wideColumns.navigator.visibleCount > narrowColumns.navigator.visibleCount, true);
@@ -99,6 +99,89 @@ try {
   assert.equal(Object.values(invalid.viewport.grid).filter((value) => typeof value === 'number').every(Number.isFinite), true);
   assert.equal(Number.isFinite(invalid.navigator.visibleCount), true);
   assert.equal(Number.isFinite(invalid.bar.minimumSlotSpan), true);
+
+  const horizontalNames = Array.from({ length: 163 }, (_, index) => `项${index + 1}`);
+  const horizontalOutlier = horizontalNames.map((label, index) => (
+    index === 47 ? '超长类目名称'.repeat(80) : label
+  ));
+  const horizontalExtreme = horizontalNames.map(() => '极长类目名称'.repeat(80));
+  const horizontalCapacity = [horizontalNames, horizontalOutlier, horizontalExtreme].map((categories) => (
+    resolveChartGeometry({
+      chartType: 'horizontalBar',
+      logicalSize: { width: 720, height: 240 },
+      renderScale: 1,
+      categories,
+      totalSeriesCount: 9,
+      barSeriesCount: 1,
+    }).navigator.visibleCount
+  ));
+  assert.deepEqual(
+    horizontalCapacity,
+    [horizontalCapacity[0], horizontalCapacity[0], horizontalCapacity[0]],
+    '横条容量只能由 plot 高度、barSeriesCount 与最小字号决定',
+  );
+
+  const twoLineCappedLabels = Array.from({ length: 163 }, (_, index) => (
+    index < 129 ? 'X'.repeat(12) : '超长标签'.repeat(80)
+  ));
+  const twoLineGeometry = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
+    categories: twoLineCappedLabels, totalSeriesCount: 2, barSeriesCount: 2,
+  });
+  assert.equal(
+    twoLineGeometry.bar.minimumSlotSpan < 96,
+    true,
+    '每个标签必须先应用两行阅读宽度上限，再取 80 分位',
+  );
+
+  const denseGap = resolveBarGroupGeometry({
+    categorySlotSpan: 100,
+    barSeriesCount: 3,
+    categoryGapPercent: '10%',
+    seriesGapPercent: '10%',
+    widthMode: 'auto',
+  });
+  const sparseGap = resolveBarGroupGeometry({
+    categorySlotSpan: 100,
+    barSeriesCount: 3,
+    categoryGapPercent: '80%',
+    seriesGapPercent: '100%',
+    widthMode: 'auto',
+  });
+  assert.notEqual(denseGap.groupSpan, sparseGap.groupSpan);
+  assert.notEqual(denseGap.seriesGap, sparseGap.seriesGap);
+  const fixedBar = resolveBarGroupGeometry({
+    categorySlotSpan: 5,
+    barSeriesCount: 3,
+    categoryGapPercent: '80%',
+    seriesGapPercent: '100%',
+    widthMode: 'fixed',
+    fixedWidth: 96,
+  });
+  assert.equal(fixedBar.barWidth * 3 + fixedBar.seriesGap * 2 <= fixedBar.groupSpan + 0.001, true);
+  for (const categorySlotSpan of [0, 0.1, 1, 5]) {
+    const geometry = resolveBarGroupGeometry({
+      categorySlotSpan,
+      barSeriesCount: 3,
+      categoryGapPercent: '80%',
+      seriesGapPercent: '100%',
+      widthMode: 'auto',
+    });
+    assert.equal(geometry.barWidth * 3 + geometry.seriesGap * 2 <= geometry.groupSpan + 0.001, true);
+  }
+
+  const microMulti = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 100, height: 100 }, renderScale: 1,
+    categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3,
+  });
+  assert.deepEqual(microMulti.legend, { visible: true, position: 'bottom', mode: 'scroll' });
+
+  function assertFiniteTree(value) {
+    if (typeof value === 'number') assert.equal(Number.isFinite(value), true, `必须是有限数值：${value}`);
+    if (Array.isArray(value)) value.forEach(assertFiniteTree);
+    if (value && typeof value === 'object') Object.values(value).forEach(assertFiniteTree);
+  }
+  assertFiniteTree(invalid);
 } finally {
   await rm(outdir, { recursive: true, force: true });
 }
