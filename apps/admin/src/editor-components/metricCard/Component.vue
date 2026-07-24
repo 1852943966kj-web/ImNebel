@@ -43,6 +43,8 @@ const metricResult = ref<ChartDataResult | null>(null);
 const loading = ref(false);
 const dataError = ref(false);
 let resizeObserver: ResizeObserver | null = null;
+let resizeFrame = 0;
+let sizeTrackingActive = false;
 let requestGeneration = 0;
 
 const hasInteractionFilters = computed(() => store.getInteractionFiltersForChart(props.element.id).length > 0);
@@ -259,7 +261,12 @@ function refreshSize() {
 }
 
 function scheduleSizeRefresh() {
-  requestAnimationFrame(refreshSize);
+  if (!sizeTrackingActive) return;
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    refreshSize();
+  });
 }
 
 function useInitialPreviewData() {
@@ -367,6 +374,7 @@ watch(() => (props.element as any).previewPending, (pending) => {
 watch(() => props.renderScale, scheduleSizeRefresh);
 
 onMounted(() => {
+  sizeTrackingActive = true;
   if (rootRef.value && typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(scheduleSizeRefresh);
     resizeObserver.observe(rootRef.value);
@@ -376,8 +384,11 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  sizeTrackingActive = false;
   resizeObserver?.disconnect();
   resizeObserver = null;
+  if (resizeFrame) cancelAnimationFrame(resizeFrame);
+  resizeFrame = 0;
 });
 </script>
 

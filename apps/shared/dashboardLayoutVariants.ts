@@ -315,7 +315,21 @@ function applySlotVisuals<T extends DashboardComponentLike>(
   grid: number,
   layoutMode: DashboardLayoutVariantMode,
 ): T {
-  const [x, y, sizeX, sizeY] = slot.rect;
+  const legacyOverrides = source.viewConfig?.dashboardVisualOverrides || {};
+  const dashboardOverrides = source.viewConfig?.dashboardOverrides || {};
+  const layoutVariant = legacyOverrides.layoutVariant || dashboardOverrides.layoutVariant;
+  const customGeometry = Boolean(
+    (legacyOverrides.layoutGeometryCustomized || dashboardOverrides.layoutGeometryCustomized)
+    && layoutVariant === layoutMode
+    && [source.x, source.y, source.sizeX, source.sizeY].every((value) => Number.isFinite(Number(value)))
+    && Number(source.x) >= 0
+    && Number(source.y) >= 0
+    && Number(source.sizeX) > 0
+    && Number(source.sizeY) > 0,
+  );
+  const [x, y, sizeX, sizeY] = customGeometry
+    ? [Number(source.x), Number(source.y), Number(source.sizeX), Number(source.sizeY)]
+    : slot.rect;
   const px = Math.max(1, grid) * 2;
   const next = clonePlain(source);
   next.x = x;

@@ -17,7 +17,18 @@ await build({
   target: 'node20',
 });
 
+const themeOutfile = new URL('theme.mjs', outdir);
+await build({
+  entryPoints: ['packages/schemas/src/dashboard-theme.ts'],
+  outfile: fileURLToPath(themeOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+
 const contract = await import(pathToFileURL(fileURLToPath(outfile)).href);
+const themeContract = await import(pathToFileURL(fileURLToPath(themeOutfile)).href);
 assert.equal(contract.DASHBOARD_PRESENTATION_POLICY_VERSION, 'adaptive-reading-v1');
 assert.deepEqual(contract.DASHBOARD_PRESENTATION_POLICY, {
   pagePadding: 24,
@@ -237,6 +248,50 @@ assert.equal(nestedInvalidOverrides.valid, false, 'nested visual overrides must 
 assert.deepEqual(
   nestedInvalidOverrides.diagnostics.map((item) => item.path),
   ['visual.series.sales.aggregation'],
+);
+
+const normalizedLayoutOverrides = themeContract.normalizeDashboardVisualOverrides({
+  layoutVariant: 'business',
+  layoutSlot: 'store',
+  layoutGeometryCustomized: true,
+});
+assert.deepEqual(normalizedLayoutOverrides, {
+  layoutVariant: 'business',
+  layoutSlot: 'store',
+  layoutGeometryCustomized: true,
+}, 'layout geometry ownership must survive visual override normalization');
+
+const invalidLayoutNormalization = themeContract.normalizeDashboardVisualOverrides({
+  layoutVariant: 'business',
+  layoutSlot: 'store',
+  layoutGeometryCustomized: 'true',
+});
+assert.equal(
+  Object.hasOwn(invalidLayoutNormalization, 'layoutGeometryCustomized'),
+  false,
+  'non-boolean layout geometry markers must be ignored during normalization',
+);
+
+const validLayoutOverrides = contract.validateDashboardChartOverrides({
+  layoutVariant: 'commandScreen',
+  layoutSlot: 'category',
+  layoutGeometryCustomized: true,
+});
+assert.deepEqual(validLayoutOverrides, { valid: true, diagnostics: [] });
+
+const invalidLayoutOverrides = contract.validateDashboardChartOverrides({
+  layoutVariant: 'print',
+  layoutSlot: 12,
+  layoutGeometryCustomized: 'yes',
+});
+assert.equal(invalidLayoutOverrides.valid, false);
+assert.deepEqual(
+  invalidLayoutOverrides.diagnostics.map((item) => [item.code, item.path]),
+  [
+    ['DASHBOARD_OVERRIDE_INVALID_VALUE', 'layoutVariant'],
+    ['DASHBOARD_OVERRIDE_INVALID_VALUE', 'layoutSlot'],
+    ['DASHBOARD_OVERRIDE_INVALID_VALUE', 'layoutGeometryCustomized'],
+  ],
 );
 
 const longFingerprint = contract.stableFingerprint({

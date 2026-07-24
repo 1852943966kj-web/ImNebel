@@ -196,7 +196,7 @@ export interface ChartViewConfig {
   sourceDisplayName?: string;
   chartAssetId?: string;
   fieldsLockedInDashboard?: boolean;
-  dashboardVisualOverrides?: Record<string, unknown>;
+  dashboardVisualOverrides?: DashboardVisualOverrides;
   metricItems?: MetricCardItem[];
   metricCardLayout?: MetricCardLayout;
   showGridLines?: boolean;

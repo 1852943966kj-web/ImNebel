@@ -53,11 +53,15 @@ export type DashboardChartOverrides = {
   visual?: Partial<ChartVisualSpec>;
   themeRole?: "hero" | "panel" | "compact" | "table" | "metric";
   lockSourceRevision?: boolean;
+  layoutVariant?: DashboardLayoutMode;
+  layoutSlot?: string | null;
+  layoutGeometryCustomized?: boolean;
 };
 
 export type DashboardChartOverrideDiagnostic = {
   code:
     | "DASHBOARD_OVERRIDE_UNKNOWN_KEY"
+    | "DASHBOARD_OVERRIDE_INVALID_VALUE"
     | "DASHBOARD_VISUAL_OVERRIDE_UNKNOWN_KEY"
     | "DASHBOARD_VISUAL_OVERRIDE_QUERY_FIELD";
   path: string;
@@ -397,6 +401,9 @@ const DASHBOARD_CHART_OVERRIDE_KEYS = new Set([
   "visual",
   "themeRole",
   "lockSourceRevision",
+  "layoutVariant",
+  "layoutSlot",
+  "layoutGeometryCustomized",
 ]);
 
 const DASHBOARD_CHART_VISUAL_OVERRIDE_KEYS = new Set([
@@ -506,6 +513,39 @@ export function validateDashboardChartOverrides(
         `看板图表覆盖不支持字段“${key}”`,
       ));
     }
+  }
+
+  if (
+    input.layoutVariant !== undefined
+    && input.layoutVariant !== "commandScreen"
+    && input.layoutVariant !== "business"
+  ) {
+    diagnostics.push(chartOverrideDiagnostic(
+      "DASHBOARD_OVERRIDE_INVALID_VALUE",
+      "layoutVariant",
+      "看板布局变体仅支持 commandScreen 或 business",
+    ));
+  }
+  if (
+    input.layoutSlot !== undefined
+    && input.layoutSlot !== null
+    && typeof input.layoutSlot !== "string"
+  ) {
+    diagnostics.push(chartOverrideDiagnostic(
+      "DASHBOARD_OVERRIDE_INVALID_VALUE",
+      "layoutSlot",
+      "看板布局槽位必须是字符串或 null",
+    ));
+  }
+  if (
+    input.layoutGeometryCustomized !== undefined
+    && typeof input.layoutGeometryCustomized !== "boolean"
+  ) {
+    diagnostics.push(chartOverrideDiagnostic(
+      "DASHBOARD_OVERRIDE_INVALID_VALUE",
+      "layoutGeometryCustomized",
+      "看板布局自定义几何标记必须是布尔值",
+    ));
   }
 
   const visual = input.visual;

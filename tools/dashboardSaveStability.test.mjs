@@ -259,6 +259,71 @@ test('保存确认使用请求时业务快照且不覆盖期间的新编辑', ()
   assert.equal(store.isDirty, false);
 });
 
+test('自定义组件尺寸经过保存与重载后保持几何和像素尺寸', () => {
+  const canvasStyle = {
+    width: 1920,
+    height: 1080,
+    scale: 1,
+    grid: 5,
+    layoutMode: 'commandScreen',
+    backgroundColor: '#ffffff',
+    backgroundImage: null,
+  };
+  const slotComponents = [
+    { id: 'store-chart', label: '店铺销售额', chartType: 'bar' },
+    { id: 'staff-chart', label: '人员销售额', chartType: 'combo' },
+    { id: 'category-chart', label: '品类销售额', chartType: 'line' },
+  ].map((item, index) => ({
+    ...item,
+    componentCode: item.id,
+    innerType: 'chart',
+    componentType: 'chart',
+    pageId: 'page_1',
+    x: index * 10,
+    y: index * 10,
+    sizeX: 10,
+    sizeY: 10,
+    style: { width: 100, height: 100, opacity: 1 },
+    attr: { isShow: true },
+    commonBackground: {},
+    viewConfig: { chartType: item.chartType, title: item.label },
+  }));
+  const desired = [
+    { id: 'store-chart', x: 2, y: 2, sizeX: 10, sizeY: 10, width: 100, height: 100 },
+    { id: 'staff-chart', x: 18, y: 4, sizeX: 20, sizeY: 15, width: 200, height: 150 },
+    { id: 'category-chart', x: 4, y: 24, sizeX: 72, sizeY: 26, width: 720, height: 260 },
+  ];
+
+  const source = createDashboardEditorStore();
+  source.loadConfig(slotComponents, canvasStyle, [{ id: 'page_1', name: '页面1', order: 1 }], 'page_1');
+  desired.forEach((rect) => {
+    const component = source.componentData.find((item) => item.id === rect.id);
+    const start = { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY };
+    source.updateComponentPosition(rect.id, rect);
+    assert.equal(source.commitComponentTransform(rect.id, start), true);
+  });
+  const saved = JSON.parse(source.captureBusinessSnapshot());
+
+  const restored = createDashboardEditorStore();
+  restored.loadConfig(saved.components, saved.canvasStyle, saved.pages, saved.currentPageId, {
+    recordSnapshot: false,
+  });
+  desired.forEach((expected) => {
+    const component = restored.componentData.find((item) => item.id === expected.id);
+    assert.ok(component, `missing restored component ${expected.id}`);
+    assert.deepEqual(
+      { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY },
+      { x: expected.x, y: expected.y, sizeX: expected.sizeX, sizeY: expected.sizeY },
+      `${expected.id} logical geometry must survive save and reload`,
+    );
+    assert.deepEqual(
+      { width: component.style.width, height: component.style.height },
+      { width: expected.width, height: expected.height },
+      `${expected.id} pixel geometry must survive save and reload`,
+    );
+  });
+});
+
 test('看板保存链路消费完整保存游标，不请求预览数据', async () => {
   const editorSource = await readFile(
     'apps/admin/src/views/dashboard-center/DashboardEditorView.vue',

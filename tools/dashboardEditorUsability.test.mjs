@@ -131,12 +131,13 @@ assert.match(chartComponentSource, /RuntimeChartRenderer/, '看板图表外壳�
 assert.match(runtimeChartRendererSource, /buildRuntimeChartOption/, '共享运行时渲染器内部应统一使用 Chart Runtime 2.0 构建器');
 assert.match(chartComponentSource, /requestGeneration/, '看板图表请求应使用 generation 防止旧响应覆盖新结果');
 assert.match(chartConfigSource, /buildResponsiveGaugeOption/, '共享 Dashboard 图表构建器内部应复用自适应仪表构建器');
-assert.match(chartComponentSource, /ResizeObserver/, '看板仪表应根据图表容器大小自适应');
+assert.doesNotMatch(chartComponentSource, /ResizeObserver/, '看板图表适配层不得重复观察共享 renderer 的 plot');
+assert.match(runtimeChartRendererSource, /new ResizeObserver/, '共享 renderer 必须根据真实图表容器大小自适应');
 assert.doesNotMatch(chartComponentSource, /linkage-condition/, '图表上不应显示点击联动条件浮层标注');
 assert.match(
-  chartComponentSource,
-  /componentContainerContext[\s\S]*width:\s*chartSize\.value\.width[\s\S]*height:\s*chartSize\.value\.height/,
-  'Runtime 2.0 图表也应通过共享渲染器接收真实容器尺寸',
+  runtimeChartRendererSource,
+  /chartPlotContainer[\s\S]*width:\s*observedPlotSize\.value\?\.width[\s\S]*height:\s*observedPlotSize\.value\?\.height/,
+  'Runtime 2.0 图表必须消费共享 renderer 测得的真实 plot 尺寸',
 );
 assert.match(
   chartComponentSource,

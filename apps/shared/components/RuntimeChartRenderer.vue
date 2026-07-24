@@ -196,24 +196,62 @@ const plotRef = ref<HTMLElement | null>(null);
 const observedPlotSize = ref<{ width: number; height: number } | null>(null);
 const categoryWindowState = ref<CategoryWindowState | null>(null);
 let plotResizeObserver: ResizeObserver | null = null;
+let plotResizeFrame = 0;
+let pendingPlotSize: { width: number; height: number } | null = null;
+let plotResizeGeneration = 0;
+
+function cancelPendingPlotResize() {
+  if (plotResizeFrame) cancelAnimationFrame(plotResizeFrame);
+  plotResizeFrame = 0;
+  pendingPlotSize = null;
+}
+
+function schedulePlotResize(width: number, height: number) {
+  if (!(width > 0) || !(height > 0)) return;
+  pendingPlotSize = { width, height };
+  if (plotResizeFrame) return;
+  const current = observedPlotSize.value;
+  if (current?.width === width && current.height === height) {
+    pendingPlotSize = null;
+    return;
+  }
+  plotResizeFrame = requestAnimationFrame(() => {
+    plotResizeFrame = 0;
+    const next = pendingPlotSize;
+    pendingPlotSize = null;
+    if (!next) return;
+    const measured = observedPlotSize.value;
+    if (measured?.width === next.width && measured.height === next.height) return;
+    observedPlotSize.value = next;
+  });
+}
 
 watch(plotRef, (element) => {
+  const generation = ++plotResizeGeneration;
   plotResizeObserver?.disconnect();
   plotResizeObserver = null;
+  cancelPendingPlotResize();
   observedPlotSize.value = null;
   if (!element || typeof ResizeObserver === 'undefined') return;
   plotResizeObserver = new ResizeObserver(([entry]) => {
+    if (generation !== plotResizeGeneration) return;
     const width = Math.round(Number(entry?.contentRect.width || 0));
     const height = Math.round(Number(entry?.contentRect.height || 0));
-    if (!(width > 0) || !(height > 0)) return;
-    const current = observedPlotSize.value;
-    if (current?.width === width && current.height === height) return;
-    observedPlotSize.value = { width, height };
+    schedulePlotResize(width, height);
   });
   plotResizeObserver.observe(element);
+  schedulePlotResize(
+    Math.round(Number(element.clientWidth || 0)),
+    Math.round(Number(element.clientHeight || 0)),
+  );
 }, { immediate: true });
 
-onBeforeUnmount(() => plotResizeObserver?.disconnect());
+onBeforeUnmount(() => {
+  plotResizeGeneration += 1;
+  plotResizeObserver?.disconnect();
+  plotResizeObserver = null;
+  cancelPendingPlotResize();
+});
 
 const isMetricChart = computed(() => props.spec.chartType === 'metricCard');
 const isTableChart = computed(() => props.spec.chartType === 'table');

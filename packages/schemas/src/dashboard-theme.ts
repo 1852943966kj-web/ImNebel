@@ -118,6 +118,7 @@ export type DashboardVisualOverrides = {
   themeRole?: 'hero' | 'panel' | 'compact' | 'table' | 'metric';
   layoutVariant?: DashboardLayoutMode;
   layoutSlot?: string | null;
+  layoutGeometryCustomized?: boolean;
 };
 
 export type DashboardThemeRuntimeSnapshot = {
@@ -828,6 +829,9 @@ export function normalizeDashboardVisualOverrides(input: unknown): DashboardVisu
     output.layoutVariant = source.layoutVariant;
   }
   if (source.layoutSlot === null || typeof source.layoutSlot === 'string') output.layoutSlot = source.layoutSlot as string | null;
+  if (typeof source.layoutGeometryCustomized === 'boolean') {
+    output.layoutGeometryCustomized = source.layoutGeometryCustomized;
+  }
   if (source.seriesColorOverrides && typeof source.seriesColorOverrides === 'object') {
     output.seriesColorOverrides = Object.fromEntries(Object.entries(source.seriesColorOverrides as Record<string, unknown>).flatMap(([key, value]) => value === null || typeof value === 'string' ? [[key, value === null ? null : normalizeHex(value)]] : []));
   }

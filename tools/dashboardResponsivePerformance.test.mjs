@@ -25,17 +25,51 @@ assert.match(
   /renderScale\??:\s*number/,
   '图表组件必须接收可见缩放比例',
 );
-assert.match(
+assert.doesNotMatch(
   chartComponent,
-  /getBoundingClientRect\(\)/,
-  '图表应按真实可见边界重新计算紧凑布局',
+  /new ResizeObserver|getBoundingClientRect\(\)|chartResizeObserver/,
+  '图表适配层不得与共享 renderer 重复测量同一个 plot',
+);
+assert.doesNotMatch(
+  chartComponent,
+  /watch\(\(\) => props\.renderScale[\s\S]*refreshVisibleChartSize/,
+  '图表适配层不应在 renderScale 变化时维护第二套测量状态',
 );
 assert.match(
-  chartComponent,
-  /watch\(\(\) => props\.renderScale/,
-  '画布放大缩小时必须主动刷新图表可见尺寸',
+  runtimeChartRenderer,
+  /new ResizeObserver/,
+  '共享图表 renderer 必须是 ECharts plot 的唯一尺寸观察者',
 );
-assert.match(chartComponent, /requestAnimationFrame\(refreshVisibleChartSize\)/, '缩放后应在浏览器绘制帧刷新可见尺寸');
+assert.match(
+  runtimeChartRenderer,
+  /requestAnimationFrame/,
+  '共享图表 renderer 必须按浏览器帧合并尺寸更新',
+);
+assert.match(
+  runtimeChartRenderer,
+  /cancelAnimationFrame/,
+  '共享图表 renderer 卸载时必须取消待执行尺寸帧',
+);
+assert.match(
+  runtimeChartRenderer,
+  /plotResizeGeneration/,
+  '共享图表 renderer 必须丢弃旧 plot 或卸载后排队到达的观察回调',
+);
+assert.match(
+  metricCardComponent,
+  /if \(resizeFrame[^)]*\) return;[\s\S]*requestAnimationFrame/,
+  '指标卡尺寸调度必须确保每帧最多提交一次',
+);
+assert.match(
+  metricCardComponent,
+  /cancelAnimationFrame\(resizeFrame\)/,
+  '指标卡卸载时必须取消待执行尺寸帧',
+);
+assert.match(
+  metricCardComponent,
+  /sizeTrackingActive/,
+  '指标卡卸载后必须拒绝旧观察回调重新排帧',
+);
 assert.match(
   dashboardPreview,
   /:scale="previewCanvasScale"/,
@@ -78,8 +112,13 @@ assert.match(
 );
 assert.match(
   runtimeChartRenderer,
-  /size:\s*readingSize\.value/,
-  '共享图表阅读策略必须使用可见尺寸而不是逻辑画布尺寸',
+  /buildBaseChartOption\(chartPlotContainer\.value\)/,
+  '共享图表基础 option 必须使用唯一观察者生成的可见 plot 尺寸',
+);
+assert.match(
+  runtimeChartRenderer,
+  /logicalWidth:\s*Number\(chartPlotContainer\.value\.width\)[\s\S]*logicalHeight:\s*Number\(chartPlotContainer\.value\.height\)/,
+  '共享图表阅读策略必须使用可见 plot 尺寸而不是适配层逻辑尺寸',
 );
 
 assert.match(editorStore, /rememberPreviewSnapshot/, '看板 store 必须保存最近一次成功预览快照');

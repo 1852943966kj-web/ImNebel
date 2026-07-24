@@ -3,7 +3,7 @@
     :class="['chart-component', { 'chart-component-linked': showLinkedOutline, 'chart-component-filtered': showFilteredOutline }]"
     :style="chartTokenStyle"
   >
-    <div class="chart-body" ref="chartContainer">
+    <div class="chart-body">
       <div v-if="drillBreadcrumbs.length > 1" class="drill-breadcrumb">
         <button
           v-for="item in drillBreadcrumbs"
@@ -37,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import dayjs from 'dayjs';
 import {
   buildChartDataResult,
@@ -78,9 +78,6 @@ const chartResult = ref<ChartDataResult | null>(null);
 const dataLoading = ref(false);
 const dataError = ref(false);
 const dataErrorMessage = ref('');
-const chartContainer = ref<HTMLElement | null>(null);
-const chartSize = ref({ width: 360, height: 240 });
-let chartResizeObserver: ResizeObserver | null = null;
 const previewRows = computed(() => {
   const rows = (props.element as any).previewData?.rows;
   return Array.isArray(rows) ? rows : null;
@@ -599,15 +596,6 @@ let _lastQueryFp = '';
 let _lastFilterFp = '';
 let _isFirstLoad = true;
 
-function refreshVisibleChartSize() {
-  const container = chartContainer.value;
-  if (!container) return;
-  const width = container.clientWidth || container.offsetWidth;
-  const height = container.clientHeight || container.offsetHeight;
-  if (width <= 0 || height <= 0) return;
-  chartSize.value = { width, height };
-}
-
 watch(queryFingerprint, (newFp) => {
   if (newFp === _lastQueryFp) return;
   _lastQueryFp = newFp;
@@ -632,16 +620,6 @@ watch(filterFingerprint, (newFp) => {
 
 onMounted(() => {
   if (hasData.value && !(props.element as any).previewPending && !useInitialPreviewData()) fetchData();
-  if (chartContainer.value && typeof ResizeObserver !== 'undefined') {
-    chartResizeObserver = new ResizeObserver(refreshVisibleChartSize);
-    chartResizeObserver.observe(chartContainer.value);
-  }
-  refreshVisibleChartSize();
-});
-
-onUnmounted(() => {
-  chartResizeObserver?.disconnect();
-  chartResizeObserver = null;
 });
 
 watch(rawChartData, () => { renderKey.value++; });
@@ -651,12 +629,6 @@ watch(previewRows, () => {
 watch(() => (props.element as any).previewPending, (pending) => {
   if (!pending && !previewRows.value && hasData.value) fetchData();
 });
-watch(() => props.renderScale, async () => {
-  await nextTick();
-  requestAnimationFrame(refreshVisibleChartSize);
-});
-
-
 function formatValue(val: number, vc: any, fieldName?: string): string {
   if (val === null || val === undefined) return '';
   const measure = fieldName
@@ -695,8 +667,6 @@ const runtimeChartResult = computed(() =>
 );
 
 const componentContainerContext = computed(() => ({
-  width: chartSize.value.width,
-  height: chartSize.value.height,
   role: chartSpec.value.visual?.themeRole || (isTableType.value ? 'table' : 'panel'),
   density: props.presentationMode === 'dashboard' ? 'compact' : 'normal',
 } as const));

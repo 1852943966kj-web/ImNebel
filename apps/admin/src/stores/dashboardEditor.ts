@@ -547,6 +547,21 @@ export const useDashboardEditorStore = defineStore('dashboardEditor', () => {
       || comp.sizeX !== start.sizeX
       || comp.sizeY !== start.sizeY;
     if (!changed) return false;
+    const viewConfig = comp.viewConfig;
+    if (viewConfig) {
+      const visualOverrides = viewConfig.dashboardVisualOverrides || {};
+      const dashboardOverrides = viewConfig.dashboardOverrides || {};
+      if (visualOverrides.layoutSlot || dashboardOverrides.layoutSlot) {
+        viewConfig.dashboardVisualOverrides = {
+          ...visualOverrides,
+          layoutGeometryCustomized: true,
+        };
+        viewConfig.dashboardOverrides = {
+          ...dashboardOverrides,
+          layoutGeometryCustomized: true,
+        };
+      }
+    }
     recordSnapshot();
     return true;
   }
