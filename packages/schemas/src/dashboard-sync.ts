@@ -3,6 +3,7 @@ import type {
   DashboardThemeRuntimeSnapshot,
   DashboardVisualOverrides,
 } from "./dashboard-theme.js";
+import { barVisualOverridesFromViewConfig } from "./chart-runtime.js";
 import type { ChartSpec, ChartVisualSpec, QueryPlan } from "./chart-runtime.js";
 
 export type RevisionString = string;
@@ -683,9 +684,6 @@ const ANALYSIS_CUSTOM_STYLE_KEYS = [
   "softenAxisLines",
   "showXAxisLabels",
   "roundedBars",
-  "barRadius",
-  "barMaxWidth",
-  "barFillMode",
   "lineSmooth",
   "lineArea",
   "lineSymbol",
@@ -705,7 +703,7 @@ function projectDefinedKeys(
 function analysisVisualDefaults(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  const defaults =
+  const legacyDefaults =
     config.customStyle && typeof config.customStyle === "object"
       ? projectDefinedKeys(config.customStyle as Record<string, unknown>, ANALYSIS_CUSTOM_STYLE_KEYS)
       : {};
@@ -717,18 +715,28 @@ function analysisVisualDefaults(
     "maxValue",
     "gaugeDisplayMode",
     "gaugePercentLabel",
-    "barGap",
-    "barCategoryGap",
-    "barWidthMode",
     "xAxisName",
     "leftYAxisName",
     "rightYAxisName",
   ]) {
     if (Object.prototype.hasOwnProperty.call(config, key)) {
-      defaults[key] = structuredClone(config[key]);
+      legacyDefaults[key] = structuredClone(config[key]);
     }
   }
-  return defaults;
+  const visual = config.visual && typeof config.visual === "object" && !Array.isArray(config.visual)
+    ? structuredClone(config.visual as Record<string, unknown>)
+    : {};
+  const legacyBar = barVisualOverridesFromViewConfig(config);
+  const canonicalBar = visual.bar && typeof visual.bar === "object" && !Array.isArray(visual.bar)
+    ? visual.bar as Record<string, unknown>
+    : undefined;
+  if (legacyBar || canonicalBar) {
+    visual.bar = {
+      ...(legacyBar || {}),
+      ...(canonicalBar || {}),
+    };
+  }
+  return { ...legacyDefaults, ...visual };
 }
 
 function sha256Hex(value: string): string {

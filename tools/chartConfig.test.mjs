@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import * as echarts from 'echarts';
 
 const outdir = new URL('../.tmp-chart-config-test/', import.meta.url);
 await rm(outdir, { recursive: true, force: true });
@@ -118,6 +119,90 @@ const unifiedTokens = {
   },
   tooltip: { background: '#21111C', text: '#FFF7EE', border: 'rgba(255, 177, 74, 0.3)' },
 };
+
+function renderBarRects({ categoryGapPercent, seriesGapPercent }) {
+  const categories = Array.from({ length: 6 }, (_, index) => `C${index + 1}`);
+  const measureIds = ['value1', 'value2', 'value3'];
+  const rows = categories.map((category, categoryIndex) => ({
+    category,
+    ...Object.fromEntries(measureIds.map((id, seriesIndex) => [
+      id,
+      (categoryIndex + 1) * (seriesIndex + 2),
+    ])),
+  }));
+  const option = buildRuntimeChartOption({
+    spec: {
+      id: `bar-layout-${categoryGapPercent}-${seriesGapPercent}`,
+      version: 2,
+      chartType: 'bar',
+      dataSource: { kind: 'analysis', analysisTableId: 'geometry-test' },
+      dimensions: [{ id: 'category', field: 'category' }],
+      measures: measureIds.map((id) => ({
+        id,
+        kind: 'value',
+        field: id,
+        aggregation: 'SUM',
+        format: {},
+      })),
+      encodings: { x: ['category'], y: measureIds, bar: measureIds, line: [] },
+      visual: {
+        bar: {
+          categoryGapPercent,
+          seriesGapPercent,
+          widthMode: 'auto',
+        },
+      },
+      interaction: {},
+    },
+    result: {
+      rows,
+      categories,
+      series: measureIds.map((id) => ({ id, name: id, values: rows.map((row) => row[id]) })),
+    },
+    renderTokens: unifiedTokens,
+    container: { width: 720, height: 360, role: 'panel', density: 'normal' },
+  });
+  option.animation = false;
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 720, height: 360 });
+  try {
+    chart.setOption(option, true);
+    const firstCategoryRects = chart.getModel().getSeries()
+      .map((seriesModel) => seriesModel.getData().getItemLayout(0))
+      .map((layout) => ({
+        x: Number(layout.x),
+        width: Math.abs(Number(layout.width)),
+      }))
+      .sort((left, right) => left.x - right.x);
+    return {
+      barWidths: firstCategoryRects.map((rect) => rect.width),
+      intraGroupGaps: firstCategoryRects.slice(1).map((rect, index) => (
+        rect.x - (firstCategoryRects[index].x + firstCategoryRects[index].width)
+      )),
+      sourceCategoryCount: option.xAxis.data.length,
+      series: option.series,
+    };
+  } finally {
+    chart.dispose();
+  }
+}
+
+const compactBarRects = renderBarRects({ categoryGapPercent: 10, seriesGapPercent: 10 });
+const looseBarRects = renderBarRects({ categoryGapPercent: 60, seriesGapPercent: 80 });
+assert.ok(
+  compactBarRects.barWidths[0] > looseBarRects.barWidths[0],
+  '自动模式的类目组间距必须改变真实 ECharts 柱宽',
+);
+assert.ok(
+  compactBarRects.intraGroupGaps[0] < looseBarRects.intraGroupGaps[0],
+  '自动模式的组内系列间距必须改变真实 ECharts 柱间像素距离',
+);
+assert.equal(compactBarRects.sourceCategoryCount, looseBarRects.sourceCategoryCount);
+assert.equal(compactBarRects.sourceCategoryCount, 6, '柱形几何设置不得裁剪源类目');
+assert.equal(
+  compactBarRects.series.every((series) => series.barWidth === undefined && series.barMaxWidth === undefined),
+  true,
+  '自动柱宽模式不得向 ECharts 发送固定 barWidth/barMaxWidth',
+);
 
 function adaptiveComboOption({ width, height, categories }) {
   return buildAxisChartOption({
@@ -342,13 +427,10 @@ for (const [option, axisKey, count] of [
 ]) {
   assert.equal(option[axisKey].data.length, count, '自适应柱宽不得裁剪类目源数组');
   assert.equal(option.series.every((series) => series.data.length === count), true, '自适应柱宽不得裁剪系列源数组');
-  assert.equal(Number.isFinite(option.series[0].barMaxWidth), true);
+  assert.equal(option.series[0].barMaxWidth, undefined, '自动模式必须交由 ECharts 按动态间距计算柱宽');
   assert.equal(option.series[0].barGap, '0%');
   assert.equal(option.series[0].barCategoryGap, '8%');
 }
-assert.equal(wideSixGeometry.series[0].barMaxWidth > 44, true, '6 类目宽图不应继续固定为 44px');
-assert.notEqual(wideSixGeometry.series[0].barMaxWidth, mediumTwentyOneGeometry.series[0].barMaxWidth);
-
 const fixedTwentyFourGeometry = geometryOption({
   categories: 6,
   width: 960,
@@ -358,11 +440,11 @@ const fixedTwentyFourGeometry = geometryOption({
   barMaxWidth: 24,
 });
 assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= 24, true);
-assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= wideSixGeometry.series[0].barMaxWidth, true);
+assert.equal(Number.isFinite(fixedTwentyFourGeometry.series[0].barMaxWidth), true);
 
 const twoSeriesGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 2 });
 assert.equal(twoSeriesGeometry.series.every((series) => series.barMaxWidth === twoSeriesGeometry.series[0].barMaxWidth), true);
-assert.equal(twoSeriesGeometry.series[0].barMaxWidth < wideSixGeometry.series[0].barMaxWidth, true);
+assert.equal(twoSeriesGeometry.series[0].barMaxWidth, undefined);
 
 const initialCapacityBySeries = [1, 3, 5].map((seriesCount) => {
   const option = geometryOption({ categories: 21, width: 420, height: 260, seriesCount });
@@ -486,9 +568,9 @@ const themedBarOption = buildAxisChartOption({
 });
 assert.equal(themedBarOption.backgroundColor, 'transparent');
 assert.equal(
-  themedBarOption.series[0].barMaxWidth > unifiedTokens.chart.bar.maxWidth,
-  true,
-  '主题 token 的历史 maxWidth 不得覆盖默认自动柱宽',
+  themedBarOption.series[0].barMaxWidth,
+  undefined,
+  '主题 token 的历史 maxWidth 不得写入默认自动柱宽',
 );
 assert.equal(themedBarOption.series[0].itemStyle.color.type, 'linear');
 assert.deepEqual(

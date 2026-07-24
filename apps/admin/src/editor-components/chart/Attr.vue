@@ -79,18 +79,7 @@
             </a-select>
           </a-form-item>
           <template v-if="['bar', 'horizontalBar', 'combo'].includes(vc.chartType)">
-            <a-form-item label="类目组间距">
-              <a-input-number :value="percentToNumber(vc.barCategoryGap, 20, 80)" :min="0" :max="80" addon-after="%" style="width:100%" @change="setBarCategoryGapPercent" />
-            </a-form-item>
-            <a-form-item label="组内系列间距">
-              <a-input-number :value="percentToNumber(vc.barGap, 30, 100)" :min="0" :max="100" addon-after="%" style="width:100%" @change="setBarGapPercent" />
-            </a-form-item>
-            <a-form-item label="柱宽模式">
-              <a-segmented v-model:value="barWidthMode" :options="barWidthModeOptions" block />
-            </a-form-item>
-            <a-form-item v-if="barWidthMode === 'fixed'" label="最大柱宽">
-              <a-input-number :value="barFixedWidth" :min="8" :max="96" addon-after="px" style="width:100%" @change="setBarFixedWidth" />
-            </a-form-item>
+            <ChartBarGeometryControls v-model="barGeometryModel" :bar-series-count="barSeriesCount" />
           </template>
         </a-form>
       </a-collapse-panel>
@@ -283,10 +272,14 @@ import { extractChartStepsFromFlowConfig } from "@/utils/analysisFlow";
 import type { EditorComponent } from "@/types/dashboard-center";
 import type { DatasetField } from "@/types/data-center";
 import { chartMeasuresForQuery, normalizeChartViewConfig } from "@shared/chartConfig";
-import { optionalBarMaxWidth, optionalPercentNumber, resolveBarWidthMode } from "@shared/chartVisualConfig";
+import {
+  barGeometryModelFromVisual,
+  normalizeBarGeometryModel,
+} from "@shared/chartVisualConfig";
 import { buildAutomaticClickLinkagePlan, filterFieldsForChartSource } from "@shared/dashboardFilterLinkage";
 import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
 import DashboardFieldMappingModal from "@/views/dashboard-center/DashboardFieldMappingModal.vue";
+import ChartBarGeometryControls from "@/components/chart/ChartBarGeometryControls.vue";
 
 interface FieldOption {
   label: string;
@@ -330,6 +323,25 @@ function normalizeAnalysisChartConfig(step: any, datasetId: string, analysisTabl
   };
   const roleOrRootBarMeasures = roles.barMeasures || cfg.barMeasures;
   const roleOrRootLineMeasures = roles.lineMeasures || cfg.lineMeasures;
+  const analysisVisualDefaults = definition.analysisVisualDefaults
+    && typeof definition.analysisVisualDefaults === 'object'
+    ? definition.analysisVisualDefaults as Record<string, unknown>
+    : {};
+  const savedVisual = cfg.visual && typeof cfg.visual === 'object' && !Array.isArray(cfg.visual)
+    ? cfg.visual as Record<string, any>
+    : {};
+  const visualBar = savedVisual.bar && typeof savedVisual.bar === 'object'
+    ? savedVisual.bar
+    : analysisVisualDefaults.bar && typeof analysisVisualDefaults.bar === 'object'
+      ? analysisVisualDefaults.bar as any
+      : undefined;
+  const barGeometry = barGeometryModelFromVisual(visualBar, {
+    ...analysisVisualDefaults,
+    ...cfg,
+  });
+  const canonicalBar = { ...(visualBar || {}) };
+  delete canonicalBar.maxWidth;
+  delete canonicalBar.gapPercent;
   const comboConfig = definition.chartType === "combo"
     ? normalizeChartViewConfig({
       chartType: "combo",
@@ -346,8 +358,13 @@ function normalizeAnalysisChartConfig(step: any, datasetId: string, analysisTabl
     barMeasures: comboConfig?.barMeasures || definition.barMeasures,
     lineMeasures: comboConfig?.lineMeasures || definition.lineMeasures,
     tableFields: definition.tableFields,
-    barGap: cfg.barGap ?? "30%",
-    barCategoryGap: cfg.barCategoryGap ?? "20%",
+    visual: {
+      ...savedVisual,
+      bar: {
+        ...canonicalBar,
+        ...barGeometry,
+      },
+    },
     showXAxisLabels: cfg.showXAxisLabels !== false,
     gaugeDisplayMode: cfg.gaugeDisplayMode || "value",
     gaugePercentLabel: cfg.gaugePercentLabel || "完成率",
@@ -436,8 +453,33 @@ async function onLinkAnalysisChange(val: string | null) {
     vcAny.xAxisName = normalized.xAxisName;
     vcAny.leftYAxisName = normalized.leftYAxisName;
     vcAny.rightYAxisName = normalized.rightYAxisName;
-    vcAny.barGap = normalized.barGap;
-    vcAny.barCategoryGap = normalized.barCategoryGap;
+    const currentDashboardOverrides = vcAny.dashboardOverrides
+      && typeof vcAny.dashboardOverrides === 'object'
+      ? vcAny.dashboardOverrides
+      : {};
+    const currentVisual = currentDashboardOverrides.visual
+      && typeof currentDashboardOverrides.visual === 'object'
+      ? currentDashboardOverrides.visual
+      : {};
+    vcAny.dashboardOverrides = {
+      ...currentDashboardOverrides,
+      visual: {
+        ...currentVisual,
+        bar: normalized.visual.bar,
+      },
+    };
+    delete vcAny.barGap;
+    delete vcAny.barCategoryGap;
+    delete vcAny.barWidthMode;
+    delete vcAny.barMaxWidth;
+    if (vcAny.customStyle && typeof vcAny.customStyle === 'object') {
+      const nextCustomStyle = { ...vcAny.customStyle };
+      delete nextCustomStyle.barGap;
+      delete nextCustomStyle.barCategoryGap;
+      delete nextCustomStyle.barWidthMode;
+      delete nextCustomStyle.barMaxWidth;
+      vcAny.customStyle = nextCustomStyle;
+    }
     vcAny.showXAxisLabels = normalized.showXAxisLabels;
     vcAny.gaugeDisplayMode = normalized.gaugeDisplayMode;
     vcAny.gaugePercentLabel = normalized.gaugePercentLabel;
@@ -625,65 +667,32 @@ function formatMeasureTag(yf: YFieldItem) {
   return yf.field + '(' + yf.aggregation + ')' + (yf.unit ? ' ' + yf.unit : '') + (yf.unitSuffix ? ' / ' + yf.unitSuffix : '') + (yf.decimalPlaces != null ? ' .' + yf.decimalPlaces : '');
 }
 
-function percentToNumber(
-  value: string | number | undefined | null,
-  fallback: number,
-  maximum: number,
-): number {
-  return optionalPercentNumber(value, maximum) ?? fallback;
-}
+const barSeriesCount = computed(() => {
+  if (vc.value.chartType === 'combo') return comboBarFieldItems.value.length;
+  return vc.value.chartType === 'bar' || vc.value.chartType === 'horizontalBar'
+    ? effectiveYFields.value.length
+    : 0;
+});
 
-function setPercentConfig(key: 'barGap' | 'barCategoryGap', value: unknown, min: number, max: number) {
-  const normalized = optionalPercentNumber(value, max);
-  const safe = normalized === undefined
-    ? key === 'barGap' ? 30 : 20
-    : Math.max(min, normalized);
-  (vc.value as any)[key] = safe + '%';
-  onChange();
-}
-
-function setBarGapPercent(value: unknown) {
-  setPercentConfig('barGap', value, 0, 100);
-}
-
-function setBarCategoryGapPercent(value: unknown) {
-  setPercentConfig('barCategoryGap', value, 0, 80);
-}
-
-const barWidthModeOptions = [
-  { value: "auto", label: "自动" },
-  { value: "fixed", label: "固定" },
-];
-
-const barWidthMode = computed<'auto' | 'fixed'>({
+const barGeometryModel = computed({
   get() {
-    const explicitMode = (vc.value as any).barWidthMode;
-    return resolveBarWidthMode(explicitMode, (vc.value as any).customStyle?.barMaxWidth);
+    const visual = dashboardOverrides.value.visual as any;
+    return barGeometryModelFromVisual(visual?.bar, vc.value as any);
   },
-  set(mode) {
-    const viewConfig = vc.value as any;
-    viewConfig.customStyle = { ...(viewConfig.customStyle || {}) };
-    viewConfig.barWidthMode = mode;
-    if (mode === 'auto') {
-      delete viewConfig.customStyle.barMaxWidth;
-    } else {
-      viewConfig.customStyle.barMaxWidth = optionalBarMaxWidth(viewConfig.customStyle.barMaxWidth) ?? 24;
-    }
+  set(model) {
+    const visual = dashboardOverrides.value.visual && typeof dashboardOverrides.value.visual === 'object'
+      ? dashboardOverrides.value.visual as any
+      : {};
+    dashboardOverrides.value.visual = {
+      ...visual,
+      bar: {
+        ...(visual.bar || {}),
+        ...normalizeBarGeometryModel(model),
+      },
+    };
     onChange();
   },
 });
-
-const barFixedWidth = computed(() => {
-  return optionalBarMaxWidth((vc.value as any).customStyle?.barMaxWidth) ?? 24;
-});
-
-function setBarFixedWidth(value: unknown) {
-  const viewConfig = vc.value as any;
-  viewConfig.customStyle = { ...(viewConfig.customStyle || {}) };
-  viewConfig.barWidthMode = 'fixed';
-  viewConfig.customStyle.barMaxWidth = optionalBarMaxWidth(value) ?? 24;
-  onChange();
-}
 
 
 // Y字段项管理：从 yFields + yAggregations 重建

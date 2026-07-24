@@ -162,14 +162,28 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   const visualCustomStyle: Record<string, unknown> = {};
   const barRadius = clampedFiniteNumber(visual.bar?.radius, 0, Number.MAX_SAFE_INTEGER);
   if (barRadius !== undefined) visualCustomStyle.barRadius = barRadius;
-  const barMaxWidth = visual.bar?.maxWidth === 'auto'
+  const legacyBarMaxWidth = visual.bar?.maxWidth === 'auto'
     ? undefined
     : clampedFiniteNumber(visual.bar?.maxWidth, 8, 96);
-  if (barMaxWidth !== undefined) visualCustomStyle.barMaxWidth = barMaxWidth;
+  const configuredFixedWidth = clampedFiniteNumber(
+    visual.bar?.fixedWidth ?? legacyBarMaxWidth,
+    8,
+    96,
+  );
+  const barWidthMode = visual.bar?.widthMode === 'fixed'
+    ? 'fixed'
+    : visual.bar?.widthMode === 'auto' || visual.bar?.maxWidth === 'auto'
+      ? 'auto'
+      : configuredFixedWidth === undefined
+        ? 'auto'
+        : 'fixed';
+  const fixedWidth = barWidthMode === 'fixed' ? configuredFixedWidth ?? 24 : undefined;
+  if (fixedWidth !== undefined) {
+    visualCustomStyle.barMaxWidth = fixedWidth;
+  }
   if (visual.bar?.fillMode === 'solid' || visual.bar?.fillMode === 'gradient' || visual.bar?.fillMode === 'glass') {
     visualCustomStyle.barFillMode = visual.bar.fillMode;
   }
-  const barWidthMode = barMaxWidth !== undefined ? 'fixed' : 'auto';
   const nestedLabelVisibility = visual.label?.visible;
   const showLabel = resolveChartLabelVisibility(
     nestedLabelVisibility === undefined ? visual.showLabel : nestedLabelVisibility,
@@ -186,7 +200,7 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     lineMeasures: measuresForIds(spec.encodings.line, measuresById),
     showLabel,
     labelPosition,
-    barGap: percentString(visual.bar?.gapPercent, 100),
+    barGap: percentString(visual.bar?.seriesGapPercent ?? visual.bar?.gapPercent, 100),
     barCategoryGap: percentString(visual.bar?.categoryGapPercent, 80),
     barWidthMode,
     showXAxisLabels: true,

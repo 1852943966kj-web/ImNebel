@@ -1,19 +1,25 @@
-import type { ChartVisualSpec } from '@sanqingqi/schemas';
+import {
+  barVisualOverridesFromViewConfig,
+  type ChartVisualSpec,
+} from '@sanqingqi/schemas';
 
-type ChartBarVisual = NonNullable<ChartVisualSpec['bar']>;
+export { barVisualOverridesFromViewConfig };
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
+export type ChartBarVisual = NonNullable<ChartVisualSpec['bar']>;
 
-function optionalNonNegativeNumber(value: unknown): number | undefined {
-  const text = String(value ?? '').trim();
-  if (!text) return undefined;
-  const numeric = Number(text);
-  return Number.isFinite(numeric) ? Math.max(0, numeric) : undefined;
-}
+export type BarGeometryModel = {
+  categoryGapPercent: number;
+  seriesGapPercent: number;
+  widthMode: 'auto' | 'fixed';
+  fixedWidth?: number;
+};
+
+export const DEFAULT_BAR_GEOMETRY: Readonly<Required<BarGeometryModel>> = {
+  categoryGapPercent: 20,
+  seriesGapPercent: 30,
+  widthMode: 'auto',
+  fixedWidth: 24,
+};
 
 export function mergeChartVisual(
   ...layers: Array<Partial<ChartVisualSpec> | undefined>
@@ -68,33 +74,37 @@ export function resolveBarWidthMode(
   return optionalBarMaxWidth(configuredMaxWidth) === undefined ? 'auto' : 'fixed';
 }
 
-export function barVisualOverridesFromViewConfig(
-  viewConfig: Record<string, unknown>,
-): ChartBarVisual | undefined {
-  const customStyle = asRecord(viewConfig.customStyle);
-  const result: ChartBarVisual = {};
+export function normalizeBarGeometryModel(
+  value: Partial<BarGeometryModel> | undefined,
+): BarGeometryModel {
+  return {
+    categoryGapPercent: optionalPercentNumber(value?.categoryGapPercent, 80)
+      ?? DEFAULT_BAR_GEOMETRY.categoryGapPercent,
+    seriesGapPercent: optionalPercentNumber(value?.seriesGapPercent, 100)
+      ?? DEFAULT_BAR_GEOMETRY.seriesGapPercent,
+    widthMode: value?.widthMode === 'fixed' ? 'fixed' : 'auto',
+    fixedWidth: optionalBarMaxWidth(value?.fixedWidth) ?? DEFAULT_BAR_GEOMETRY.fixedWidth,
+  };
+}
 
-  const radius = optionalNonNegativeNumber(viewConfig.barRadius ?? customStyle.barRadius);
-  if (radius !== undefined) result.radius = radius;
-
-  const gapPercent = optionalPercentNumber(viewConfig.barGap ?? customStyle.barGap, 100);
-  if (gapPercent !== undefined) result.gapPercent = gapPercent;
-
-  const categoryGapPercent = optionalPercentNumber(
-    viewConfig.barCategoryGap ?? customStyle.barCategoryGap,
-    80,
-  );
-  if (categoryGapPercent !== undefined) result.categoryGapPercent = categoryGapPercent;
-
-  const explicitMode = String(viewConfig.barWidthMode ?? customStyle.barWidthMode ?? '').trim();
-  const maxWidth = optionalBarMaxWidth(viewConfig.barMaxWidth ?? customStyle.barMaxWidth);
-  if (explicitMode === 'auto') result.maxWidth = 'auto';
-  else if (maxWidth !== undefined) result.maxWidth = maxWidth;
-
-  const fillMode = String(viewConfig.barFillMode ?? customStyle.barFillMode ?? '').trim();
-  if (fillMode === 'solid' || fillMode === 'gradient' || fillMode === 'glass') {
-    result.fillMode = fillMode;
-  }
-
-  return Object.keys(result).length > 0 ? result : undefined;
+export function barGeometryModelFromVisual(
+  visualBar: ChartBarVisual | undefined,
+  legacyViewConfig?: Record<string, unknown>,
+): BarGeometryModel {
+  const legacyBar = legacyViewConfig
+    ? barVisualOverridesFromViewConfig(legacyViewConfig)
+    : undefined;
+  const source = { ...(legacyBar || {}), ...(visualBar || {}) };
+  const legacyMaxWidth = source.maxWidth === 'auto' ? undefined : source.maxWidth;
+  const widthMode = source.widthMode === 'auto' || source.widthMode === 'fixed'
+    ? source.widthMode
+    : source.maxWidth === 'auto'
+      ? 'auto'
+      : resolveBarWidthMode(undefined, source.fixedWidth ?? legacyMaxWidth);
+  return normalizeBarGeometryModel({
+    categoryGapPercent: source.categoryGapPercent,
+    seriesGapPercent: source.seriesGapPercent ?? source.gapPercent,
+    widthMode,
+    fixedWidth: source.fixedWidth ?? legacyMaxWidth,
+  });
 }
