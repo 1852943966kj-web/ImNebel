@@ -215,10 +215,18 @@ export function createDashboardFinalVisualQaGeometry() {
     const localLabelPairs = [];
     const labelOverlapPairs = [];
     const textOverlapPairs = [];
+    const navigatorOverlapPairs = [];
     const cartesian = CARTESIAN_CHART_TYPES.has(chart.chartType);
     const validatesItemLabels = cartesian || new Set(['pie', 'funnel', 'scatter', 'bubble']).has(chart.chartType);
     if (!validatesItemLabels) {
-      return { issues, barLabelPairs, localLabelPairs, labelOverlapPairs, textOverlapPairs };
+      return {
+        issues,
+        barLabelPairs,
+        localLabelPairs,
+        labelOverlapPairs,
+        textOverlapPairs,
+        navigatorOverlapPairs,
+      };
     }
     const width = Number(chart.width || 0);
     const height = Number(chart.height || 0);
@@ -293,8 +301,8 @@ export function createDashboardFinalVisualQaGeometry() {
             if (Math.abs(centerOffset) > categorySlotWidth * 0.48 + 0.02) {
               issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 标签离开所属类目邻域`);
             }
-            if (!(pair.fontSize >= 6)) {
-              issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 标签字号低于 6px 或缺少字号证据`);
+            if (!(pair.fontSize >= 9)) {
+              issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 标签字号低于 9px 或缺少字号证据`);
             }
           }
         }
@@ -398,6 +406,9 @@ export function createDashboardFinalVisualQaGeometry() {
       if (rect.x < -1 || rect.y < -1) issues.push(`${entry.layer.label} ${entry.text || ''} 左侧或顶部越界`);
       if (rect.x + rect.width > width + 1) issues.push(`${entry.layer.label} ${entry.text || ''} 右侧越界`);
       if (rect.y + rect.height > height + 1) issues.push(`${entry.layer.label} ${entry.text || ''} 底部越界`);
+      if (!(Number(rect.fontSize) >= 9)) {
+        issues.push(`${entry.layer.label} ${entry.text || ''} 字号低于 9px 或缺少字号证据`);
+      }
     });
     for (let leftIndex = 0; leftIndex < textEntries.length; leftIndex += 1) {
       for (let rightIndex = leftIndex + 1; rightIndex < textEntries.length; rightIndex += 1) {
@@ -427,7 +438,52 @@ export function createDashboardFinalVisualQaGeometry() {
         issues.push(`${message}: ${left.text || ''}/${right.text || ''}`);
       }
     }
-    return { issues, barLabelPairs, localLabelPairs, labelOverlapPairs, textOverlapPairs };
+
+    const intersection = (left, right) => ({
+      width: Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x),
+      height: Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y),
+    });
+    const navigatorTargets = [
+      ...(chart.axisTexts || []).map((rect) => ({ kind: 'axis', label: '坐标轴文本', text: rect.text, rect })),
+      ...(chart.legendBounds ? [{ kind: 'legend', label: '图例', text: '', rect: chart.legendBounds }] : []),
+      ...labels.map((item) => ({ kind: 'series-label', label: '数据标签', text: item.text, rect: item.label })),
+      ...(hasPlotBounds ? [{ kind: 'plot', label: '绘图区', text: '', rect: plotBounds }] : []),
+      ...(chart.seriesGeometry || []).flatMap((series, seriesIndex) => (
+        (series.items || []).filter((item) => item.shape).map((item) => ({
+          kind: 'series-mark',
+          label: '数据图形',
+          text: `${seriesIndex}:${item.dataIndex}`,
+          rect: item.shape,
+        }))
+      )),
+    ];
+    (chart.navigatorBounds || []).forEach((navigatorRect, navigatorIndex) => {
+      navigatorTargets.forEach((target) => {
+        const overlap = intersection(navigatorRect, target.rect);
+        if (overlap.width <= 0 || overlap.height <= 0) return;
+        const pair = {
+          navigatorIndex,
+          targetKind: target.kind,
+          targetText: target.text,
+          navigator: navigatorRect,
+          target: target.rect,
+          overlapWidth: round(overlap.width),
+          overlapHeight: round(overlap.height),
+        };
+        navigatorOverlapPairs.push(pair);
+        issues.push(
+          `导航器与${target.label}相交: ${target.text || ''} (${pair.overlapWidth}x${pair.overlapHeight})`,
+        );
+      });
+    });
+    return {
+      issues,
+      barLabelPairs,
+      localLabelPairs,
+      labelOverlapPairs,
+      textOverlapPairs,
+      navigatorOverlapPairs,
+    };
   }
 
   function validateLabelFontRecovery(compactPairs, expandedPairs, { requireStrictGrowth = true } = {}) {

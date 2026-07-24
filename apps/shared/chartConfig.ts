@@ -1,5 +1,8 @@
 import { buildResponsiveGaugeOption } from './gaugeDisplay';
-import { resolveChartAdaptiveLayout } from './chartAdaptiveLayout';
+import {
+  MINIMUM_VISUAL_TEXT_FONT_SIZE,
+  resolveChartAdaptiveLayout,
+} from './chartAdaptiveLayout';
 import { resolveChartViewport } from './chartViewport';
 import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
 
@@ -429,21 +432,48 @@ function compactAxisLabelText(value: string) {
     .replace(/(-?\d[\d,]*\.\d*?[1-9])0+(?=\D|$)/g, '$1');
 }
 
+function niceAxisLabelExtent(values: number[], splitNumber: number): number[] {
+  if (values.length === 0) return [0];
+  const minimum = Math.min(0, ...values);
+  const maximum = Math.max(0, ...values);
+  const span = maximum - minimum;
+  if (!(span > 0)) return [minimum];
+
+  const roughInterval = span / Math.max(1, Math.round(splitNumber));
+  const exponent = Math.floor(Math.log10(roughInterval));
+  const magnitude = 10 ** exponent;
+  const fraction = roughInterval / magnitude;
+  const niceFraction = fraction < 1.5
+    ? 1
+    : fraction < 2.5
+      ? 2
+      : fraction < 4
+        ? 3
+        : fraction < 7
+          ? 5
+          : 10;
+  const interval = niceFraction * magnitude;
+  return [...new Set([
+    minimum,
+    maximum,
+    Math.floor(minimum / interval) * interval,
+    Math.ceil(maximum / interval) * interval,
+  ])];
+}
+
 function valueAxisLabels(
   rows: Record<string, unknown>[],
   measures: ChartMeasure[],
+  splitNumber = 5,
 ): string[] {
   const formatter = axisLabelFormatter(measures);
   const values = measures
     .flatMap((measure) => rows.map((row) => readValue(row, measure)))
     .filter((value): value is number => value !== null);
-  const extrema = values.length > 0
-    ? [Math.min(0, ...values), Math.max(0, ...values)]
-    : [0];
   const formatValue = formatter || ((value: number) => Number(value).toLocaleString('zh-CN', {
     maximumFractionDigits: 2,
   }));
-  return extrema.map((value) => compactAxisLabelText(formatValue(value)));
+  return niceAxisLabelExtent(values, splitNumber).map((value) => formatValue(value));
 }
 
 function numericAxisLabels(values: number[]): string[] {
@@ -498,8 +528,11 @@ function normalizedOpacity(value: unknown): number | undefined {
 }
 
 function readableLogicalFontSize(baseFontSize: number, renderScale: number): number {
-  if (renderScale >= 0.99) return baseFontSize;
-  const visualFontSize = Math.max(6, Math.min(11, baseFontSize * renderScale));
+  if (renderScale >= 0.99) return Math.max(MINIMUM_VISUAL_TEXT_FONT_SIZE, baseFontSize);
+  const visualFontSize = Math.max(
+    MINIMUM_VISUAL_TEXT_FONT_SIZE,
+    Math.min(11, baseFontSize * renderScale),
+  );
   return Math.round((visualFontSize / renderScale) * 1000) / 1000;
 }
 
@@ -582,6 +615,11 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const size = axisOptionSize(input.size);
   const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
   const visuallyCompact = size.compact || size.width * renderScale < 300 || size.height * renderScale < 190;
+  const estimatedValueSplitNumber = size.width * renderScale < 200 || size.height * renderScale < 140
+    ? 2
+    : visuallyCompact
+      ? 3
+      : 5;
   const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
   const categories = rows.map((row) => categoryLabel(row, config.xField));
   const isHorizontal = config.chartType === 'horizontalBar';
@@ -620,7 +658,10 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const hasDualValueAxes = config.chartType === 'combo' && rightAxisMeasures.length > 0;
   const showXAxisLabels = !isMiniTrend;
   const showVerticalValueAxisMinLabel = !visuallyCompact;
-  const baseDataLabelFontSize = Math.max(6, Number(labelToken?.fontSize) || Math.max(8, size.compact ? 8 : 9));
+  const baseDataLabelFontSize = Math.max(
+    MINIMUM_VISUAL_TEXT_FONT_SIZE,
+    Number(labelToken?.fontSize) || MINIMUM_VISUAL_TEXT_FONT_SIZE,
+  );
   const dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
   const dataLabelTexts = seriesMeasures.flatMap((measure) => rows.map((row) => (
     formatOptionalMeasureValue(readValue(row, measure), measure, formatValue)
@@ -644,6 +685,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         : 'above';
   const viewport = resolveChartViewport({
     chartType: config.chartType,
+    seriesCount: seriesRoles.length,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
     title: { visible: false, height: 0 },
@@ -656,7 +698,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       x: {
         visible: showCartesianAxis && showXAxisLabels,
         type: isHorizontal ? 'value' : 'category',
-        labels: isHorizontal ? valueAxisLabels(rows, config.yFields) : categories,
+        labels: isHorizontal ? valueAxisLabels(rows, config.yFields, estimatedValueSplitNumber) : categories,
         fontSize: axisFontSize,
       },
       yLeft: {
@@ -664,14 +706,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         type: isHorizontal ? 'category' : 'value',
         labels: isHorizontal
           ? categories
-          : valueAxisLabels(rows, leftAxisMeasures),
+          : valueAxisLabels(rows, leftAxisMeasures, estimatedValueSplitNumber),
         fontSize: axisFontSize,
       },
       yRight: hasDualValueAxes
         ? {
             visible: showCartesianAxis,
             type: 'value',
-            labels: valueAxisLabels(rows, rightAxisMeasures),
+            labels: valueAxisLabels(rows, rightAxisMeasures, estimatedValueSplitNumber),
             fontSize: axisFontSize,
           }
         : undefined,
@@ -683,7 +725,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       fontSize: dataLabelFontSize,
       laneCount: isHorizontal ? Math.max(1, seriesRoles.length) : 4,
       distance: isHorizontal ? 4 : 0,
-      minimumFontSize: 6 / renderScale,
+      minimumFontSize: MINIMUM_VISUAL_TEXT_FONT_SIZE / renderScale,
       textBorderWidth: isHorizontal ? 2 : 0,
     },
     topOverlay: {
@@ -692,6 +734,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     },
     categoryNavigation: {
       categoryCount: rows.length,
+      seriesCount: seriesRoles.length,
       longestCategoryWidth,
       longestValueLabelWidth: estimatedLabelWidth,
       labelHeight: estimatedLabelHeight,
@@ -775,7 +818,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     estimatedLabelWidth,
     estimatedLabelHeight,
     fontSize: inlineHorizontalLabelFontSize,
-    minimumFontSize: 6 / renderScale,
+    minimumFontSize: MINIMUM_VISUAL_TEXT_FONT_SIZE / renderScale,
     topClearance: verticalLabelTopClearance,
     leftClearance: !isHorizontal && viewport.axes.yLeft.inside
       ? viewport.axes.yLeft.labelWidth + viewport.axes.yLeft.margin
@@ -906,7 +949,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     role.type,
     role.yAxisIndex,
   ));
-  const accessibleSummary = accessibleMicroRightLabels
+  const detailedAccessibleSummary = accessibleMicroRightLabels
     ? rows.map((row, dataIndex) => {
         const values = seriesMeasures.map((measure) => (
           `${measureLabel(measure)}: ${formatOptionalMeasureValue(readValue(row, measure), measure, formatValue)}`
@@ -914,6 +957,10 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         return `${categories[dataIndex]}: ${values.join(', ')}`;
       }).join('; ')
     : undefined;
+  const accessibleSummary = detailedAccessibleSummary
+    ?? (legendRequested && !showLegend
+      ? `系列: ${series.map((item: any) => item.name).join(', ')}`
+      : undefined);
   const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
   const legendEdge = visuallyCompact ? 4 : 6;
   const formatCategory = (value: unknown) => String(value ?? '');
@@ -943,6 +990,8 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       },
     },
     legend: showLegend ? {
+      ...(viewport.navigator.enabled ? { padding: 0 } : {}),
+      ...(viewport.legend.mode === 'scroll' ? { pageFormatter: () => '' } : {}),
       ...(viewport.legend.position === 'right'
         ? {
             right: legendEdge,
@@ -1136,11 +1185,15 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
   const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
   const dataLabelFontSize = readableLogicalFontSize(
-    Math.max(6, Number(input.renderTokens?.chart.label?.fontSize) || Math.max(8, size.compact ? 8 : 9)),
+    Math.max(
+      MINIMUM_VISUAL_TEXT_FONT_SIZE,
+      Number(input.renderTokens?.chart.label?.fontSize) || MINIMUM_VISUAL_TEXT_FONT_SIZE,
+    ),
     renderScale,
   );
   const viewport = resolveChartViewport({
     chartType: config.chartType,
+    seriesCount: 1,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
     title: { visible: false, height: 0 },

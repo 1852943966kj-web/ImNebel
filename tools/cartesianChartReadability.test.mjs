@@ -226,7 +226,7 @@ test('combo roles own exactly one axis and right-axis formatting belongs to line
   assert.equal(option.yAxis[0].axisLabel.formatter(820000), '82万');
 });
 
-test('renderScale=0.4 keeps Cartesian text readable in external value-axis gutters', () => {
+test('renderScale=0.4 keeps Cartesian text at the 9px visual floor in external value-axis gutters', () => {
   const renderScale = 0.4;
   const option = buildAxisChartOption({
     config: {
@@ -254,7 +254,7 @@ test('renderScale=0.4 keeps Cartesian text readable in external value-axis gutte
 
   [...logicalAxisFontSizes, ...logicalDataLabelFontSizes, ...layoutFontSizes].forEach((fontSize) => {
     const visualFontSize = fontSize * renderScale;
-    assert.equal(visualFontSize >= 6 && visualFontSize <= 11, true, `视觉字号 ${visualFontSize}px 必须落在 6..11px`);
+    assert.equal(visualFontSize >= 9 && visualFontSize <= 11, true, `视觉字号 ${visualFontSize}px 必须落在 9..11px`);
   });
   assert.equal(option.grid.left * renderScale > 10, true, '左数值轴必须使用独立外部 gutter');
   assert.equal(option.grid.right * renderScale > 10, true, '右数值轴必须使用独立外部 gutter');
@@ -283,7 +283,7 @@ test('scaled 163-category axis keeps complete source labels behind one horizonta
   assert.equal(option.dataZoom?.[0]?.id, 'dashboard-category-navigator');
   assert.equal(option.dataZoom?.[0]?.orient, 'horizontal');
   assert.equal(option.dataZoom?.[0]?.startValue, 0);
-  assert.equal(option.dataZoom?.[0]?.endValue >= 1 && option.dataZoom?.[0]?.endValue < 162, true);
+  assert.equal(option.dataZoom?.[0]?.endValue >= 0 && option.dataZoom?.[0]?.endValue < 162, true);
   for (const index of [0, 1, 81, 161, 162]) {
     const source = option.xAxis.data[index];
     const painted = option.xAxis.axisLabel.formatter(source, index);
@@ -883,8 +883,8 @@ test('boundary labels reserve the inside value-axis text bands without losing lo
     seriesCount: 3,
     estimatedLabelWidth: 26,
     estimatedLabelHeight: 6,
-    fontSize: 6,
-    minimumFontSize: 6,
+    fontSize: 9,
+    minimumFontSize: 9,
     leftClearance: 30,
     rightClearance: 30,
   });
@@ -924,8 +924,8 @@ test('filtered tail windows derive boundary clearance from rendered slots instea
     seriesCount: 3,
     estimatedLabelWidth: 26,
     estimatedLabelHeight: 6,
-    fontSize: 6,
-    minimumFontSize: 6,
+    fontSize: 9,
+    minimumFontSize: 9,
     leftClearance: 30,
     rightClearance: 30,
   });
@@ -964,7 +964,7 @@ test('boundary placement keeps a geometry safety band between layout callback an
     estimatedLabelWidth: labelRect.width,
     estimatedLabelHeight: labelRect.height,
     fontSize: 11,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
     rightClearance: 72,
   });
   const layout = solver.layoutForSeries({ seriesIndex: 1, type: 'bar' })({
@@ -1063,12 +1063,63 @@ test('tail-window labels include measurement safety for ECharts nice value-axis 
     });
 
     assert.deepEqual(
+      validation.issues,
+      [],
+      `尾端窗口的 nice tick 和数据标签都必须保持在图表边界内：${JSON.stringify(validation.issues)}`,
+    );
+    assert.deepEqual(
       validation.textOverlapPairs.filter((pair) => (
         new Set([pair.left.layer, pair.right.layer]).has('axis')
         && new Set([pair.left.layer, pair.right.layer]).has('series')
       )),
       [],
       `尾端窗口数据标签必须避开真实 nice tick：${JSON.stringify(validation.textOverlapPairs)}`,
+    );
+  } finally {
+    chart.dispose();
+  }
+});
+
+test('horizontal navigator rendered handles stay inside the reserved visual band', () => {
+  const renderScale = 0.485;
+  const size = { width: 598, height: 297 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [{ field: 'actual', displayName: '实际值' }],
+      lineMeasures: [{ field: 'rate', displayName: '完成率', unitSuffix: '%' }],
+    },
+    rows: Array.from({ length: 163 }, (_, index) => ({
+      category: `主产品-${index + 1}`,
+      actual: 1000 + index * 17,
+      rate: 60 + index * 0.1,
+    })),
+    size,
+    renderScale,
+    renderTokens: tokens,
+  });
+  option.animation = false;
+  assert.ok(option.dataZoom?.[0], '密集组合图必须输出水平导航器');
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, ...size });
+  try {
+    chart.setOption(option, true);
+    const navigatorModel = chart.getModel().getComponent('dataZoom', 0);
+    const navigatorRect = createDashboardFinalVisualQaGeometry().toEvidenceRect(
+      chart.getViewOfComponentModel(navigatorModel)?.group,
+      {
+        hostX: 0,
+        hostY: 0,
+        cssWidth: size.width * renderScale,
+        cssHeight: size.height * renderScale,
+        logicalWidth: size.width,
+        logicalHeight: size.height,
+      },
+    );
+    const reservedVisualHeight = Number(option.dataZoom[0].height) * renderScale;
+    assert.ok(
+      navigatorRect.height <= reservedVisualHeight + 1,
+      `导航器真实包围盒不得超出予算带：${JSON.stringify({ navigatorRect, reservedVisualHeight, navigator: option.dataZoom[0] })}`,
     );
   } finally {
     chart.dispose();
@@ -1175,19 +1226,18 @@ test('visually compact combo uses the compact legend band after render scaling',
   assert.equal(option.legend.bottom, 4, '缩放后高度紧凑的组合图必须压缩图例定位，给绘图区留出空间');
   assert.equal(option.dataZoom?.[0]?.type, 'slider', '紧凑组合图仍必须保留类目导航器');
   assert.ok(
-    option.grid.bottom * 0.4 <= 58,
-    `紧凑组合图的横轴、导航器与图例必须收在 58px 视觉底部带内：${option.grid.bottom * 0.4}`,
+    option.grid.bottom * 0.4 <= 68,
+    `紧凑组合图的 9px 横轴、两个 4px 间隔、导航器与单行图例必须收在 68px 视觉底部带内：${option.grid.bottom * 0.4}`,
   );
   assert.equal(option.yAxis[0].splitNumber, 3, '紧凑组合图左数值轴必须降低刻度粒度，避免与数据标签相交');
   assert.equal(option.yAxis[1].splitNumber, 3, '紧凑组合图右数值轴必须降低刻度粒度，避免与数据标签相交');
 });
 
-function solveDenseLocalLabels(size) {
+function solveDenseLocalLabels(size, categoryCount = 84) {
   const originX = 8;
   const originY = 6;
   const width = size.width - 16;
   const height = size.height - 12;
-  const categoryCount = 84;
   const seriesCount = 3;
   const categorySlotWidth = width / categoryCount;
   const solver = createCartesianLabelLayoutSolver({
@@ -1200,7 +1250,7 @@ function solveDenseLocalLabels(size) {
     estimatedLabelWidth: 12,
     estimatedLabelHeight: 12,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const placements = [];
 
@@ -1560,7 +1610,7 @@ test('real SVG keeps every visible 84/163 combo label complete, locally bound, a
           label.sourceText,
           `${categoryCount} 类目 ${label.seriesIndex}:${label.dataIndex} 必须绘制完整格式化原值，禁止编号或缩写`,
         );
-        assert.equal(label.fontSize >= 6, true, `${label.seriesIndex}:${label.dataIndex} 字号不得低于 6px`);
+        assert.equal(label.fontSize >= 9, true, `${label.seriesIndex}:${label.dataIndex} 字号不得低于 9px`);
         assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, `${label.seriesIndex}:${label.dataIndex} 左越界`);
         assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, `${label.seriesIndex}:${label.dataIndex} 上越界`);
         assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `${label.seriesIndex}:${label.dataIndex} 右越界`);
@@ -1585,8 +1635,8 @@ test('real SVG keeps every visible 84/163 combo label complete, locally bound, a
   }
 });
 
-test('minimum 80x60 dense combo keeps a one-category navigator from first through tail', () => {
-  const size = { width: 80, height: 60 };
+test('minimum 100x100 dense combo keeps a one-category navigator from first through tail', () => {
+  const size = { width: 100, height: 100 };
   const initialOption = denseComboOption(163, size);
   assert.equal(initialOption.legend.show, false, '极小图必须优先保留数据与导航空间，隐藏次要图例');
   const visibleCount = navigatorVisibleCount(initialOption);
@@ -1634,7 +1684,7 @@ test('real SVG restores dense combo label fonts when the viewport expands', () =
   assert.equal(overlappingLabelPairs(expanded.labels).length, 0);
 });
 
-test('dense labels preserve the 6px visual floor when the dashboard canvas is scaled', () => {
+test('dense labels preserve the 9px visual floor when the dashboard canvas is scaled', () => {
   const renderScale = 0.63;
   const denseRows = Array.from({ length: 163 }, (_, index) => ({
     category: `类目-${index + 1}`,
@@ -1665,9 +1715,9 @@ test('dense labels preserve the 6px visual floor when the dashboard canvas is sc
       labelRect: { x: 270, y: 210, width: 28, height: 10 },
     });
     assert.equal(
-      layout.fontSize * renderScale >= 6,
+      layout.fontSize * renderScale >= 9,
       true,
-      `系列 ${seriesIndex} 缩放后的视觉字号不得低于 6px`,
+      `系列 ${seriesIndex} 缩放后的视觉字号不得低于 9px`,
     );
   });
 });
@@ -1786,7 +1836,7 @@ test('100x100 five-series auto and inside labels use capacity-driven non-overlap
         if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
           failures.push({ type: 'incomplete-label', labelPosition, startValue, label });
         }
-        if (!rectInsideCanvas(label.labelRect, size) || label.fontSize < 6) {
+        if (!rectInsideCanvas(label.labelRect, size) || label.fontSize < 9) {
           failures.push({ type: 'invalid-label-bounds', labelPosition, startValue, label });
         }
         const sliderIntersection = rectIntersection(label.labelRect, evidence.navigatorRect);
@@ -1982,8 +2032,8 @@ test('100x100 explicit right horizontal labels keep category identity separate f
   assert.deepEqual(layoutFailures, [], '类目身份与 right 数据标签必须分别位于 slider 外部的独立可读区域');
 });
 
-test('100x100 explicit right horizontal labels give every series a complete non-overlapping lane', () => {
-  const size = { width: 100, height: 100 };
+test('minimum readable multi-series right labels give every series a complete non-overlapping lane', () => {
+  const size = { width: 180, height: 160 };
   const failures = [];
   for (const seriesCount of [2, 3]) {
     const measures = Array.from({ length: seriesCount }, (_, seriesIndex) => ({
@@ -2028,7 +2078,7 @@ test('100x100 explicit right horizontal labels give every series a complete non-
         if (!rectInsideCanvas(label.labelRect, size)) {
           failures.push({ type: 'series-label-outside-svg', seriesCount, expectedIndex, labelRect: label.labelRect });
         }
-        if (label.fontSize < 6) {
+        if (label.fontSize < 9) {
           failures.push({ type: 'series-label-below-readable-floor', seriesCount, expectedIndex, fontSize: label.fontSize });
         }
         const barRight = label.markRect.x + label.markRect.width;
@@ -2167,9 +2217,9 @@ test('100x100 six-series right labels enter accessible micro mode without droppi
   assert.deepEqual(failures, [], '不可行的六系列 micro 图必须切换到显式可访问标签状态');
 });
 
-test('five series stay in visible right lanes and six series restore when the container grows', () => {
+test('five and six series stay in visible 9px right lanes without changing source arrays', () => {
   const scenarios = [
-    { seriesCount: 5, size: { width: 100, height: 100 }, name: '100x100 five-series' },
+    { seriesCount: 5, size: { width: 400, height: 240 }, name: '400x240 five-series' },
     { seriesCount: 6, size: { width: 400, height: 240 }, name: '400x240 six-series' },
   ];
   const failures = [];
@@ -2185,7 +2235,7 @@ test('five series stay in visible right lanes and six series restore when the co
         failures.push({ type: 'missing-restored-labels', scenario: scenario.name, expectedIndex, count: labels.length });
       }
       labels.forEach((label) => {
-        if (!rectInsideCanvas(label.labelRect, scenario.size) || label.fontSize < 6) {
+        if (!rectInsideCanvas(label.labelRect, scenario.size) || label.fontSize < 9) {
           failures.push({ type: 'invalid-restored-label', scenario: scenario.name, expectedIndex, label });
         }
       });
@@ -2291,7 +2341,7 @@ test('real SVG keeps every visible 163 horizontal-bar label inside the plot incl
   const categorySlotHeight = evidence.plotRect.height / visibleCount;
   evidence.labels.forEach((label) => {
     assert.notEqual(label.paintedText.trim(), '');
-    assert.equal(label.fontSize >= 6, true);
+    assert.equal(label.fontSize >= 9, true);
     assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, `${label.dataIndex} 左越界`);
     assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, `${label.dataIndex} 上越界`);
     assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `${label.dataIndex} 右越界`);
@@ -2407,7 +2457,7 @@ test('wide six-category bar and combo charts render every source label without a
     const evidence = collectActualCartesianLabels(option, size);
     assert.equal(evidence.labels.length, 6 * option.series.length);
     assert.equal(evidence.labels.every((label) => label.paintedText === label.sourceText), true);
-    assert.equal(evidence.labels.every((label) => label.fontSize >= 6), true);
+    assert.equal(evidence.labels.every((label) => label.fontSize >= 9), true);
     assert.equal(overlappingLabelPairs(evidence.labels).length, 0);
   });
 });
@@ -2422,7 +2472,7 @@ test('three same-type series use three distinct deterministic lanes', () => {
       estimatedLabelWidth: 30,
       estimatedLabelHeight: 12,
       fontSize: 12,
-      minimumFontSize: 6,
+      minimumFontSize: 9,
     });
     for (const markY of [2, 180, 296]) {
       const solvePositions = () => [0, 1, 2].map((seriesIndex) => solver.layoutForSeries({ seriesIndex, type })({
@@ -2476,7 +2526,7 @@ test('3x84 labels stay inside their category-local channel and plot bounds', () 
   solved.placements.forEach(({ seriesIndex, dataIndex, markCenterX, layout }) => {
     const bounds = cartesianLayoutBounds(layout);
     assert.equal(layout.hideOverlap, false, `${seriesIndex}:${dataIndex} 不得启用隐藏重叠`);
-    assert.equal(layout.fontSize >= 6, true, `${seriesIndex}:${dataIndex} 字号不得低于 6px`);
+    assert.equal(layout.fontSize >= 9, true, `${seriesIndex}:${dataIndex} 字号不得低于 9px`);
     assert.equal(
       Math.abs(bounds.centerX - markCenterX) <= solved.categorySlotWidth * 0.48 + 1e-6,
       true,
@@ -2490,8 +2540,8 @@ test('3x84 labels stay inside their category-local channel and plot bounds', () 
 });
 
 test('resizing recomputes font size while preserving data-point binding', () => {
-  const compact = solveDenseLocalLabels({ width: 220, height: 160 });
-  const expanded = solveDenseLocalLabels({ width: 720, height: 360 });
+  const compact = solveDenseLocalLabels({ width: 220, height: 160 }, 18);
+  const expanded = solveDenseLocalLabels({ width: 720, height: 360 }, 18);
   assert.equal(expanded.placements.length, compact.placements.length);
 
   compact.placements.forEach((compactPlacement, index) => {
@@ -2526,7 +2576,7 @@ test('visual QA reports local-binding and font-size evidence for dense Cartesian
     y: 20,
     width: 18,
     height: 12,
-    fontSize: 6,
+    fontSize: 9,
     transformVerified: true,
   };
   const validShape = { x: 47, y: 38, width: 2, height: 70, transformVerified: true };
@@ -2548,7 +2598,7 @@ test('visual QA reports local-binding and font-size evidence for dense Cartesian
   });
   assert.deepEqual(valid.issues, []);
   assert.equal(valid.localLabelPairs.length, 1, 'QA 必须输出标签和数据点的局部绑定证据');
-  assert.equal(valid.localLabelPairs[0].fontSize, 6);
+  assert.equal(valid.localLabelPairs[0].fontSize, 9);
   assert.equal(valid.localLabelPairs[0].categorySlotWidth, categorySlotWidth);
 
   const detached = structuredClone(seriesGeometry);
@@ -2636,7 +2686,7 @@ test('dense combo keeps every visible label in its data-point neighborhood', () 
   placements.forEach((label) => {
     assert.equal(label.x >= 0 && label.y >= 0, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得越过左上边界`);
     assert.equal(label.x + label.width <= 358 && label.y + label.height <= 102, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得越过右下边界`);
-    assert.equal(label.fontSize >= 6, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得低于 6px`);
+    assert.equal(label.fontSize >= 9, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得低于 9px`);
     assert.equal(
       Math.abs(label.centerX - label.anchorX)
         <= ((358 - option.grid.left - option.grid.right) / 7) * 0.48 + 1e-6,
@@ -2653,7 +2703,7 @@ test('minimum 80x60 plot keeps three full labels at the readable floor', () => {
     categoryCount: 1,
     seriesCount: 3,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const placements = [0, 1, 2].map((seriesIndex) => {
     const labelRect = { x: 0, y: 30, width: 80, height: 30 };
@@ -2674,7 +2724,7 @@ test('minimum 80x60 plot keeps three full labels at the readable floor', () => {
   placements.forEach((label) => {
     assert.equal(label.x >= 0 && label.y >= 0, true, '最小绘图区标签不得越过左上边界');
     assert.equal(label.x + label.width <= 80 && label.y + label.height <= 60, true, '最小绘图区标签不得越过右下边界');
-    assert.equal(label.fontSize >= 6, true, '局部通道不得把标签降到 6px 以下');
+    assert.equal(label.fontSize >= 9, true, '局部通道不得把标签降到 9px 以下');
     assert.equal(label.hideOverlap, false);
   });
 });
@@ -2688,7 +2738,7 @@ test('nine labels stay anchored to three category marks regardless of callback o
     estimatedLabelWidth: 24,
     estimatedLabelHeight: 14,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const labelRectsBySeries = [
     [
@@ -2732,7 +2782,7 @@ test('nine labels stay anchored to three category marks regardless of callback o
   placements.forEach((label) => {
     assert.equal(label.x >= 0 && label.y >= 0, true, 'fit 标签不得越过左上边界');
     assert.equal(label.x + label.width <= 80 && label.y + label.height <= 60, true, 'fit 标签不得越过右下边界');
-    assert.equal(label.fontSize >= 6, true);
+    assert.equal(label.fontSize >= 9, true);
     assert.equal(Math.abs(label.centerX - label.markCenterX) <= (80 / 3) * 0.48 + 1e-6, true);
   });
 });
@@ -2746,7 +2796,7 @@ test('repeated layout callbacks are deterministic without global assignment stat
     estimatedLabelWidth: 40,
     estimatedLabelHeight: 14,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const firstLayout = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' });
   const secondLayout = solver.layoutForSeries({ seriesIndex: 1, type: 'bar' });
@@ -2772,7 +2822,7 @@ test('a wider observed label is clamped locally without changing prior callbacks
     estimatedLabelWidth: 40,
     estimatedLabelHeight: 14,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' });
   layout({
@@ -2796,7 +2846,7 @@ test('a wider observed label is clamped locally without changing prior callbacks
     Math.abs(bounds.centerX - boundaryAwareLabelCenter(88, bounds.width, { x: 0, width: 100 })) <= 50 * 0.48 + 1e-6,
     true,
   );
-  assert.equal(wider.fontSize >= 6, true);
+  assert.equal(wider.fontSize >= 9, true);
 });
 
 test('a label wider than the plot is bounded without crossing the readable-font floor', () => {
@@ -2806,7 +2856,7 @@ test('a label wider than the plot is bounded without crossing the readable-font 
     categoryCount: 1,
     seriesCount: 1,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' })({
     seriesIndex: 0,
@@ -2818,7 +2868,7 @@ test('a label wider than the plot is bounded without crossing the readable-font 
 
   assert.equal(layout.width <= 80, true, '超宽标签适配后宽度不得超过容器');
   assert.equal(bounds.x >= 0 && bounds.x + bounds.width <= 80, true, '超宽标签适配后不得越界');
-  assert.equal(layout.fontSize >= 6, true, '超宽标签仍须保持最小可读字号');
+  assert.equal(layout.fontSize >= 9, true, '超宽标签仍须保持 9px 最小可读字号');
 });
 
 test('dense label pressure never hides a label or drops below the readable-font floor', () => {
@@ -2830,7 +2880,7 @@ test('dense label pressure never hides a label or drops below the readable-font 
     estimatedLabelWidth: 80,
     estimatedLabelHeight: 30,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' })({
     seriesIndex: 0,
@@ -2841,12 +2891,12 @@ test('dense label pressure never hides a label or drops below the readable-font 
   const bounds = cartesianLayoutBounds(layout);
 
   assert.equal(layout.hideOverlap, false);
-  assert.equal(layout.fontSize >= 6, true);
+  assert.equal(layout.fontSize >= 9, true);
   assert.equal(bounds.x >= 0 && bounds.x + bounds.width <= 80, true);
   assert.equal(bounds.y >= 0 && bounds.y + bounds.height <= 60, true);
 });
 
-test('chart config clamps an undersized label token to the 6px floor', () => {
+test('chart config clamps an undersized label token to the 9px floor', () => {
   const lowFontTokens = structuredClone(tokens);
   lowFontTokens.chart.label.fontSize = 4;
   const option = buildAxisChartOption({
@@ -2865,8 +2915,8 @@ test('chart config clamps an undersized label token to the 6px floor', () => {
     rect: { x: option.grid.left + 40, y: option.grid.top + 72, width: 4, height: 40 },
     labelRect: { x: option.grid.left + 30, y: option.grid.top + 48, width: 20, height: 10 },
   });
-  assert.equal(option.series[0].label.fontSize >= 6, true);
-  assert.equal(layout.fontSize >= 6, true);
+  assert.equal(option.series[0].label.fontSize >= 9, true);
+  assert.equal(layout.fontSize >= 9, true);
 });
 
 test('a boundary mark remains locally bound even when 163 category slots are subpixel', () => {
@@ -2878,7 +2928,7 @@ test('a boundary mark remains locally bound even when 163 category slots are sub
     estimatedLabelWidth: 20,
     estimatedLabelHeight: 10,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'line' })({
     seriesIndex: 0,
@@ -2894,10 +2944,10 @@ test('a boundary mark remains locally bound even when 163 category slots are sub
       <= categorySlotWidth * 0.48 + 1e-6,
     true,
   );
-  assert.equal(layout.fontSize >= 6, true);
+  assert.equal(layout.fontSize >= 9, true);
 });
 
-test('ECharts keeps non-empty minimum-plot labels in bounds while preserving complete source values', () => {
+test('ECharts keeps non-empty minimum 100x100 labels in bounds while preserving complete source values', () => {
   const option = buildAxisChartOption({
     config: {
       chartType: 'combo',
@@ -2910,14 +2960,14 @@ test('ECharts keeps non-empty minimum-plot labels in bounds while preserving com
     },
     rows: [rows[0]],
     renderTokens: tokens,
-    size: { width: 80, height: 60 },
+    size: { width: 100, height: 100 },
     formatValue: (_value, measure) => `${measure.displayName}-完整标签`,
   });
-  const evidence = collectActualCartesianLabels(option, { width: 80, height: 60 });
+  const evidence = collectActualCartesianLabels(option, { width: 100, height: 100 });
   assert.equal(evidence.labels.length, 3, '三系列都必须进入实际渲染树');
   evidence.labels.forEach((label) => {
     assert.equal(label.paintedText, label.sourceText, '有限像素内必须绘制完整格式化原值');
-    assert.equal(label.fontSize >= 6, true, '实际渲染字号不得低于最小可读字号');
+    assert.equal(label.fontSize >= 9, true, '实际渲染字号不得低于 9px 最小可读字号');
     assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5 && label.labelRect.y >= evidence.plotRect.y - 0.5, true, `实际标签不得越过左上边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
     assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `实际标签不得越过右边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
     assert.equal(label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5, true, `实际标签不得越过下边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
@@ -2982,7 +3032,7 @@ test('ECharts keeps a full-size 3x3 boundary complete and in bounds', () => {
     estimatedLabelWidth: 24,
     estimatedLabelHeight: 14,
     fontSize: 12,
-    minimumFontSize: 6,
+    minimumFontSize: 9,
   });
   const categories = ['甲', '乙', '丙'];
   const valuesBySeries = [

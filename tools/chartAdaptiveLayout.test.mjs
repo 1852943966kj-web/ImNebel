@@ -117,6 +117,67 @@ try {
   assert.deepEqual(compact.bar, { autoWidth: true, targetOccupancy: 0.78, minimumWidth: 4 });
   assert.equal(compact.minimumVisibleCategories, 1);
 
+  const wideCompact = resolveChartAdaptiveLayout({
+    ...regularInput,
+    visualWidth: 368,
+    visualHeight: 156,
+    plotWidth: 265,
+    plotHeight: 87,
+    categoryCount: 25,
+  });
+  assert.equal(wideCompact.mode, 'compact');
+  assert.deepEqual(
+    wideCompact.legend,
+    { visible: true, position: 'right', mode: 'scroll' },
+    '宽扁 compact 图必须把图例移到右侧，避免与横轴和 slider 争夺纵向空间',
+  );
+
+  const horizontalSeriesSpans = [1, 3, 5, 8].map((seriesCount) => (
+    resolveChartAdaptiveLayout({
+      ...regularInput,
+      visualWidth: 420,
+      visualHeight: 260,
+      plotWidth: 320,
+      plotHeight: 180,
+      categoryCount: 21,
+      seriesCount,
+      longestCategoryWidth: 48,
+      longestValueLabelWidth: 58,
+    }).navigator.minimumCategorySpan
+  ));
+  assert.equal(
+    horizontalSeriesSpans.every((span, index) => index === 0 || span >= horizontalSeriesSpans[index - 1]),
+    true,
+    'X 类目轴的最小槽位必须随真实系列数单调不减',
+  );
+  assert.equal(
+    horizontalSeriesSpans.at(-1) > horizontalSeriesSpans[0],
+    true,
+    '5+ 系列必须对首次容量产生可观察的保守影响',
+  );
+
+  const verticalSeriesSpans = [1, 3, 5].map((seriesCount) => (
+    resolveChartAdaptiveLayout({
+      ...regularInput,
+      chartType: 'horizontalBar',
+      categoryAxis: 'y',
+      seriesCount,
+    }).navigator.minimumCategorySpan
+  ));
+  assert.equal(
+    verticalSeriesSpans.every((span, index) => index === 0 || span >= verticalSeriesSpans[index - 1]),
+    true,
+    'Y 类目轴的最小槽位必须随同类目系列标签行数单调不减',
+  );
+  assert.equal(verticalSeriesSpans[2] > verticalSeriesSpans[0], true);
+
+  const normalizedSeriesCount = resolveChartAdaptiveLayout({ ...regularInput, seriesCount: 0 });
+  assert.equal(
+    normalizedSeriesCount.navigator.minimumCategorySpan,
+    resolveChartAdaptiveLayout({ ...regularInput, seriesCount: 1 }).navigator.minimumCategorySpan,
+    '0/负系列数必须按至少一个系列归一化',
+  );
+
   const singleSeriesCompact = resolveChartAdaptiveLayout({
     ...boundaryInput,
     plotWidth: 200,

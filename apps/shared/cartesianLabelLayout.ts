@@ -44,6 +44,8 @@ type LayoutSeries = {
   labelDistance?: number;
 };
 
+const MINIMUM_CARTESIAN_LABEL_FONT_SIZE = 9;
+
 function finite(value: unknown, fallback = 0): number {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric : fallback;
@@ -131,8 +133,17 @@ export function createCartesianLabelLayoutSolver(input: {
   const categoryCount = Math.max(1, Math.trunc(finite(input.categoryCount, 1)));
   const seriesCount = Math.max(1, Math.trunc(finite(input.seriesCount, 1)));
   const categorySlotWidth = containerWidth / categoryCount;
-  const baseFontSize = Math.max(6, finite(input.fontSize, 12));
-  const minimumFontSize = Math.max(6, Math.min(baseFontSize, finite(input.minimumFontSize, 6)));
+  const baseFontSize = Math.max(
+    MINIMUM_CARTESIAN_LABEL_FONT_SIZE,
+    finite(input.fontSize, 12),
+  );
+  const minimumFontSize = Math.max(
+    MINIMUM_CARTESIAN_LABEL_FONT_SIZE,
+    Math.min(
+      baseFontSize,
+      finite(input.minimumFontSize, MINIMUM_CARTESIAN_LABEL_FONT_SIZE),
+    ),
+  );
   const estimatedLabelWidth = Math.max(0, finite(input.estimatedLabelWidth));
   const estimatedLabelHeight = Math.max(0, finite(input.estimatedLabelHeight));
   const requestedTopClearance = Math.max(0, finite(input.topClearance));

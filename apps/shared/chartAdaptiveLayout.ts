@@ -1,5 +1,8 @@
 export type ChartAdaptiveMode = 'regular' | 'compact' | 'micro';
 
+export const MINIMUM_VISUAL_TEXT_FONT_SIZE = 9;
+export const MINIMUM_VISUAL_TITLE_FONT_SIZE = 11;
+
 export type ChartAdaptiveLayoutInput = {
   chartType: string;
   categoryAxis: 'x' | 'y';
@@ -47,13 +50,22 @@ export function resolveChartAdaptiveLayout(
   const plotWidth = Math.min(visualWidth, nonNegativeFinite(input.plotWidth));
   const plotHeight = Math.min(visualHeight, nonNegativeFinite(input.plotHeight));
   const mode = resolveMode(plotWidth, plotHeight);
-  const showLegend = nonNegativeFinite(input.seriesCount) > 1;
+  const seriesCount = Math.max(1, Math.trunc(nonNegativeFinite(input.seriesCount)));
+  const showLegend = seriesCount > 1;
   const categoryAxis = input.categoryAxis === 'y' ? 'y' : 'x';
   const longestCategoryWidth = nonNegativeFinite(input.longestCategoryWidth);
   const longestValueLabelWidth = nonNegativeFinite(input.longestValueLabelWidth);
+  const additionalSeries = seriesCount - 1;
   const minimumCategorySpan = categoryAxis === 'x'
-    ? Math.max(32, longestCategoryWidth + 10, longestValueLabelWidth * 1.15)
-    : 26;
+    ? Math.max(
+        32,
+        longestCategoryWidth + 10,
+        longestValueLabelWidth * 1.15 + additionalSeries * 2,
+      )
+    : Math.max(
+        26,
+        seriesCount * MINIMUM_VISUAL_TEXT_FONT_SIZE + additionalSeries * 2,
+      );
 
   if (mode === 'regular') {
     return {
@@ -79,11 +91,16 @@ export function resolveChartAdaptiveLayout(
   }
 
   if (mode === 'compact') {
+    const placeLegendRight = showLegend && plotWidth / Math.max(1, plotHeight) >= 2;
     return {
       mode,
       text: { axisFontSize: 9, labelFontSize: 9, titleFontSize: 12 },
       axis: { valueSplitNumber: 3, showNames: false, reserveOutsideLabels: true },
-      legend: { visible: showLegend, position: showLegend ? 'bottom' : 'none', mode: 'scroll' },
+      legend: {
+        visible: showLegend,
+        position: showLegend ? placeLegendRight ? 'right' : 'bottom' : 'none',
+        mode: 'scroll',
+      },
       bar: { autoWidth: true, targetOccupancy: 0.78, minimumWidth: 4 },
       navigator: {
         categoryAxis,

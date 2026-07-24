@@ -37,6 +37,7 @@ type CategoryNavigatorOptionBase = {
   filterMode: 'filter';
   showDataShadow: boolean;
   showDetail: boolean;
+  handleSize: '50%';
   brushSelect: boolean;
   realtime: boolean;
 };
@@ -419,6 +420,7 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
       filterMode: 'filter',
       showDataShadow: false,
       showDetail: false,
+      handleSize: '50%',
       brushSelect: false,
       realtime: true,
     }
@@ -437,6 +439,7 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
       filterMode: 'filter',
       showDataShadow: false,
       showDetail: false,
+      handleSize: '50%',
       brushSelect: false,
       realtime: true,
     };

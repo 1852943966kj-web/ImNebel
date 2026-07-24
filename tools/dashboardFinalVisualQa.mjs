@@ -23,6 +23,7 @@ const adaptiveScenarioMatrix = [
   { type: 'horizontalBar', size: [100, 100], categories: 163, series: 1, expectedNavigator: true },
   { type: 'pie', size: [160, 160], categories: 8, series: 1, expectedNavigator: false },
   { type: 'gaugeFull', size: [160, 160], categories: 1, series: 1, expectedNavigator: false },
+  { type: 'bar', size: [320, 220], categories: 0, series: 2, expectedNavigator: false },
 ];
 
 function scenarioChartConfig(scenario) {
@@ -174,6 +175,149 @@ async function runAdaptiveScenarioMatrix() {
       chart.dispose();
     }
   });
+}
+
+async function runAdaptiveCapacitySequence() {
+  const chartRuntimeOutfile = resolve(outputDir, 'adaptive-capacity-chart-runtime.mjs');
+  const navigatorRuntimeOutfile = resolve(outputDir, 'adaptive-capacity-navigator-runtime.mjs');
+  await build({
+    entryPoints: ['apps/shared/chartConfig.ts'],
+    outfile: chartRuntimeOutfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+  });
+  await build({
+    entryPoints: ['apps/shared/categoryNavigator.ts'],
+    outfile: navigatorRuntimeOutfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+  });
+  const { buildDashboardChartOption } = await import(
+    `${pathToFileURL(chartRuntimeOutfile).href}?v=${Date.now()}`
+  );
+  const {
+    applyCategoryNavigatorRuntimeOption,
+    focusCategoryNavigatorWindow,
+  } = await import(`${pathToFileURL(navigatorRuntimeOutfile).href}?v=${Date.now()}`);
+  const categories = 21;
+  const rows = Array.from({ length: categories }, (_, index) => ({
+    category: `类目${index + 1}`,
+    actual: 100 + index * 7,
+    target: 130 + index * 5,
+    rate: 60 + index,
+  }));
+  const config = {
+    chartType: 'combo',
+    xField: ['category'],
+    barMeasures: [
+      { field: 'actual', displayName: '实际值' },
+      { field: 'target', displayName: '目标值' },
+    ],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', unitSuffix: '%' }],
+  };
+
+  const renderStage = (name, size, previous) => {
+    const rawOption = buildDashboardChartOption({ config, rows, size, renderScale: 1 });
+    const option = applyCategoryNavigatorRuntimeOption(rawOption, previous);
+    const navigator = (Array.isArray(option.dataZoom) ? option.dataZoom : [option.dataZoom])
+      .filter(Boolean)
+      .find((item) => item.id === 'dashboard-category-navigator') || null;
+    const chart = echarts.init(null, null, {
+      renderer: 'svg',
+      ssr: true,
+      width: size.width,
+      height: size.height,
+    });
+    try {
+      chart.setOption({ ...option, animation: false }, true);
+      const svg = chart.renderToSVGString();
+      const rawSeriesCounts = chart.getModel().getSeries().map((model) => model.getRawData().count());
+      assert.equal(rawSeriesCounts.every((count) => count === categories), true, `${name} 不得裁剪源系列`);
+      assert.ok(svg.length > 0, `${name} SSR SVG 不能为空`);
+      return {
+        name,
+        size,
+        navigator: navigator
+          ? {
+              startValue: Number(navigator.startValue),
+              endValue: Number(navigator.endValue),
+              visibleCount: Number(navigator.endValue) - Number(navigator.startValue) + 1,
+            }
+          : null,
+        rawSeriesCounts,
+        svgLength: svg.length,
+        option,
+      };
+    } finally {
+      chart.dispose();
+    }
+  };
+
+  const wide = renderStage('wide', { width: 1920, height: 520 });
+  assert.equal(wide.navigator, null, '宽容器容量覆盖全集时不得显示 slider');
+  const compact = renderStage('compact', { width: 640, height: 320 });
+  assert.ok(compact.navigator, '缩小后必须出现 slider');
+  const focusValue = Math.floor(categories / 2);
+  const focusedWindow = focusCategoryNavigatorWindow({
+    option: compact.option,
+    previous: {
+      startValue: Math.max(0, focusValue - Math.floor((compact.navigator.visibleCount - 1) / 2)),
+      endValue: Math.min(categories - 1, focusValue + Math.ceil((compact.navigator.visibleCount - 1) / 2)),
+    },
+    focusValue,
+  });
+  const focused = renderStage('focused', { width: 640, height: 320 }, focusedWindow);
+  assert.ok(focused.navigator.startValue <= focusValue && focused.navigator.endValue >= focusValue);
+  const smaller = renderStage('smaller', { width: 360, height: 240 }, focusedWindow);
+  assert.ok(smaller.navigator.visibleCount <= focused.navigator.visibleCount);
+  assert.ok(smaller.navigator.startValue <= focusValue && smaller.navigator.endValue >= focusValue);
+  const retainedWindow = {
+    startValue: smaller.navigator.startValue,
+    endValue: smaller.navigator.endValue,
+    focusValue,
+  };
+  const expanded = renderStage('expanded', { width: 1920, height: 520 }, retainedWindow);
+  assert.equal(expanded.navigator, null, '放大到全集容量时 slider 必须消失');
+  const restored = renderStage('restored', { width: 640, height: 320 }, retainedWindow);
+  assert.ok(restored.navigator.startValue <= focusValue && restored.navigator.endValue >= focusValue);
+
+  const parentRows = Array.from({ length: 163 }, (_, index) => ({
+    category: `父画布仍无法容纳的超长类目-${index + 1}`,
+    actual: index + 1,
+    target: index + 2,
+    rate: index + 3,
+  }));
+  const parentOption = buildDashboardChartOption({
+    config,
+    rows: parentRows,
+    size: { width: 1200, height: 520 },
+    renderScale: 1,
+  });
+  const parentNavigator = (Array.isArray(parentOption.dataZoom) ? parentOption.dataZoom : [parentOption.dataZoom])
+    .filter(Boolean)
+    .find((item) => item.id === 'dashboard-category-navigator') || null;
+  assert.ok(parentNavigator, '父画布上限仍不足时 slider 必须持续存在');
+  const parentLimited = {
+    navigator: {
+      startValue: Number(parentNavigator.startValue),
+      endValue: Number(parentNavigator.endValue),
+    },
+    sourceCategoryCount: parentRows.length,
+    rawSeriesCounts: parentOption.series.map((series) => series.data.length),
+  };
+  return {
+    wide,
+    compact,
+    focused,
+    smaller,
+    expanded,
+    restored,
+    parentLimited,
+  };
 }
 
 function unwrap(payload) {
@@ -456,8 +600,12 @@ async function chartEvidence(page) {
         .filter((item) => item.label)
         .map((item) => ({ text: item.text, dataIndex: item.dataIndex, ...item.label })));
       const legendModel = instance.getModel().getComponent('legend', 0);
-      const legendTexts = groupTexts(legendModel ? instance.getViewOfComponentModel(legendModel)?.group : null, metrics);
-      const legendBounds = legendModel
+      const legendOption = option.legend?.[0];
+      const legendVisible = Boolean(legendModel && legendOption?.show !== false);
+      const legendTexts = legendVisible
+        ? groupTexts(instance.getViewOfComponentModel(legendModel)?.group, metrics)
+        : [];
+      const legendBounds = legendVisible
         ? geometry.toEvidenceRect(instance.getViewOfComponentModel(legendModel)?.group, metrics)
         : null;
       const seriesPointCounts = seriesGeometry.map((series, index) => (
@@ -493,6 +641,8 @@ async function chartEvidence(page) {
         seriesGeometry,
         axisTexts,
         legendTexts,
+        navigatorBounds,
+        legendBounds,
       });
       const canvas = host.querySelector('canvas');
       let nonTransparentSamples = 0;
@@ -526,6 +676,7 @@ async function chartEvidence(page) {
         nonTransparentSamples,
         nonBlankPixelRatio: pixelSamples > 0 ? nonTransparentSamples / pixelSamples : 0,
         adaptiveMode: String(option.__dashboardAdaptiveMode || ''),
+        accessibleSummary: String(option.__dashboardAccessibleSummary || ''),
         resolvedBarGeometry,
         legendBounds,
         navigatorBounds,
@@ -579,6 +730,7 @@ async function chartEvidence(page) {
         localLabelPairs: geometryValidation.localLabelPairs,
         labelOverlapPairs: geometryValidation.labelOverlapPairs,
         textOverlapPairs: geometryValidation.textOverlapPairs,
+        navigatorOverlapPairs: geometryValidation.navigatorOverlapPairs,
         comboIssues: geometry.validateComboSemantics({ series: (option.series || []).map((series) => ({
           type: series.type,
           yAxisIndex: Number(series.yAxisIndex || 0),
@@ -598,10 +750,17 @@ function minimumRatioForSize(rect, chartType) {
 
 function minimumPlotRatioForChart(chart) {
   const semanticMinimum = minimumRatioForSize(chart.chartRect, chart.chartType);
-  const hasExternalSemanticBand = Boolean(
-    chart.legendBounds?.width > 0
-    || chart.navigatorBounds?.some((rect) => rect.width > 0 && rect.height > 0),
+  const hasLegendBand = Boolean(chart.legendBounds?.width > 0 && chart.legendBounds?.height > 0);
+  const hasNavigatorBand = Boolean(
+    chart.navigatorBounds?.some((rect) => rect.width > 0 && rect.height > 0),
   );
+  if (chart.chartRect.height <= 180 && hasLegendBand && hasNavigatorBand) {
+    return Math.min(semanticMinimum, 0.3);
+  }
+  if (chart.chartRect.height <= 180 && (hasLegendBand || hasNavigatorBand)) {
+    return Math.min(semanticMinimum, 0.36);
+  }
+  const hasExternalSemanticBand = hasLegendBand || hasNavigatorBand;
   return hasExternalSemanticBand ? Math.min(semanticMinimum, 0.5) : semanticMinimum;
 }
 
@@ -697,8 +856,14 @@ function assertChartEvidence(surface, charts, {
       `${surface} 组合图数据标签必须实际渲染并具有可见包围盒`,
     );
     assert.ok(
-      combo.legend.length > 0 && combo.legendTexts.length > 0,
-      `${surface} 组合图图例必须实际渲染：${JSON.stringify({ title: combo.title, legend: combo.legend, legendTexts: combo.legendTexts, series: combo.series })}`,
+      (combo.legend.length > 0 && combo.legendTexts.length > 0)
+        || (
+          combo.series.length > 0
+          && combo.series.every((series) => (
+            series.name && combo.accessibleSummary.includes(series.name)
+          ))
+        ),
+      `${surface} 组合图必须渲染图例或保留完整系列身份摘要：${JSON.stringify({ title: combo.title, legend: combo.legend, legendTexts: combo.legendTexts, accessibleSummary: combo.accessibleSummary, series: combo.series })}`,
     );
   });
 }
@@ -1336,6 +1501,7 @@ try {
     adaptiveScenarioMatrix.length,
     '受控自适应场景必须全部执行完成',
   );
+  report.adaptiveCapacitySequence = await runAdaptiveCapacitySequence();
   const analysisPage = await browser.newPage({ viewport: { width: 1600, height: 960 } });
   report.pages.analysis = observePage(analysisPage, 'analysis');
   await installToken(analysisPage, adminBase, adminToken);

@@ -132,11 +132,14 @@ assert.equal(denseAdaptiveCombo.yAxis[1].axisLabel.inside, false);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.interval, 0);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.hideOverlap, false);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.rotate, 0);
-assert.equal(denseAdaptiveCombo.xAxis.axisLabel.fontSize >= 6 && denseAdaptiveCombo.xAxis.axisLabel.fontSize <= 11, true);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.fontSize >= 9 && denseAdaptiveCombo.xAxis.axisLabel.fontSize <= 11, true);
 assert.equal(denseAdaptiveCombo.xAxis.data.length, 84, '系统导航不得裁剪类目源数组');
 assert.equal(denseAdaptiveCombo.series.every((series) => series.data.length === 84), true, '系统导航不得裁剪系列源数组');
 assert.equal(denseAdaptiveCombo.dataZoom?.length, 1, '密集组合图只能生成一个系统类目导航轴');
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.id, 'dashboard-category-navigator');
+assert.equal(denseAdaptiveCombo.legend.padding, 0, '系统导航器共存时图例默认 padding 不得侵占 4px 安全带');
+assert.equal(typeof denseAdaptiveCombo.legend.pageFormatter, 'function', '紧凑滚动图例必须显式控制页码 formatter');
+assert.equal(denseAdaptiveCombo.legend.pageFormatter(), '', '紧凑滚动图例不得显示会重叠的 n/N 页码文字');
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.type, 'slider');
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.orient, 'horizontal');
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.xAxisIndex, 0);
@@ -214,6 +217,28 @@ assert.equal(expandedAdaptiveCombo.series.every((series) => series.data.length =
 assert.equal(expandedAdaptiveCombo.dataZoom, undefined, '宽容器实际容量覆盖 21 类目后必须自动关闭 slider');
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.fontSize >= denseAdaptiveCombo.xAxis.axisLabel.fontSize, true);
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 1), '类目-1');
+
+const compactSuppressedLegend = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'sales', displayName: '销售额', aggregation: 'SUM', unit: 'wan' }],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unitSuffix: '%' }],
+  },
+  rows: Array.from({ length: 25 }, (_, index) => ({
+    owner: `类目-${index + 1}`,
+    sales: 8_000_000 + index * 80_000,
+    rate: 60 + index,
+  })),
+  size: { width: 741, height: 313.5 },
+  renderScale: 427.22 / 741,
+});
+assert.equal(compactSuppressedLegend.__dashboardAdaptiveMode, 'compact');
+assert.equal(compactSuppressedLegend.legend.show, false, '语义带挤压时应隐藏可见图例');
+assert.equal(compactSuppressedLegend.yAxis[0].axisLabel.show, true, '隐藏图例不得隐藏左数值轴');
+assert.equal(compactSuppressedLegend.yAxis[1].axisLabel.show, true, '隐藏图例不得隐藏右折线数值轴');
+assert.match(compactSuppressedLegend.__dashboardAccessibleSummary, /销售额/);
+assert.match(compactSuppressedLegend.__dashboardAccessibleSummary, /完成率/);
 
 const denseHorizontalNavigatorOption = buildAxisChartOption({
   config: {
@@ -327,6 +352,39 @@ assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= wideSixGeometry.se
 const twoSeriesGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 2 });
 assert.equal(twoSeriesGeometry.series.every((series) => series.barMaxWidth === twoSeriesGeometry.series[0].barMaxWidth), true);
 assert.equal(twoSeriesGeometry.series[0].barMaxWidth < wideSixGeometry.series[0].barMaxWidth, true);
+
+const initialCapacityBySeries = [1, 3, 5].map((seriesCount) => {
+  const option = geometryOption({ categories: 21, width: 420, height: 260, seriesCount });
+  return {
+    seriesCount,
+    visibleCount: Number(option.dataZoom?.[0]?.endValue ?? 20)
+      - Number(option.dataZoom?.[0]?.startValue ?? 0)
+      + 1,
+    option,
+  };
+});
+assert.equal(
+  initialCapacityBySeries.every((entry, index) => (
+    index === 0 || entry.visibleCount <= initialCapacityBySeries[index - 1].visibleCount
+  )),
+  true,
+  '首次 viewport 的容量必须随 1/3/5 系列单调不增加',
+);
+assert.equal(
+  initialCapacityBySeries.at(-1).visibleCount < initialCapacityBySeries[0].visibleCount,
+  true,
+  '真实 5 系列必须在首次容量计算中产生可观察影响',
+);
+assert.equal(
+  initialCapacityBySeries[2].visibleCount < initialCapacityBySeries[1].visibleCount,
+  true,
+  '首次容量必须使用真实 5 系列，不能把所有多系列都猜成 2',
+);
+initialCapacityBySeries.forEach(({ seriesCount, option }) => {
+  assert.equal(option.xAxis.data.length, 21);
+  assert.equal(option.series.length, seriesCount);
+  assert.equal(option.series.every((series) => series.data.length === 21), true);
+});
 
 const scaledCompactGeometry = geometryOption({
   categories: 6,
@@ -1201,7 +1259,7 @@ const scaledHorizontalOption = buildAxisChartOption({
   size: { width: 560, height: 760 },
   renderScale: 0.4,
 });
-assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 >= 6, true, '横条缩放后横轴视觉字号不能低于 6px');
+assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 >= 9, true, '横条缩放后横轴视觉字号不能低于 9px');
 assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 <= 11, true, '横条缩放后横轴视觉字号不能超过 11px');
 assert.equal(scaledHorizontalRankPresentation.option.yAxis.axisLabel.width < 180, true, '大屏类目标签列必须受视觉宽度上限约束');
 assert.equal(

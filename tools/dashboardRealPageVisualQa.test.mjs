@@ -180,6 +180,21 @@ assert.match(
   /geometry\.validateChartGeometry\(\{[\s\S]*?axisTexts,[\s\S]*?legendTexts,/,
   'Final QA 必须把坐标轴和图例文本交给共享几何断言',
 );
+assert.match(
+  finalVisualQaScript,
+  /geometry\.validateChartGeometry\(\{[\s\S]*?navigatorBounds,[\s\S]*?legendBounds,/,
+  'Final QA 必须把导航器和图例整体包围盒交给共享几何断言',
+);
+assert.match(
+  finalVisualQaScript,
+  /const legendVisible\s*=\s*Boolean\([\s\S]*?legendOption\?\.show\s*!==\s*false[\s\S]*?\)/,
+  'Final QA 必须按 legend.show 区分真实可见图例与 micro 隐藏 model',
+);
+assert.match(
+  finalVisualQaScript,
+  /const legendBounds\s*=\s*legendVisible\s*\?\s*geometry\.toEvidenceRect/,
+  'Final QA 不得将隐藏图例的残留 group 包围盒计入碰撞',
+);
 assert.match(finalVisualQaGeometrySource, /typeof item\?\.getComputedTransform === ['"]function['"][\s\S]*item\.getComputedTransform\(\)/, '真实文本证据必须读取 ZRender 全局变换');
 assert.match(finalVisualQaGeometrySource, /rect\.applyTransform\(transform\)/, '真实文本包围盒必须应用 ZRender 全局变换');
 assert.match(finalVisualQaGeometrySource, /getTextContent\?\.\(\)/, '数据标签必须从宿主元素的 textContent 采集');
@@ -199,6 +214,7 @@ for (const field of [
   'visibleDataRange',
   'seriesPointCounts',
   'adaptiveMode',
+  'accessibleSummary',
   'resolvedBarGeometry',
   'legendBounds',
   'navigatorBounds',
@@ -221,6 +237,11 @@ for (const field of [
 ]) {
   assert.match(finalVisualQaScript, new RegExp(field), `Final QA 必须输出 ${field}`);
 }
+assert.match(
+  finalVisualQaScript,
+  /combo\.series\.every\([\s\S]*?combo\.accessibleSummary\.includes/,
+  '紧凑图隐藏图例时，Final QA 必须逐系列验证可访问身份摘要',
+);
 assert.match(finalVisualQaScript, /getComputedStyle\(wrapper\)/, 'Final QA 必须读取真实图表外壳 computed style');
 assert.match(finalVisualQaScript, /seriesPointCounts\.every/, 'Final QA 必须拒绝系列数据被裁剪');
 assert.match(finalVisualQaScript, /dashboard-category-navigator/, 'Final QA 必须识别稳定 ID 的类目导航器');
@@ -237,6 +258,8 @@ assert.match(finalVisualQaScript, /seriesPointCountsBefore[\s\S]*seriesPointCoun
 assert.match(finalVisualQaScript, /disclosureText\s*,\s*['"]['"]/, 'Final QA 必须拒绝 n\/N 披露文本');
 assert.match(finalVisualQaScript, /plotAreaRatio\s*>=\s*minimumPlotRatioForChart/, 'Final QA 必须为纯数据绘图区保留独立下限');
 assert.match(finalVisualQaScript, /semanticAreaRatio\s*>=\s*minimumRatioForSize/, 'Final QA 必须把图例和导航等语义带纳入整体空间利用率');
+assert.match(finalVisualQaScript, /hasLegendBand\s*&&\s*hasNavigatorBand[\s\S]*0\.3/, '极矮图同时保留图例和导航时必须维持独立的 30% 纯 plot 下限');
+assert.match(finalVisualQaScript, /hasLegendBand\s*\|\|\s*hasNavigatorBand[\s\S]*0\.36/, '极矮图只有一个外部语义带时必须维持独立的 36% 纯 plot 下限');
 assert.match(finalVisualQaScript, /rect\.width\s*<=\s*260\s*\|\|\s*rect\.height\s*<=\s*180\)\s*return\s*0\.42/, 'Final QA 必须按 compact 尺寸为标题、轴、图例和导航语义带使用独立面积阈值');
 assert.match(finalVisualQaScript, /chartType\s*===\s*['"]horizontalBar['"][\s\S]*0\.5/, 'Final QA 必须把横条图的类目文字带纳入空间利用率分型');
 assert.match(finalVisualQaScript, /wrapperBackground/, 'Final QA 必须验证 business 图表外壳透明');
@@ -271,6 +294,7 @@ assert.doesNotMatch(finalVisualQaGeometrySource, /categoryCount\s*<\s*21/, '当�
 assert.doesNotMatch(finalVisualQaGeometrySource, /left\.layer\.kind\s*===\s*['"]series['"]\s*&&\s*right\.layer\.kind\s*===\s*['"]series['"]\s*\)\s*continue/, '数据标签两两相交不得跳过');
 assert.match(finalVisualQaGeometrySource, /currentVisibleCategoryCount/, '几何 slot 必须基于当前可见类目数');
 assert.match(finalVisualQaGeometrySource, /textOverlapPairs\.push/, '所有文本相交必须保留精确证据');
+assert.match(finalVisualQaGeometrySource, /navigatorOverlapPairs\.push/, '导航器跨层相交必须保留精确证据');
 assert.match(finalVisualQaScript, /const adaptiveScenarioMatrix\s*=\s*\[/, 'Final QA 必须声明受控尺寸与类目场景矩阵');
 assert.match(finalVisualQaScript, /async function runAdaptiveScenarioMatrix\(/, 'Final QA 必须实际执行受控尺寸与类目矩阵');
 assert.match(finalVisualQaScript, /adaptiveScenarioMatrix\.map/, 'Final QA 必须逐一执行矩阵中的所有场景');
@@ -280,7 +304,7 @@ assert.match(finalVisualQaScript, /renderedElementCount/, '受控矩阵必须记
 assert.match(
   finalVisualQaScript,
   /report\.adaptiveScenarios\s*=\s*await runAdaptiveScenarioMatrix\(\)[\s\S]*report\.adaptiveScenarios\.length[\s\S]*adaptiveScenarioMatrix\.length/,
-  'Final QA 报告必须证明七个声明场景全部执行完成',
+  'Final QA 报告必须证明八个声明场景全部执行完成',
 );
 for (const scenario of [
   ['bar', 720, 320, 6, 2],
@@ -290,6 +314,7 @@ for (const scenario of [
   ['horizontalBar', 100, 100, 163, 1],
   ['pie', 160, 160, 8, 1],
   ['gaugeFull', 160, 160, 1, 1],
+  ['bar', 320, 220, 0, 2],
 ]) {
   const [type, width, height, categories, series] = scenario;
   assert.match(
@@ -298,6 +323,10 @@ for (const scenario of [
     `Final QA 必须覆盖 ${type} ${width}x${height} ${categories} 类目/${series} 系列`,
   );
 }
+assert.match(finalVisualQaScript, /runAdaptiveCapacitySequence/, 'Final QA 必须执行完整容量状态序列');
+assert.match(finalVisualQaScript, /wide[\s\S]*compact[\s\S]*focused[\s\S]*smaller[\s\S]*expanded[\s\S]*restored/, '容量证据必须覆盖宽、缩小、中段、再缩小、放大和恢复邻域');
+assert.match(finalVisualQaScript, /parentLimited[\s\S]*navigator/, '父画布上限不足时必须留下 slider 持续存在的证据');
+assert.doesNotMatch(finalVisualQaScript, /width:\s*(?:19[3-9]\d|[2-9]\d{3,})/, '容量状态序列不得使用超过 1920px 产品画布边界的宽度');
 assert.match(finalVisualQaScript, /exerciseComponentResize/, 'Final QA 必须执行真实组件手柄缩放');
 for (const direction of ['e', 'se', 'nw']) {
   assert.match(finalVisualQaScript, new RegExp(`\\b${direction}:\\s*\\{\\s*x:`), `Final QA 必须拖动 ${direction} 手柄`);
@@ -320,14 +349,14 @@ assert.ok(semanticFootprint.areaRatio > 0.74, '右侧图例占用必须计入语
 assert.ok(semanticFootprint.areaRatio < 0.77, '语义占用率必须来自真实联合包围盒，不能直接视为满画布');
 assert.deepEqual(semanticFootprint.bounds, { x: 62, y: 8, width: 483, height: 173 });
 
-const compactRecoveryPairs = [{ seriesIndex: 0, dataIndex: 0, fontSize: 6 }];
+const compactRecoveryPairs = [{ seriesIndex: 0, dataIndex: 0, fontSize: 9 }];
 assert.match(
   geometry.validateLabelFontRecovery(compactRecoveryPairs, compactRecoveryPairs).issues.join('\n'),
   /字号未恢复/,
   '有扩展空间时字号保持不变必须失败，不能把相等误判为恢复',
 );
 assert.deepEqual(
-  geometry.validateLabelFontRecovery(compactRecoveryPairs, [{ seriesIndex: 0, dataIndex: 0, fontSize: 8 }]).issues,
+  geometry.validateLabelFontRecovery(compactRecoveryPairs, [{ seriesIndex: 0, dataIndex: 0, fontSize: 11 }]).issues,
   [],
   '同一数据点在扩展视窗中严格增大字号才算恢复',
 );
@@ -336,7 +365,7 @@ const stableDenseFloor = geometry.validateLabelFontRecovery(
   compactRecoveryPairs,
   { requireStrictGrowth: false },
 );
-assert.deepEqual(stableDenseFloor.issues, [], '极密图放大后维持 6px 可读下限且不下降时不得被误判失败');
+assert.deepEqual(stableDenseFloor.issues, [], '极密图放大后维持 9px 可读下限且不下降时不得被误判失败');
 assert.equal(stableDenseFloor.strictlyRecovered, false, '稳定在可读下限不能伪报为字号已恢复');
 assert.match(
   finalVisualQaScript,
@@ -558,7 +587,7 @@ const childGeometrySeries = geometry.collectSeriesGeometry(fakeSeriesModel([
     rect: { x: 20, y: 10, width: 100, height: 40 },
     text: '父文本完整值',
     textFontSize: 12,
-    paintedSpans: [{ text: '01', rect: { x: 54, y: 26, width: 8, height: 6 }, fontSize: 6 }],
+    paintedSpans: [{ text: '01', rect: { x: 54, y: 26, width: 8, height: 9 }, fontSize: 9 }],
   }),
 ]), {
   hostX: 0,
@@ -576,11 +605,11 @@ assert.deepEqual(
     globalX: 54,
     globalY: 26,
     width: 8,
-    height: 6,
+    height: 9,
     globalWidth: 8,
-    globalHeight: 6,
+    globalHeight: 9,
     transformVerified: true,
-    fontSize: 6,
+    fontSize: 9,
   },
   'QA 的 bbox 与字号必须来自实际可见 tspan，而不是父 Text',
 );
@@ -589,7 +618,7 @@ const hiddenChildSeries = geometry.collectSeriesGeometry(fakeSeriesModel([
   fakeElement({
     rect: { x: 20, y: 10, width: 100, height: 40 },
     text: '父文本不应回退',
-    paintedSpans: [{ text: '01', rect: { x: 54, y: 26, width: 8, height: 6 }, fontSize: 6, ignore: true }],
+    paintedSpans: [{ text: '01', rect: { x: 54, y: 26, width: 8, height: 9 }, fontSize: 9, ignore: true }],
   }),
 ]), {
   hostX: 0,
@@ -620,7 +649,7 @@ const boundaryClampedVerticalSeries = {
   items: [{
     dataIndex: 0,
     text: '01',
-    label: { x: 8, y: 20, width: 8, height: 6, fontSize: 6, transformVerified: true },
+    label: { x: 8, y: 20, width: 8, height: 9, fontSize: 9, transformVerified: true },
     shape: { x: 8, y: 30, width: 0, height: 20, transformVerified: true },
   }],
 };
@@ -759,6 +788,38 @@ assert.match(crossLayerValidation.issues.join('\n'), /坐标轴文本相交/, '�
 assert.match(crossLayerValidation.issues.join('\n'), /数据标签.*坐标轴文本相交/, '数据标签与坐标轴标签相撞必须失败');
 assert.match(crossLayerValidation.issues.join('\n'), /图例文本.*坐标轴文本相交/, '图例与坐标轴标签相撞必须失败');
 
+const navigatorAxisCollision = geometry.validateChartGeometry({
+  chartType: 'bar',
+  width: 240,
+  height: 170,
+  navigatorBounds: [
+    { x: 24, y: 132, width: 190, height: 20, transformVerified: true },
+  ],
+  axisTexts: [
+    { text: '类目-1', x: 196, y: 128, width: 40, height: 10, transformVerified: true, fontSize: 9 },
+  ],
+});
+assert.match(
+  navigatorAxisCollision.issues.join('\n'),
+  /导航器与坐标轴文本相交.*类目-1.*18.*6/,
+  '旧 QA 漏检的 navigator:axis 相交必须输出精确交叠尺寸',
+);
+
+const navigatorLegendCollision = geometry.validateChartGeometry({
+  chartType: 'combo',
+  width: 240,
+  height: 170,
+  navigatorBounds: [
+    { x: 24, y: 128, width: 190, height: 20, transformVerified: true },
+  ],
+  legendBounds: { x: 70, y: 140, width: 102.48, height: 21, transformVerified: true },
+});
+assert.match(
+  navigatorLegendCollision.issues.join('\n'),
+  /导航器与图例相交.*102\.48.*8/,
+  '旧 QA 漏检的 navigator:legend 相交必须输出精确交叠尺寸',
+);
+
 const denseCrossLayerValidation = geometry.validateChartGeometry({
   chartType: 'combo',
   width: 989,
@@ -777,7 +838,7 @@ const denseCrossLayerValidation = geometry.validateChartGeometry({
     items: [{
       dataIndex: 0,
       text: '60.29万',
-      label: { x: 23.6, y: 546.52, width: 22.51, height: 6, fontSize: 6, transformVerified: true },
+      label: { x: 23.6, y: 546.52, width: 22.51, height: 9, fontSize: 9, transformVerified: true },
       shape: { x: 30, y: 550, width: 4, height: 100, transformVerified: true },
     }],
   }],
@@ -803,7 +864,7 @@ const shallowCrossLayerValidation = geometry.validateChartGeometry({
     items: [{
       dataIndex: 0,
       text: '12,786.24万',
-      label: { x: 39.66, y: 16.26, width: 35.33, height: 6, fontSize: 6, transformVerified: true },
+      label: { x: 39.66, y: 16.26, width: 35.33, height: 9, fontSize: 9, transformVerified: true },
       shape: { x: 52, y: 24, width: 48, height: 56, transformVerified: true },
     }],
   }],
@@ -829,7 +890,7 @@ const twentyOneCategoryCrossLayerValidation = geometry.validateChartGeometry({
     items: [{
       dataIndex: 0,
       text: '0.04万',
-      label: { x: 6.31, y: 96.56, width: 18.81, height: 6, fontSize: 6, transformVerified: true },
+      label: { x: 6.31, y: 96.56, width: 18.81, height: 9, fontSize: 9, transformVerified: true },
       shape: { x: 13, y: 97, width: 8, height: 2, transformVerified: true },
     }],
   }],
@@ -1050,7 +1111,7 @@ realHorizontalChart.setOption({
   grid: { left: 80, right: 20, top: 20, bottom: 30 },
   xAxis: { type: 'value' },
   yAxis: { type: 'category', data: ['A', 'B'] },
-  series: [{ type: 'bar', label: { show: true, position: 'inside' }, data: [80, 50] }],
+  series: [{ type: 'bar', label: { show: true, position: 'inside', fontSize: 18 }, data: [80, 50] }],
 });
 assert.deepEqual(
   geometry.resolvePlotBounds(realHorizontalChart, {

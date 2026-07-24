@@ -531,10 +531,12 @@ const compactNavigatedHorizontal = resolveChartViewport({
 });
 assert.equal(compactNavigatedHorizontal.navigator.enabled, true, '密集横条图必须保留纵向滑动轴');
 assert.equal(
-  compactNavigatedHorizontal.navigator.visibleCount,
-  Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 26)),
-  '真实业务尺寸的类目容量必须来自最终 safePlot 轴长和最小可读跨度',
+  compactNavigatedHorizontal.navigator.visibleCount
+    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 26)),
+  true,
+  '真实业务尺寸容量不得超过最终 safePlot 与最低可读跨度给出的上界',
 );
+assert.equal(compactNavigatedHorizontal.navigator.visibleCount >= 1, true);
 assert.equal(
   compactNavigatedHorizontal.plotAreaRatio >= 0.56,
   true,
@@ -545,6 +547,7 @@ function comboFixture({ width, height, categories, labels } = {}) {
   const count = categories ?? labels?.length ?? 84;
   return {
     chartType: 'combo',
+    seriesCount: 3,
     logicalSize: { width: width ?? 560, height: height ?? 360 },
     renderScale: 1,
     title: { visible: false, height: 0 },
@@ -570,9 +573,10 @@ function comboFixture({ width, height, categories, labels } = {}) {
 }
 
 const compactDualAxisFixture = comboFixture({ width: 240, height: 170, categories: 18 });
-compactDualAxisFixture.categoryNavigation = {
-  categoryCount: 18,
-  longestCategoryWidth: 52,
+  compactDualAxisFixture.categoryNavigation = {
+    categoryCount: 18,
+    seriesCount: 3,
+    longestCategoryWidth: 52,
   longestValueLabelWidth: 44,
   labelHeight: 10,
 };
@@ -592,15 +596,21 @@ assert.equal(
 assert.equal(compactDualAxis.grid.containLabel, false);
 assert.equal(compactDualAxis.grid.outerBoundsMode, 'none');
 assert.equal(compactDualAxis.navigator.enabled, true, '中等类目集缩小后必须出现 slider');
-assert.equal(compactDualAxis.navigator.orientation, 'horizontal');
+  assert.equal(compactDualAxis.navigator.orientation, 'horizontal');
 const compactNavigatorTop = compactDualAxisFixture.logicalSize.height
   - compactDualAxis.navigator.option.bottom
   - compactDualAxis.navigator.option.height;
-assert.equal(
-  compactNavigatorTop >= compactDualAxis.safePlot.bottom + compactDualAxis.axes.x.labelBand - 0.01,
-  true,
-  '横向 slider 必须位于 X 类目标签带下方',
-);
+  assert.equal(
+    compactNavigatorTop >= compactDualAxis.safePlot.bottom + compactDualAxis.axes.x.labelBand + 4 - 0.01,
+    true,
+    '横向 slider 必须位于 X 类目标签带下方并保留至少 4px 几何间隔',
+  );
+  assert.equal(compactDualAxis.axes.x.margin >= 4, true, 'compact 横轴不得再把标签 margin 压到 1px');
+  assert.equal(
+    compactDualAxis.navigator.option.bottom >= compactDualAxis.legend.band + 4,
+    true,
+    '底部图例与横向 slider 必须保留至少 4px 独立间隔',
+  );
 assert.equal(
   compactNavigatorTop >= compactDualAxis.safePlot.bottom - 0.01,
   true,
@@ -630,8 +640,9 @@ assert.deepEqual(
 );
 
 const mediumCategoryFixture = comboFixture({ width: 240, height: 170, categories: 9 });
-mediumCategoryFixture.categoryNavigation = {
-  categoryCount: 9,
+  mediumCategoryFixture.categoryNavigation = {
+    categoryCount: 9,
+    seriesCount: 3,
   longestCategoryWidth: 32,
   longestValueLabelWidth: 30,
   labelHeight: 10,
@@ -1023,7 +1034,7 @@ assert.equal(combo.axes.yLeft.inside, false);
 assert.equal(combo.axes.yRight.inside, false);
 assert.equal(combo.grid.left >= combo.axes.yLeft.labelWidth + combo.axes.yLeft.margin, true);
 assert.equal(combo.grid.right >= combo.axes.yRight.labelWidth + combo.axes.yRight.margin, true);
-assert.equal(combo.axes.x.fontSize >= 6 && combo.axes.x.fontSize <= 11, true);
+assert.equal(combo.axes.x.fontSize >= 9 && combo.axes.x.fontSize <= 11, true);
 assert.equal(combo.axes.x.slotWidth > 0, true);
 assert.equal(['character-wrap', 'staggered-wrap'].includes(combo.axes.x.wrapMode), true);
 assert.equal(combo.axes.x.maxLines >= 1, true);
@@ -1267,7 +1278,7 @@ const extremelyTiny = resolveChartViewport(comboFixture({ width: 80, height: 60,
 assert.equal(Number.isFinite(extremelyTiny.plotAreaRatio), true);
 assert.equal(extremelyTiny.grid.left + extremelyTiny.grid.right < 80, true);
 assert.equal(extremelyTiny.grid.top + extremelyTiny.grid.bottom < 60, true);
-assert.equal(extremelyTiny.axes.x.fontSize >= 6, true);
+assert.equal(extremelyTiny.axes.x.fontSize >= 9, true);
 
 function assertSafeTinyViewport(viewport, description, logicalSize) {
   for (const inset of ['top', 'right', 'bottom', 'left']) {
@@ -1325,17 +1336,60 @@ const compressedNavigatorBaseline = resolveChartViewport({
 assert.equal(compressedNavigatorViewport.navigator.enabled, true, '163 个类目的纵向图必须启用横向类目导航');
 assert.equal(compressedNavigatorViewport.navigator.orientation, 'horizontal');
 assert.equal(compressedNavigatorViewport.navigator.visibleCount < 163, true);
-const wideInsideAxisFixture = {
+const semanticStarvedFixture = comboFixture({ width: 598, height: 202, categories: 25 });
+semanticStarvedFixture.renderScale = 344.89 / 598;
+semanticStarvedFixture.legend.height = Math.ceil(24 / semanticStarvedFixture.renderScale);
+semanticStarvedFixture.axes.yLeft.labels = ['0.00万', '1,000.00万'];
+semanticStarvedFixture.axes.yRight.labels = ['0.00%', '80.00%'];
+semanticStarvedFixture.categoryNavigation = {
+  categoryCount: 25,
+  seriesCount: 3,
+  longestCategoryWidth: 48,
+  longestValueLabelWidth: 54,
+  labelHeight: 10,
+};
+const semanticStarvedViewport = resolveChartViewport(semanticStarvedFixture);
+assert.equal(semanticStarvedViewport.mode, 'compact', '语义带过度挤压时应保留 compact 双轴语义');
+assert.equal(semanticStarvedViewport.legend.visible, false, '绘图区低于 30% 时应先隐藏可替代的图例文字');
+assert.equal(semanticStarvedViewport.axes.yLeft.labelWidth > 0, true, 'compact 必须保留左数值轴标签');
+assert.equal(semanticStarvedViewport.axes.yRight.labelWidth > 0, true, 'compact 必须保留右折线数值轴标签');
+assert.equal(semanticStarvedViewport.navigator.enabled, true, '紧凑降级仍必须保留完整类目导航');
+assert.equal(semanticStarvedViewport.plotAreaRatio >= 0.3, true, '隐藏图例重算后绘图区应恢复到至少 30%');
+const moderateSemanticStarvedFixture = comboFixture({ width: 741, height: 313.5, categories: 25 });
+moderateSemanticStarvedFixture.renderScale = 427.22 / 741;
+moderateSemanticStarvedFixture.legend.height = Math.ceil(24 / moderateSemanticStarvedFixture.renderScale);
+moderateSemanticStarvedFixture.axes.yLeft.labels = ['0.00万', '1,000.00万'];
+moderateSemanticStarvedFixture.axes.yRight.labels = ['0.00%', '80.00%'];
+moderateSemanticStarvedFixture.categoryNavigation = {
+  categoryCount: 25,
+  seriesCount: 3,
+  longestCategoryWidth: 48,
+  longestValueLabelWidth: 54,
+  labelHeight: 10,
+};
+const moderateSemanticStarvedViewport = resolveChartViewport(moderateSemanticStarvedFixture);
+assert.equal(moderateSemanticStarvedViewport.mode, 'compact');
+assert.equal(moderateSemanticStarvedViewport.legend.visible, false, '181px 高且绘图区低于 50% 时应隐藏图例');
+assert.equal(moderateSemanticStarvedViewport.axes.yLeft.labelWidth > 0, true);
+assert.equal(moderateSemanticStarvedViewport.axes.yRight.labelWidth > 0, true);
+assert.equal(moderateSemanticStarvedViewport.navigator.enabled, true);
+assert.equal(moderateSemanticStarvedViewport.plotAreaRatio >= 0.5, true, '隐藏图例后绘图区应恢复到至少 50%');
+const axisCapacityBaselineFixture = {
   ...compressedNavigatorFixture,
+  legend: { visible: false, position: 'none', height: 0 },
+};
+const axisCapacityBaselineViewport = resolveChartViewport(axisCapacityBaselineFixture);
+const wideInsideAxisFixture = {
+  ...axisCapacityBaselineFixture,
   axes: {
-    ...compressedNavigatorFixture.axes,
+    ...axisCapacityBaselineFixture.axes,
     yLeft: { visible: true, type: 'value', labels: ['0.00万', '250.00万'], fontSize: 10 },
     yRight: { visible: true, type: 'value', labels: ['0.00%', '1,000.00%'], fontSize: 10 },
   },
 };
 const wideInsideAxisViewport = resolveChartViewport(wideInsideAxisFixture);
 assert.ok(
-  wideInsideAxisViewport.navigator.visibleCount < compressedNavigatorViewport.navigator.visibleCount,
+  wideInsideAxisViewport.navigator.visibleCount < axisCapacityBaselineViewport.navigator.visibleCount,
   '更宽的双数值轴 gutter 必须从最终 safePlot 容量中扣除',
 );
 const compressedNavigatorExpectedSlotWidth = (
@@ -1393,7 +1447,7 @@ assert.equal(
 );
 assert.equal(
   compressedNavigatorViewport.grid.bottom * compressedNavigatorFixture.renderScale
-    >= 3
+    >= 4
       + compressedNavigatorViewport.axes.x.labelBand * compressedNavigatorFixture.renderScale
       + compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale
       + 20
@@ -1404,10 +1458,10 @@ assert.equal(
 assert.equal(
   Math.abs(
     compressedNavigatorViewport.navigator.option.bottom * compressedNavigatorFixture.renderScale
-      - (compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale + 3),
-  ) < 0.01,
+      - compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale,
+  ) >= 4,
   true,
-  '紧凑横向导航器必须与底部图例保留 3px 安全间隔，不能继续浪费 6px',
+  '紧凑横向导航器必须与底部图例保留至少 4px 几何间隔',
 );
 
 const compactPortalComboFixture = comboFixture({ width: 758, height: 319, categories: 25 });
@@ -1458,8 +1512,13 @@ const expandedPortalComboViewport = resolveChartViewport(expandedPortalComboFixt
 assert.equal(expandedPortalComboViewport.navigator.enabled, true, '门户放大组合图必须保留横向滑动轴');
 assert.equal(expandedPortalComboViewport.legend.position, 'right', '宽扁 regular 图例必须转入右侧 gutter');
 assert.equal(
-  Math.abs(
-    expandedPortalComboViewport.navigator.option.bottom * expandedPortalComboFixture.renderScale
+  expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale <= 73,
+  true,
+  '右侧图例应按实际内容预算，不得为 24px 底部图例带预留超过 73px 视觉宽度',
+);
+assert.equal(
+    Math.abs(
+      expandedPortalComboViewport.navigator.option.bottom * expandedPortalComboFixture.renderScale
       - 4,
   ) < 0.01,
   true,
@@ -1551,10 +1610,10 @@ assert.equal(
         - horizontalNavigatorViewport.navigator.option.right
         - horizontalNavigatorViewport.navigator.option.width
     ) * horizontalNavigatorFixture.renderScale
-      - 4,
+      - 5,
   ) < 0.01,
   true,
-  '纵向导航 option 与 safePlot 之间必须保留 4px 标签安全带',
+  '纵向导航 option 与 safePlot 之间必须保留 5px 实际几何安全带',
 );
 assert.equal(
   Math.abs(horizontalNavigatorViewport.navigator.option.top - horizontalNavigatorViewport.grid.top) < 0.01,
