@@ -56,12 +56,19 @@ const { resolveChartGeometry } = await import(`${pathToFileURL(geometryOutfile).
 const measuredText = (labels, fontSize) => {
   const normalizedLabels = (labels || []).map((label) => String(label || ''));
   const font = `${fontSize}px SimSun, "宋体", STSong, serif`;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const samples = normalizedLabels.map((label) => ({
+    lineGraphemeWidths: label.split(/\r\n|\r|\n/).map((line) => (
+      [...segmenter.segment(line)].map(({ segment }) => measureZrenderText(segment, font).width)
+    )),
+  }));
   return {
     fontSize,
-    labelWidths: normalizedLabels.map((label) => measureZrenderText(label, font).width),
-    characterWidths: normalizedLabels.map((label) => (
-      [...label].map((character) => measureZrenderText(character, font).width)
-    )),
+    maximumLabelWidth: Math.max(0, ...normalizedLabels.flatMap((label) => (
+      label.split(/\r\n|\r|\n/).map((line) => measureZrenderText(line, font).width)
+    ))),
+    measuredLabelCount: normalizedLabels.length,
+    samples,
   };
 };
 const resolveChartViewport = (input) => {
@@ -247,8 +254,11 @@ async function renderRuntimeRendererTemplate({
         tableScroll: {},
         hasChartData,
         chartSeriesAccessibilitySummary: summary,
-        renderKey: 'runtime-renderer-test',
-        chartUpdateOptions: { notMerge: true, lazyUpdate: false },
+        chartUpdateOptions: {
+          notMerge: false,
+          lazyUpdate: false,
+          replaceMerge: ['series', 'xAxis', 'yAxis', 'grid', 'dataZoom'],
+        },
         chartOption: summary
           ? { series: [{ name: '销售额', data: [12] }] }
           : { series: [{ data: [12] }] },

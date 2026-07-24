@@ -142,7 +142,7 @@ export function measureCategoryMetrics(
   fontFamily = CHART_FONT_FAMILY,
 ): CategoryMetrics {
   const widths = categories.map((value) => (
-    Math.max(0, finite(measureText(String(value ?? ''), fontSize, fontFamily), 0))
+    measureForcedLineWidth(String(value ?? ''), fontSize, measureText, fontFamily)
   ));
   const cappedWidths = widths.map((width) => Math.min(width, fontSize * 8));
   return {
@@ -153,23 +153,138 @@ export function measureCategoryMetrics(
   };
 }
 
+type TextMeasure = (text: string, fontSize: number, fontFamily: string) => number;
+
+const MAX_CACHED_TEXT_MEASUREMENTS = 4096;
+const textMeasurementCaches = new WeakMap<TextMeasure, Map<string, number>>();
+type GraphemeSegmenter = {
+  segment: (text: string) => Iterable<{ segment: string }>;
+};
+const SegmenterConstructor = typeof Intl === 'undefined'
+  ? undefined
+  : (Intl as unknown as {
+      Segmenter?: new (
+        locales?: unknown,
+        options?: { granularity: 'grapheme' },
+      ) => GraphemeSegmenter;
+    }).Segmenter;
+const graphemeSegmenter = SegmenterConstructor
+  ? new SegmenterConstructor(undefined, { granularity: 'grapheme' })
+  : null;
+
+function splitForcedLines(text: string): string[] {
+  return text.split(/\r\n|\r|\n/);
+}
+
+function splitGraphemes(text: string): string[] {
+  if (!text) return [];
+  return graphemeSegmenter
+    ? [...graphemeSegmenter.segment(text)].map((part) => part.segment)
+    : [...text];
+}
+
+function cachedTextWidth(
+  text: string,
+  fontSize: number,
+  measureText: TextMeasure,
+  fontFamily: string,
+): number {
+  if (!text) return 0;
+  let cache = textMeasurementCaches.get(measureText);
+  if (!cache) {
+    cache = new Map<string, number>();
+    textMeasurementCaches.set(measureText, cache);
+  }
+  const key = `${fontSize}\u0000${fontFamily}\u0000${text}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
+  const width = Math.max(0, finite(measureText(text, fontSize, fontFamily), 0));
+  if (cache.size >= MAX_CACHED_TEXT_MEASUREMENTS) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, width);
+  return width;
+}
+
+function measureForcedLineWidth(
+  text: string,
+  fontSize: number,
+  measureText: TextMeasure,
+  fontFamily: string,
+): number {
+  return Math.max(
+    0,
+    ...splitForcedLines(text).map((line) => (
+      cachedTextWidth(line, fontSize, measureText, fontFamily)
+    )),
+  );
+}
+
 function measureViewportText(
   labels: string[] | undefined,
   fontSize: number,
-  measureText: (text: string, fontSize: number, fontFamily: string) => number,
+  measureText: TextMeasure,
   fontFamily: string,
+  sampleGroupCount = 1,
+  knownLabelWidths?: readonly number[],
 ): ChartViewportTextMeasurements {
   const normalizedLabels = (labels || []).map((label) => String(label || ''));
+  const groupCount = Math.max(
+    1,
+    Math.min(normalizedLabels.length || 1, Math.trunc(sampleGroupCount) || 1),
+  );
+  const groupSize = Math.max(1, Math.ceil(normalizedLabels.length / groupCount));
+  const groupedLabels = Array.from({ length: groupCount }, () => new Map<string, number>());
+  normalizedLabels.forEach((label, labelIndex) => {
+    const groupIndex = Math.min(groupCount - 1, Math.floor(labelIndex / groupSize));
+    const knownWidth = knownLabelWidths?.[labelIndex];
+    groupedLabels[groupIndex].set(
+      label,
+      Math.max(
+        groupedLabels[groupIndex].get(label) || 0,
+        Number.isFinite(knownWidth) ? Math.max(0, Number(knownWidth)) : 0,
+      ),
+    );
+  });
+  const samples = Array.from({ length: groupCount }, () => ({
+    lineGraphemeWidths: [] as number[][],
+  }));
+  let maximumLabelWidth = 0;
+  groupedLabels.forEach((uniqueLabels, groupIndex) => {
+    const envelope = samples[groupIndex].lineGraphemeWidths;
+    uniqueLabels.forEach((knownWidth, label) => {
+      const forcedLines = splitForcedLines(label);
+      forcedLines.forEach((line, lineIndex) => {
+        const graphemeWidths = splitGraphemes(line).map((grapheme) => (
+          cachedTextWidth(grapheme, fontSize, measureText, fontFamily)
+        ));
+        const envelopeLine = envelope[lineIndex] || [];
+        graphemeWidths.forEach((width, graphemeIndex) => {
+          envelopeLine[graphemeIndex] = Math.max(envelopeLine[graphemeIndex] || 0, width);
+        });
+        envelope[lineIndex] = envelopeLine;
+        maximumLabelWidth = Math.max(
+          maximumLabelWidth,
+          knownWidth > 0
+            ? knownWidth
+            : cachedTextWidth(line, fontSize, measureText, fontFamily),
+        );
+      });
+    });
+  });
+  samples.forEach((sample) => {
+    if (sample.lineGraphemeWidths.length === 0) sample.lineGraphemeWidths.push([]);
+  });
   return {
     fontSize,
-    labelWidths: normalizedLabels.map((label) => (
-      Math.max(0, finite(measureText(label, fontSize, fontFamily), 0))
-    )),
-    characterWidths: normalizedLabels.map((label) => (
-      [...label].map((character) => (
-        Math.max(0, finite(measureText(character, fontSize, fontFamily), 0))
-      ))
-    )),
+    maximumLabelWidth,
+    measuredLabelCount: normalizedLabels.length,
+    samples,
   };
 }
 
@@ -403,19 +518,31 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
   const measureText = input.measureText ?? measureChartText;
   const visualAxisFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, strategy.text.axisFontSize * normalizedInput.renderScale);
   const visualDataLabelFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, strategy.text.labelFontSize * normalizedInput.renderScale);
-  spatialInput.axes.x.measurements = measureViewportText(
-    spatialInput.axes.x.labels,
-    visualAxisFontSize,
-    measureText,
-    normalizedInput.fontFamily,
-  );
-  spatialInput.axes.yLeft.measurements = measureViewportText(
-    spatialInput.axes.yLeft.labels,
-    visualAxisFontSize,
-    measureText,
-    normalizedInput.fontFamily,
-  );
-  if (spatialInput.axes.yRight) {
+  if (spatialInput.axes.x.visible) {
+    spatialInput.axes.x.measurements = measureViewportText(
+      spatialInput.axes.x.labels,
+      visualAxisFontSize,
+      measureText,
+      normalizedInput.fontFamily,
+      1,
+      !explicitRightLabels && spatialInput.axes.x.type === 'category'
+        ? categoryMetrics.widths
+        : undefined,
+    );
+  }
+  if (spatialInput.axes.yLeft.visible) {
+    spatialInput.axes.yLeft.measurements = measureViewportText(
+      spatialInput.axes.yLeft.labels,
+      visualAxisFontSize,
+      measureText,
+      normalizedInput.fontFamily,
+      1,
+      explicitRightLabels && spatialInput.axes.yLeft.type === 'category'
+        ? categoryMetrics.widths
+        : undefined,
+    );
+  }
+  if (spatialInput.axes.yRight?.visible) {
     spatialInput.axes.yRight.measurements = measureViewportText(
       spatialInput.axes.yRight.labels,
       visualAxisFontSize,
@@ -423,12 +550,15 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
       normalizedInput.fontFamily,
     );
   }
-  spatialInput.dataLabels.measurements = measureViewportText(
-    spatialInput.dataLabels.labels,
-    visualDataLabelFontSize,
-    measureText,
-    normalizedInput.fontFamily,
-  );
+  if (spatialInput.dataLabels.visible && spatialInput.dataLabels.placement === 'right') {
+    spatialInput.dataLabels.measurements = measureViewportText(
+      spatialInput.dataLabels.labels,
+      visualDataLabelFontSize,
+      measureText,
+      normalizedInput.fontFamily,
+      spatialInput.dataLabels.laneCount,
+    );
+  }
   let viewport = resolveChartViewport(spatialInput);
   const measuredStrategy = resolveStrategy(
     normalizedInput,

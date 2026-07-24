@@ -574,7 +574,6 @@
               :table-scroll="{ x: 'max-content', y: 360 }"
               :metric="analysisRuntimeMetricPayload"
               :presentation="analysisRuntimePresentation"
-              render-key="analysis-editor-chart-preview"
             >
               <template #empty>
                 <div class="canvas-placeholder">

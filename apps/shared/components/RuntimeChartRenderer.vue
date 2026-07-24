@@ -177,7 +177,6 @@ const props = withDefaults(defineProps<{
     typography: MetricTypography[];
   };
   presentation?: RuntimeChartPresentation;
-  renderKey?: string | number;
 }>(), {
   container: () => ({ width: 360, height: 240, role: 'panel', density: 'normal' }),
   tableRows: () => [],
@@ -197,7 +196,11 @@ const plotRef = ref<HTMLElement | null>(null);
 const chartRef = ref<InstanceType<typeof VChart> | null>(null);
 const observedPlotSize = ref<{ width: number; height: number } | null>(null);
 const categoryWindowState = ref<CategoryWindowState | null>(null);
-const chartUpdateOptions = { notMerge: true, lazyUpdate: false } as const;
+const chartUpdateOptions = {
+  notMerge: false,
+  lazyUpdate: false,
+  replaceMerge: ['series', 'xAxis', 'yAxis', 'grid', 'dataZoom'],
+};
 let plotResizeObserver: ResizeObserver | null = null;
 let plotResizeFrame = 0;
 let pendingPlotSize: { width: number; height: number } | null = null;

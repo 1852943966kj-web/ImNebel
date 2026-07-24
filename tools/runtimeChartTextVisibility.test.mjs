@@ -23,6 +23,13 @@ for (const name of ['analysis', 'editor', 'portal']) {
   assert.match(sources[name], /RuntimeChartRenderer/, `${name} must use RuntimeChartRenderer`);
   assert.doesNotMatch(sources[name], /buildAxisChartOption|buildRuntimeChartOption/, `${name} must not build chart options outside the shared renderer`);
 }
+for (const name of ['analysis', 'editor', 'portal', 'renderer']) {
+  assert.doesNotMatch(
+    sources[name],
+    /renderKey|render-key|chartRenderKey/,
+    `${name} must not retain the obsolete renderKey remount contract`,
+  );
+}
 assert.match(sources.renderer, /theme:\s*DashboardThemeRuntime/);
 assert.match(sources.renderer, /container:\s*RuntimeChartContainer/);
 assert.match(sources.renderer, /ref="plotRef"/, '共享 renderer 必须观测真实 plot 布局尺寸');
@@ -218,41 +225,94 @@ await writeFile(resolve(browserProbeDir, 'index.html'), `
 `, 'utf8');
 await writeFile(resolve(browserProbeDir, 'main.ts'), `
   import { createApp, h, nextTick, ref } from 'vue';
+  import { getInstanceByDom } from 'echarts/core';
   import RuntimeChartRenderer from '../../apps/shared/components/RuntimeChartRenderer.vue';
   import { resolveDashboardThemeRuntime } from '../../apps/shared/dashboardThemeRuntime.ts';
 
-  const state = ref({ width: 420, height: 260, renderKey: 0 });
-  const theme = resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-mist-light' });
-  const spec = {
+  const state = ref({ width: 720, height: 420 });
+  const theme = ref(resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-mist-light' }));
+  const spec = ref({
     id: 'single-instance-probe', version: 2, chartType: 'horizontalBar', title: '运行时图表标题',
     dataSource: { kind: 'analysis', analysisTableId: '1' },
     dimensions: [{ id: 'category', field: 'category', displayName: '类别' }],
-    measures: [{ id: 'value', kind: 'value', field: 'value', displayName: '数值', aggregation: 'SUM' }],
-    encodings: { x: ['category'], y: ['value'] },
+    measures: [
+      { id: 'value-a', kind: 'value', field: 'valueA', displayName: '数值A', aggregation: 'SUM' },
+      { id: 'value-b', kind: 'value', field: 'valueB', displayName: '数值B', aggregation: 'SUM' },
+    ],
+    encodings: { x: ['category'], y: ['value-a', 'value-b'] },
     visual: { themeRole: 'panel', label: { visible: true } },
     interaction: { tooltip: true, legend: true, clickBehavior: 'none' },
-  };
-  const result = {
+  });
+  const rows = Array.from({ length: 21 }, (_, index) => ({
+    category: '类目-' + (index + 1),
+    valueA: 12 + index,
+    valueB: 42 + index,
+    valueC: 72 + index,
+  }));
+  const result = ref({
     state: 'ready',
-    rows: [{ category: '短条', value: 12 }, { category: '长条', value: 100 }],
-    categories: ['短条', '长条'], series: [], diagnostics: [], sourceFingerprint: 'single-instance-probe',
+    rows,
+    categories: rows.map((row) => row.category), series: [], diagnostics: [], sourceFingerprint: 'single-instance-probe',
+  });
+  const settle = async () => {
+    await nextTick();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   };
-  createApp({
+  const chartInstance = () => getInstanceByDom(document.querySelector('.runtime-chart-echarts'));
+  const app = createApp({
     setup() {
       return () => h('div', {
         id: 'probe-host',
         style: { width: state.value.width + 'px', height: state.value.height + 'px' },
       }, [h(RuntimeChartRenderer, {
-        spec, result, theme,
+        spec: spec.value, result: result.value, theme: theme.value,
         container: { width: state.value.width, height: state.value.height, role: 'panel', density: 'normal' },
-        renderKey: state.value.renderKey,
       })]);
     },
-  }).mount('#app');
+  });
+  app.component('a-table', { render: () => null });
+  app.mount('#app');
   window.__runtimeProbeResize = async (width, height) => {
-    state.value = { width, height, renderKey: state.value.renderKey + 1 };
-    await nextTick();
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    state.value = { width, height };
+    await settle();
+  };
+  window.__runtimeProbeInteract = async () => {
+    const chart = chartInstance();
+    chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dashboard-category-navigator', startValue: 7, endValue: 20 });
+    await settle();
+    chartInstance().dispatchAction({ type: 'legendUnSelect', name: '数值A' });
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  };
+  window.__runtimeProbeTheme = async () => {
+    theme.value = resolveDashboardThemeRuntime({ layoutMode: 'business', themeId: 'business-management-light' });
+    await settle();
+  };
+  window.__runtimeProbeReplaceSeries = async () => {
+    spec.value = {
+      ...spec.value,
+      measures: [
+        spec.value.measures[1],
+        { id: 'value-c', kind: 'value', field: 'valueC', displayName: '数值C', aggregation: 'SUM' },
+      ],
+      encodings: { ...spec.value.encodings, y: ['value-b', 'value-c'] },
+    };
+    result.value = { ...result.value, sourceFingerprint: 'series-b-c' };
+    await settle();
+  };
+  window.__runtimeProbeChartState = () => {
+    const option = chartInstance().getOption();
+    const legend = Array.isArray(option.legend) ? option.legend[0] : option.legend;
+    const dataZoom = Array.isArray(option.dataZoom) ? option.dataZoom[0] : option.dataZoom;
+    return {
+      legend: { show: legend?.show, data: legend?.data || [], selected: legend?.selected || {} },
+      dataZoom: dataZoom ? {
+        start: dataZoom.start,
+        end: dataZoom.end,
+        startValue: dataZoom.startValue,
+        endValue: dataZoom.endValue,
+      } : null,
+      series: (Array.isArray(option.series) ? option.series : []).map((item) => ({ id: item.id, name: item.name })),
+    };
   };
 `, 'utf8');
 
@@ -269,6 +329,12 @@ try {
   assert.equal(typeof address, 'object');
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 900, height: 700 }, deviceScaleFactor: 1 });
+  const vueWarnings = [];
+  page.on('console', (message) => {
+    if (message.type() === 'warning' && message.text().includes('[Vue warn]')) {
+      vueWarnings.push(message.text());
+    }
+  });
   await page.goto(`http://127.0.0.1:${address.port}/.tmp-runtime-chart-text-visibility-test/browser-probe/index.html`);
   await page.waitForSelector('.runtime-chart-echarts canvas, .runtime-chart-echarts svg');
   const initial = await page.evaluate(() => {
@@ -288,6 +354,21 @@ try {
   assert.equal(initial.renderRootCount, 1, '首次挂载只能有一个活动 canvas/SVG 根');
   assert.match(initial.titleFontFamily, /SimSun.*宋体.*STSong/, '运行时 DOM 标题必须使用统一宋体栈');
   assert.equal(initial.titleTextShadow, 'none', '运行时 DOM 标题不得使用文字阴影');
+
+  const initialRuntimeState = await page.evaluate(() => window.__runtimeProbeChartState());
+  await page.evaluate(() => window.__runtimeProbeInteract());
+  const interactedState = await page.evaluate(() => window.__runtimeProbeChartState());
+  assert.equal(
+    interactedState.legend.selected['数值A'],
+    false,
+    `交互后图例 A 必须处于取消状态: ${JSON.stringify(interactedState)}`,
+  );
+  assert.equal(
+    interactedState.dataZoom.startValue > initialRuntimeState.dataZoom.startValue,
+    true,
+    `交互后 navigator 必须平移窗口: ${JSON.stringify({ initialRuntimeState, interactedState })}`,
+  );
+  const interactedDataZoom = [interactedState.dataZoom.startValue, interactedState.dataZoom.endValue];
 
   for (const [width, height] of [[300, 220], [560, 300], [280, 210]]) {
     await page.evaluate(([nextWidth, nextHeight]) => window.__runtimeProbeResize(nextWidth, nextHeight), [width, height]);
@@ -321,7 +402,57 @@ try {
     assert.equal(snapshot.sameRenderRoot, true, `resize ${width}x${height} 不得遗留或替换渲染根`);
     assert.equal(snapshot.intrinsicWidth, snapshot.clientWidth, 'canvas backing store 必须匹配当前帧宽度，不能保留上一帧尺寸');
     assert.equal(snapshot.paintedPixels > 0, true, 'resize 后当前 canvas 必须包含一个非空活动帧');
+    const runtimeState = await page.evaluate(() => window.__runtimeProbeChartState());
+    assert.equal(runtimeState.legend.selected['数值A'], false, `resize ${width}x${height} 后图例状态必须保持`);
+    assert.equal(
+      runtimeState.dataZoom?.endValue,
+      interactedDataZoom[1],
+      `resize ${width}x${height} 后 navigator 必须保持尾端锚点`,
+    );
+    assert.equal(
+      runtimeState.dataZoom?.startValue > 0,
+      true,
+      `resize ${width}x${height} 后 navigator 不得重置到首窗`,
+    );
   }
+
+  const resizedState = await page.evaluate(() => window.__runtimeProbeChartState());
+  const resizedDataZoom = [resizedState.dataZoom.startValue, resizedState.dataZoom.endValue];
+  await page.evaluate(() => window.__runtimeProbeTheme());
+  const themedState = await page.evaluate(() => window.__runtimeProbeChartState());
+  assert.equal(themedState.legend.selected['数值A'], false, '主题更新后图例状态必须保持');
+  assert.deepEqual(
+    [themedState.dataZoom?.startValue, themedState.dataZoom?.endValue],
+    resizedDataZoom,
+    '主题更新后 navigator 窗口必须保持',
+  );
+
+  const initialSeriesIds = Object.fromEntries(
+    themedState.series.map((item) => [item.name, item.id]),
+  );
+  assert.equal(
+    themedState.series.every((item) => typeof item.id === 'string' && item.id.length > 0),
+    true,
+    `series 必须具有稳定业务 id: ${JSON.stringify(themedState.series)}`,
+  );
+  await page.evaluate(() => window.__runtimeProbeReplaceSeries());
+  const replacedState = await page.evaluate(() => window.__runtimeProbeChartState());
+  assert.deepEqual(
+    replacedState.series.map((item) => item.name).sort(),
+    ['数值B', '数值C'],
+    'series 更新必须保持两个目标系列且不得残留已删除的 A',
+  );
+  assert.equal(
+    replacedState.series.find((item) => item.name === '数值B')?.id,
+    initialSeriesIds['数值B'],
+    '保留系列 B 必须复用稳定 id',
+  );
+  assert.deepEqual(
+    [replacedState.dataZoom?.startValue, replacedState.dataZoom?.endValue],
+    resizedDataZoom,
+    'series 更新后 navigator 窗口必须保持',
+  );
+  assert.deepEqual(vueWarnings, [], `runtime Vue warning count 必须为 0: ${JSON.stringify(vueWarnings)}`);
 } finally {
   await browser?.close();
   await vite.close();
@@ -330,4 +461,4 @@ try {
 assert.doesNotMatch(sources.renderer, /<v-chart[\s\S]*?:key=/, '共享 renderer 不得用 key 在 resize 期间替换活动 VChart 实例');
 
 await rm(outdir, { recursive: true, force: true });
-console.log('runtime chart text visibility and four-surface parity tests passed');
+console.log('runtime chart text visibility and four-surface parity tests passed (Vue warnings: 0)');

@@ -9,6 +9,7 @@ import {
 function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
   if (measure.kind === 'ratio') {
     return {
+      id: measure.id,
       field: measure.id,
       displayName: measure.displayName,
       aggregation: 'RATIO',
@@ -26,6 +27,7 @@ function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
     };
   }
   return {
+    id: measure.id,
     field: measure.field,
     displayName: measure.displayName,
     aggregation: measure.aggregation,

@@ -132,7 +132,6 @@
                     :table-scroll="{ x: 'max-content', y: tableScrollHeight(comp) }"
                     :metric="isMetricCard(comp) ? metricRuntimePayload(comp) : undefined"
                     :presentation="runtimePresentation(comp)"
-                    :render-key="chartRenderKey(comp)"
                     @chart-click="(payload) => handleChartClick(comp, payload.params, payload.row)"
                   >
                     <template #overlay>
@@ -1621,16 +1620,6 @@ function focusChartTitleAfterOpen() {
       focusTitleRef.value?.focus();
     }),
   );
-}
-
-function chartRenderKey(comp: EditorComponent) {
-  const scale = presentationFitScale.value;
-  return [
-    comp.id,
-    currentPublishRevision.value || "draft",
-    currentDataRevision.value || "data",
-    scale.toFixed(3),
-  ].join(":");
 }
 
 function filterOptions(comp: EditorComponent) {

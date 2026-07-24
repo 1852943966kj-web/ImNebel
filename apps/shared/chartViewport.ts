@@ -36,8 +36,11 @@ export type ChartViewportAxis = {
 
 export type ChartViewportTextMeasurements = {
   fontSize: number;
-  labelWidths: number[];
-  characterWidths: number[][];
+  maximumLabelWidth: number;
+  measuredLabelCount: number;
+  samples: Array<{
+    lineGraphemeWidths: number[][];
+  }>;
 };
 
 export type AxisVisibilityContract = {
@@ -120,6 +123,7 @@ export type ChartViewport = {
       fontCandidates: number;
       insetEvaluations: number;
       characterMeasurements: number;
+      retainedMeasurementSamples: number;
       wrappedLabelEvaluations: number;
       lineBreakSearches: number;
     };
@@ -158,16 +162,19 @@ function assertCompleteTextMeasurements(
 ): void {
   const normalizedLabels = labels || [];
   if (normalizedLabels.length === 0) return;
-  const completeLabelWidths = Number.isFinite(measurements?.fontSize)
+  const completeSummary = Number.isFinite(measurements?.fontSize)
     && Number(measurements?.fontSize) > 0
-    && measurements?.labelWidths.length === normalizedLabels.length
-    && measurements.labelWidths.every((width) => Number.isFinite(width) && width >= 0);
-  const completeCharacterWidths = measurements?.characterWidths.length === normalizedLabels.length
-    && measurements.characterWidths.every((widths, index) => (
-      widths.length === [...String(normalizedLabels[index] || '')].length
-      && widths.every((width) => Number.isFinite(width) && width >= 0)
+    && Number.isFinite(measurements?.maximumLabelWidth)
+    && Number(measurements?.maximumLabelWidth) >= 0
+    && measurements?.measuredLabelCount === normalizedLabels.length;
+  const completeSamples = Boolean(measurements?.samples.length)
+    && measurements?.samples.every((sample) => (
+      sample.lineGraphemeWidths.length > 0
+      && sample.lineGraphemeWidths.every((widths) => (
+        widths.every((width) => Number.isFinite(width) && width >= 0)
+      ))
     ));
-  if (!completeLabelWidths || !completeCharacterWidths) {
+  if (!completeSummary || !completeSamples) {
     throw new TypeError(`${owner} requires complete text measurements for every label`);
   }
 }
@@ -195,9 +202,8 @@ function widestVisualLabel(axis: ChartViewportAxis | undefined, fontSize: number
   if (!axis?.visible) return 0;
   const measurementFontSize = finitePositive(axis.measurements?.fontSize, fontSize);
   const ratio = fontSize / measurementFontSize;
-  const measuredWidths = axis.measurements?.labelWidths || [];
   return Math.max(
-    ...measuredWidths.map((width) => Math.max(0, Number(width) || 0) * ratio),
+    Math.max(0, Number(axis.measurements?.maximumLabelWidth) || 0) * ratio,
     fontSize * 1.4,
   );
 }
@@ -224,10 +230,8 @@ function rightDataLabelMetrics(
   const measurementFontSize = finitePositive(dataLabels.measurements?.fontSize, fontSize);
   const measuredMaximum = Math.max(
     0,
-    ...(dataLabels.measurements?.labelWidths || []).map((width) => (
-      Math.max(0, Number(width) || 0) * fontSize / measurementFontSize
-    )),
-  );
+    Number(dataLabels.measurements?.maximumLabelWidth) || 0,
+  ) * fontSize / measurementFontSize;
   const textWidth = Number.isFinite(measuredTextWidth)
     ? Math.max(0, Number(measuredTextWidth))
     : measuredMaximum > 0
@@ -483,6 +487,7 @@ type HorizontalBarRightLabelSearch = {
   fontCandidates: number;
   insetEvaluations: number;
   characterMeasurements: number;
+  retainedMeasurementSamples: number;
   wrappedLabelEvaluations: number;
   lineBreakSearches: number;
 };
@@ -493,31 +498,29 @@ type WrappedTextIndex = {
 };
 
 function createWrappedTextIndex(
-  labels: string[],
   fontSize: number,
   search: HorizontalBarRightLabelSearch,
   measurements?: ChartViewportTextMeasurements,
 ): WrappedTextIndex {
   const measurementFontSize = finitePositive(measurements?.fontSize, fontSize);
   const ratio = fontSize / measurementFontSize;
-  const uniqueLabels = new Map<string, number>();
-  labels.forEach((label, index) => {
-    const normalized = String(label || '');
-    if (normalized && !uniqueLabels.has(normalized)) uniqueLabels.set(normalized, index);
-  });
-  const prefixWidths = [...uniqueLabels.entries()].map(([label, labelIndex]) => {
-    const measuredCharacters = measurements?.characterWidths[labelIndex] || [];
-    return [...label].reduce((prefix, _character, characterIndex) => {
-      search.characterMeasurements += 1;
-      const measuredWidth = Math.max(0, Number(measuredCharacters[characterIndex]) || 0) * ratio;
-      prefix.push(prefix[prefix.length - 1] + measuredWidth);
-      return prefix;
-    }, [0] as number[]);
-  });
-  const maximumTextWidth = prefixWidths.reduce(
-    (maximum, prefix) => Math.max(maximum, prefix[prefix.length - 1]),
+  const samples = measurements?.samples || [];
+  const prefixWidthSamples = samples.map((sample) => (
+    sample.lineGraphemeWidths.map((graphemeWidths) => (
+      graphemeWidths.reduce((prefix, measuredWidth) => {
+        search.characterMeasurements += 1;
+        prefix.push(
+          prefix[prefix.length - 1]
+            + Math.max(0, Number(measuredWidth) || 0) * ratio,
+        );
+        return prefix;
+      }, [0] as number[])
+    ))
+  ));
+  const maximumTextWidth = Math.max(
     0,
-  );
+    Number(measurements?.maximumLabelWidth) || 0,
+  ) * ratio;
   const lineCountCache = new Map<number, number>();
   return {
     maximumTextWidth,
@@ -526,29 +529,33 @@ function createWrappedTextIndex(
       const cached = lineCountCache.get(width);
       if (cached !== undefined) return cached;
       let maximum = 0;
-      for (const prefix of prefixWidths) {
+      for (const forcedLines of prefixWidthSamples) {
         search.wrappedLabelEvaluations += 1;
-        let lines = 0;
-        let start = 0;
-        while (start < prefix.length - 1) {
-          let low = start + 1;
-          let high = prefix.length - 1;
-          let end = start;
-          const target = prefix[start] + width + 1e-6;
-          while (low <= high) {
-            search.lineBreakSearches += 1;
-            const middle = Math.floor((low + high) / 2);
-            if (prefix[middle] <= target) {
-              end = middle;
-              low = middle + 1;
-            } else {
-              high = middle - 1;
+        let sampleLineCount = 0;
+        for (const prefix of forcedLines) {
+          let lines = 0;
+          let start = 0;
+          while (start < prefix.length - 1) {
+            let low = start + 1;
+            let high = prefix.length - 1;
+            let end = start;
+            const target = prefix[start] + width + 1e-6;
+            while (low <= high) {
+              search.lineBreakSearches += 1;
+              const middle = Math.floor((low + high) / 2);
+              if (prefix[middle] <= target) {
+                end = middle;
+                low = middle + 1;
+              } else {
+                high = middle - 1;
+              }
             }
+            start = end > start ? end : start + 1;
+            lines += 1;
           }
-          start = end > start ? end : start + 1;
-          lines += 1;
+          sampleLineCount += Math.max(1, lines);
         }
-        maximum = Math.max(maximum, lines);
+        maximum = Math.max(maximum, sampleLineCount);
       }
       lineCountCache.set(width, maximum);
       return maximum;
@@ -594,11 +601,15 @@ function createHorizontalBarRightLabelSearchContext(input: {
     fontCandidates: fontSizes.length,
     insetEvaluations: 0,
     characterMeasurements: 0,
+    retainedMeasurementSamples: (
+      input.categoryMeasurements?.samples.length || 0
+    ) + (
+      input.dataLabels.measurements?.samples.length || 0
+    ),
     wrappedLabelEvaluations: 0,
     lineBreakSearches: 0,
   };
   const categoryIndex = createWrappedTextIndex(
-    input.categoryLabels,
     input.categoryFontSize,
     search,
     input.categoryMeasurements,
@@ -611,7 +622,6 @@ function createHorizontalBarRightLabelSearchContext(input: {
       let index = dataIndexes.get(fontSize);
       if (!index) {
         index = createWrappedTextIndex(
-          input.dataLabels.labels,
           fontSize,
           search,
           input.dataLabels.measurements,

@@ -2304,6 +2304,46 @@ test('180x160 right labels use measured Song typeface widths for a wide ASCII su
   assert.deepEqual(overlappingLabelPairs(labels), [], '宋体真实宽度下三个 right lanes 不得互叠');
 });
 
+test('140x60 two-series right labels honor forced newlines without lane overlap', () => {
+  const size = { width: 140, height: 60 };
+  const measures = Array.from({ length: 2 }, (_, seriesIndex) => ({
+    field: `value${seriesIndex + 1}`,
+    displayName: `销售额${seriesIndex + 1}`,
+    decimalPlaces: 0,
+    unitSuffix: 'X\nY',
+  }));
+  const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+    category: `类目-${dataIndex + 1}`,
+    value1: 10 + dataIndex,
+    value2: 20 + dataIndex,
+  }));
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: measures,
+      labelPosition: 'right',
+    },
+    rows,
+    renderTokens: tokens,
+    size,
+  });
+  const expectedIndex = Math.floor(rows.length / 2);
+  const evidence = collectActualCartesianLabels(option, size, {
+    startValue: expectedIndex,
+    endValue: expectedIndex,
+  });
+  const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
+
+  assert.equal(labels.length, 2, '两个强制换行值必须进入真实 SVG');
+  assert.equal(
+    labels.every((label) => label.labelRect.height >= 21.5 && label.paintedText.split('\n').length === 2),
+    true,
+    `11px 宋体两行标签必须保留约 22px 真实高度: ${JSON.stringify(labels)}`,
+  );
+  assert.deepEqual(overlappingLabelPairs(labels), [], '强制换行后的两个 right lane 不得产生约 9.9px 重叠');
+});
+
 function explicitRightMultiSeriesOption(seriesCount, size) {
   const measures = Array.from({ length: seriesCount }, (_, seriesIndex) => ({
     field: `value${seriesIndex + 1}`,

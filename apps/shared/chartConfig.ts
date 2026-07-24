@@ -4,6 +4,7 @@ import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } fro
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
 export type ChartMeasure = {
+  id?: string;
   field: string;
   displayName?: string;
   aggregation?: string;
@@ -417,6 +418,12 @@ function categoryLabel(row: Record<string, unknown>, fields: string[]): string {
 
 function measureLabel(measure: ChartMeasure): string {
   return String(measure.displayName || measure.field || '').trim();
+}
+
+function measureSeriesId(measure: ChartMeasure): string {
+  const identity = String(measure.id || '').trim()
+    || [measure.field, measure.aggregation || '', measure.metricKind || 'value'].join(':');
+  return `measure:${identity}`;
 }
 
 function normalizedUnitText(unit: unknown, unitSuffix?: string): string {
@@ -922,6 +929,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     const barGlow = visibleEffectColor(barToken?.glow);
     const lineGlow = visibleEffectColor(lineToken?.glow);
     return {
+      id: measureSeriesId(measure),
       name: measureLabel(measure),
       type,
       __dashboardCartesianLabelsRequired: labelVisible,

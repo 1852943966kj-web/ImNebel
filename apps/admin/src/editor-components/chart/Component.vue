@@ -28,7 +28,6 @@
         :table-pagination="{ pageSize: 50, size: 'small' }"
         :table-scroll="{ x: 'max-content', y: 240 }"
         :presentation="runtimePresentation"
-        :render-key="renderKey"
         @chart-click="handleRuntimeChartClick"
         @retry="fetchData"
       />
@@ -72,7 +71,6 @@ const props = withDefaults(defineProps<{
 });
 const store = useDashboardEditorStore();
 const engine = useDatasetEngine();
-const renderKey = ref(0);
 const rawChartData = ref<any[]>([]);
 const chartResult = ref<ChartDataResult | null>(null);
 const dataLoading = ref(false);
@@ -622,7 +620,6 @@ onMounted(() => {
   if (hasData.value && !(props.element as any).previewPending && !useInitialPreviewData()) fetchData();
 });
 
-watch(rawChartData, () => { renderKey.value++; });
 watch(previewRows, () => {
   if (hasData.value && previewRows.value) useInitialPreviewData();
 });
