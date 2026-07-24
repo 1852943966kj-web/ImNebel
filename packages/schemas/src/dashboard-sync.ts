@@ -433,6 +433,11 @@ const DASHBOARD_CHART_VISUAL_OVERRIDE_KEYS = new Set([
   "lineSmooth",
 ]);
 
+const DASHBOARD_CHART_LABEL_OVERRIDE_KEYS = new Set([
+  "visible",
+  "position",
+]);
+
 const DASHBOARD_CHART_QUERY_SHAPE_KEYS = new Set([
   "analysisTableId",
   "analysisStepId",
@@ -462,6 +467,40 @@ const DASHBOARD_CHART_QUERY_SHAPE_KEYS = new Set([
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function containsDashboardQueryShape(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsDashboardQueryShape);
+  if (!isPlainRecord(value)) return false;
+  return Object.entries(value).some(([key, child]) =>
+    DASHBOARD_CHART_QUERY_SHAPE_KEYS.has(key) || containsDashboardQueryShape(child),
+  );
+}
+
+export function normalizeStoredDashboardChartOverrides(input: unknown): unknown {
+  if (!isPlainRecord(input)) return input;
+  const output = structuredClone(input);
+  if (!isPlainRecord(output.visual)) return output;
+
+  output.visual = Object.fromEntries(
+    Object.entries(output.visual).flatMap(([key, value]) => {
+      const supported = DASHBOARD_CHART_VISUAL_OVERRIDE_KEYS.has(key);
+      const queryShaped = DASHBOARD_CHART_QUERY_SHAPE_KEYS.has(key)
+        || containsDashboardQueryShape(value);
+      if (!supported && !queryShaped) return [];
+      if (key !== "label" || !isPlainRecord(value)) return [[key, value]];
+
+      const label = Object.fromEntries(
+        Object.entries(value).filter(([labelKey, labelValue]) =>
+          DASHBOARD_CHART_LABEL_OVERRIDE_KEYS.has(labelKey)
+          || DASHBOARD_CHART_QUERY_SHAPE_KEYS.has(labelKey)
+          || containsDashboardQueryShape(labelValue),
+        ),
+      );
+      return [[key, label]];
+    }),
+  );
+  return output;
 }
 
 function chartOverrideDiagnostic(

@@ -250,6 +250,44 @@ assert.deepEqual(
   ['visual.series.sales.aggregation'],
 );
 
+const normalizedStoredOverrides = contract.normalizeStoredDashboardChartOverrides({
+  themeRole: 'panel',
+  layoutVariant: 'business',
+  layoutSlot: 'staff',
+  visual: {
+    label: { density: 'auto', visible: true },
+    showLabel: true,
+    themeRole: 'panel',
+    labelDensity: 'auto',
+  },
+});
+assert.deepEqual(normalizedStoredOverrides, {
+  themeRole: 'panel',
+  layoutVariant: 'business',
+  layoutSlot: 'staff',
+  visual: {
+    label: { visible: true },
+    showLabel: true,
+    themeRole: 'panel',
+  },
+}, 'stored chart overrides must retain supported label state and discard retired presentation fields');
+assert.deepEqual(
+  contract.validateDashboardChartOverrides(normalizedStoredOverrides),
+  { valid: true, diagnostics: [] },
+  'stored override normalization must produce a publishable canonical override',
+);
+
+const normalizedUnsafeOverrides = contract.normalizeStoredDashboardChartOverrides({
+  visual: {
+    legacyDisplay: { aggregation: 'AVG' },
+  },
+});
+assert.equal(
+  contract.validateDashboardChartOverrides(normalizedUnsafeOverrides).valid,
+  false,
+  'compatibility normalization must not hide nested query-shape overrides',
+);
+
 const normalizedLayoutOverrides = themeContract.normalizeDashboardVisualOverrides({
   layoutVariant: 'business',
   layoutSlot: 'store',

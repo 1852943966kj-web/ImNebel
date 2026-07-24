@@ -432,6 +432,52 @@ describe('DashboardResolutionService', () => {
     });
   });
 
+  it('normalizes retired stored presentation fields without weakening override validation', async () => {
+    const { service } = createService({
+      analysis: {
+        id: 'analysis1',
+        datasetId: 'dataset1',
+        flowConfig: {
+          flowVersion: 2,
+          nodes: [
+            { nodeId: 'source1', nodeType: 'source', outputNodeId: 'source_out', config: { fields: ['region', 'sales'] } },
+            { nodeId: 'chart1', nodeType: 'chart', inputNodeId: 'source_out', config: { chartType: 'bar', xField: ['region'], yFields: [{ field: 'sales' }] } },
+          ],
+        },
+      },
+    });
+
+    const result = await service.resolveComponent(
+      { dashboardId: 'd1', componentId: 'c1', analysisTableId: 'analysis1', analysisStepId: 'chart1' },
+      {
+        dashboardOverrides: {
+          themeRole: 'panel',
+          layoutVariant: 'business',
+          layoutSlot: 'staff',
+          visual: {
+            label: { density: 'auto', visible: true },
+            showLabel: true,
+            themeRole: 'panel',
+            labelDensity: 'auto',
+          },
+        },
+      },
+      {} as never,
+    );
+
+    expect(result.status).toBe('ready');
+    expect(result.definition.dashboardOverrides).toEqual({
+      themeRole: 'panel',
+      layoutVariant: 'business',
+      layoutSlot: 'staff',
+      visual: {
+        label: { visible: true },
+        showLabel: true,
+        themeRole: 'panel',
+      },
+    });
+  });
+
   it('rejects legacy dashboardVisualOverrides that try to change query semantics', async () => {
     const { service } = createService({
       analysis: {

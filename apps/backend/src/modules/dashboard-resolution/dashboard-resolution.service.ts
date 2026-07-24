@@ -5,6 +5,7 @@ import {
   mergeResolvedDefinition,
   migrateLegacyChartConfigToSpec,
   normalizeAnalysisChartDefinition,
+  normalizeStoredDashboardChartOverrides,
   validateDashboardChartOverrides,
   validateChartSpec,
 } from '@sanqingqi/schemas';
@@ -34,7 +35,9 @@ export class DashboardResolutionService {
     if (!sourceRefResult.sourceRef) {
       return this.failure(binding, previous, sourceRefResult.code, sourceRefResult.missingFields);
     }
-    const dashboardOverridesInput = this.dashboardChartOverridesInput(binding, dashboardOwned);
+    const dashboardOverridesInput = normalizeStoredDashboardChartOverrides(
+      this.dashboardChartOverridesInput(binding, dashboardOwned),
+    );
     const overrideValidation = validateDashboardChartOverrides(dashboardOverridesInput);
     if (!overrideValidation.valid) {
       return this.failure(

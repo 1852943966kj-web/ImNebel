@@ -180,6 +180,80 @@ function createAtomicServiceHarness(options: { versionSaveError?: Error } = {}) 
 }
 
 describe('DashboardService config normalization', () => {
+  it('removes retired stored chart presentation fields while preserving supported overrides', () => {
+    const service = createService() as any;
+
+    const normalized = service.normalizeConfig({
+      components: [{
+        id: 'chart1',
+        componentCode: 'chart_1',
+        viewConfig: {
+          dashboardOverrides: {
+            themeRole: 'panel',
+            layoutVariant: 'business',
+            layoutSlot: 'staff',
+            visual: {
+              label: { density: 'auto', visible: true },
+              showLabel: true,
+              themeRole: 'panel',
+              labelDensity: 'auto',
+            },
+          },
+        },
+      }],
+      filters: [],
+      layout: [{ componentCode: 'chart_1' }],
+      interactions: [],
+      drilldowns: [],
+    });
+
+    expect(normalized.components[0].viewConfig.dashboardOverrides).toEqual({
+      themeRole: 'panel',
+      layoutVariant: 'business',
+      layoutSlot: 'staff',
+      visual: {
+        label: { visible: true },
+        showLabel: true,
+        themeRole: 'panel',
+      },
+    });
+  });
+
+  it('returns normalized resolved overrides instead of restoring a retired persisted copy', () => {
+    const service = createService() as any;
+
+    const resolved = service.resolvedViewConfig(
+      {
+        analysisTableId: 'analysis1',
+        analysisStepId: 'chart1',
+        chartType: 'bar',
+        xField: ['month'],
+        yFields: [{ field: 'sales', aggregation: 'SUM' }],
+        analysisFilters: [],
+        dashboardOverrides: {
+          themeRole: 'panel',
+          visual: { label: { visible: true }, showLabel: true },
+        },
+      },
+      {
+        dashboardOverrides: {
+          themeRole: 'panel',
+          visual: {
+            label: { density: 'auto', visible: true },
+            showLabel: true,
+            labelDensity: 'auto',
+          },
+        },
+      },
+      { status: 'ready', projection: { outputFields: ['month', 'sales'] } },
+    );
+
+    expect(resolved.dashboardOverrides).toEqual({
+      themeRole: 'panel',
+      visual: { label: { visible: true }, showLabel: true },
+    });
+  });
+
   it('ignores dashboard-owned sort overrides when refreshing analysis definitions', () => {
     const service = createService() as any;
 

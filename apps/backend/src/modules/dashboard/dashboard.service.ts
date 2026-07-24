@@ -13,6 +13,7 @@ import {
   buildChartDataResult,
   DEFAULT_NEW_DASHBOARD_THEME_ID,
   normalizeDashboardCanvasStyleForLayout,
+  normalizeStoredDashboardChartOverrides,
   stableFingerprint,
 } from '@sanqingqi/schemas';
 import type {
@@ -407,8 +408,13 @@ export class DashboardService {
       analysisDefinitionFingerprint: this.stablePreviewValue(definition),
       analysisSyncError: result?.issue ?? undefined,
     };
-    for (const key of ['clickLinkage', 'drilldown', 'titleOverride', 'dashboardOverrides', 'dashboardFilterBindings', 'dashboardVisualOverrides']) {
+    for (const key of ['clickLinkage', 'drilldown', 'titleOverride', 'dashboardFilterBindings', 'dashboardVisualOverrides']) {
       if (previous?.[key] !== undefined) next[key] = previous[key];
+    }
+    if (result?.status === 'ready' && definition.dashboardOverrides !== undefined) {
+      next.dashboardOverrides = normalizeStoredDashboardChartOverrides(definition.dashboardOverrides);
+    } else if (previous?.dashboardOverrides !== undefined) {
+      next.dashboardOverrides = normalizeStoredDashboardChartOverrides(previous.dashboardOverrides);
     }
     if (Number(previous?.metricCardSchemaVersion) === 2 && previous?.metricCardLayout) {
       next.metricCardLayout = previous.metricCardLayout;
@@ -1663,7 +1669,7 @@ export class DashboardService {
 
     const candidate = raw as Partial<DashboardConfig>;
     const components = (Array.isArray(candidate.components) ? candidate.components : fallback.components)
-      .map((component) => this.stripTemplatePreviewState(component) as Record<string, unknown>);
+      .map((component) => this.normalizeStoredComponent(component));
     const pageState = this.normalizePagesFromConfig(candidate.pages, components, candidate.currentPageId);
     const templateOrigin = this.normalizeTemplateOrigin(candidate.templateOrigin, false);
     const canvasStyle = normalizeDashboardCanvasStyleForLayout(
@@ -1690,7 +1696,7 @@ export class DashboardService {
 
   private normalizeConfig(payload: SaveDashboardConfigDto): DashboardConfig {
     const components = (payload.components ?? [])
-      .map((component) => this.stripTemplatePreviewState(component) as Record<string, unknown>);
+      .map((component) => this.normalizeStoredComponent(component));
     const pageState = this.normalizePagesFromConfig(
       (payload as any).pages,
       components,
@@ -1722,6 +1728,20 @@ export class DashboardService {
     return Object.fromEntries(Object.entries(value as Record<string, unknown>)
       .filter(([key]) => !forbiddenKeys.has(key))
       .map(([key, child]) => [key, this.stripTemplatePreviewState(child)]));
+  }
+
+  private normalizeStoredComponent(value: unknown): Record<string, unknown> {
+    const component = this.stripTemplatePreviewState(value) as Record<string, unknown>;
+    if (!component || typeof component !== 'object' || Array.isArray(component)) return {};
+    const currentViewConfig = component.viewConfig;
+    if (!currentViewConfig || typeof currentViewConfig !== 'object' || Array.isArray(currentViewConfig)) {
+      return component;
+    }
+    const viewConfig = { ...currentViewConfig } as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(viewConfig, 'dashboardOverrides')) {
+      viewConfig.dashboardOverrides = normalizeStoredDashboardChartOverrides(viewConfig.dashboardOverrides);
+    }
+    return { ...component, viewConfig };
   }
 
   private normalizeTemplateOrigin(raw: unknown, strict: boolean): DashboardTemplateOrigin | undefined {
