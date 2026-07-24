@@ -168,11 +168,20 @@ assert.doesNotMatch(
   'Portal Final QA 不得把持续版本轮询期间的 networkidle 当作业务就绪条件',
 );
 assert.match(finalVisualQaScript, /waitForChart\(portalPage\)/, 'Portal Final QA 必须以真实图表出现作为业务就绪条件');
-assert.match(finalVisualQaScript, /consoleWarnings/, 'Final QA 必须记录控制台 warning 证据');
 assert.match(
   finalVisualQaScript,
-  /message\.type\(\)\s*===\s*['"]warning['"]/,
-  'Final QA 必须采集 console.warn，不能只记录 console.error',
+  /if\s*\(\s*message\.type\(\)\s*===\s*['"]error['"]\s*\)\s*evidence\.consoleErrors\.push\(\s*message\.text\(\)\s*\)/,
+  'Final QA 必须把 console.error 写入 consoleErrors 证据',
+);
+assert.match(
+  finalVisualQaScript,
+  /if\s*\(\s*message\.type\(\)\s*===\s*['"]warning['"]\s*\)\s*evidence\.consoleWarnings\.push\(\s*message\.text\(\)\s*\)/,
+  'Final QA 必须把 console.warn 写入 consoleWarnings 证据',
+);
+assert.match(
+  finalVisualQaScript,
+  /evidence\.failedApiResponses\.push\(\s*\{\s*status:\s*response\.status\(\),\s*url:\s*response\.url\(\)\s*\}\s*\)/,
+  'Final QA 必须把失败 API 响应写入 failedApiResponses 证据',
 );
 assert.match(
   finalVisualQaScript,
@@ -186,6 +195,11 @@ assert.match(
 );
 assert.match(
   finalVisualQaScript,
+  /assert\.deepEqual\(pageEvidence\.failedApiResponses,\s*\[\]/,
+  'Final QA 输出 ok:true 前必须拒绝任何失败 API 响应',
+);
+assert.match(
+  finalVisualQaScript,
   /const\s+samplingCanvas\s*=\s*document\.createElement\(['"]canvas['"]\)/,
   'Final QA 必须在独立的高频读取 canvas 上采样，不能直接反复读取 ECharts canvas',
 );
@@ -193,6 +207,11 @@ assert.match(
   finalVisualQaScript,
   /samplingContext\?\.drawImage\(canvas,\s*0,\s*0\)/,
   'Final QA 像素采样前必须把 ECharts canvas 绘制到独立读取面',
+);
+assert.match(
+  finalVisualQaScript,
+  /samplingCanvas\.getContext\(\s*['"]2d['"],\s*\{\s*willReadFrequently:\s*true\s*\}\s*\)/,
+  'Final QA 高频像素读取 context 必须显式启用 willReadFrequently',
 );
 assert.match(finalVisualQaScript, /geometry\.collectSeriesGeometry\(/, 'Final QA 必须从真实 series model 采集数据项几何');
 assert.match(finalVisualQaScript, /geometry\.validateChartGeometry\(/, 'Final QA 必须执行共享几何断言');
