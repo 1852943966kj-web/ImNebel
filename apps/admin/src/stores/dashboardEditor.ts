@@ -547,21 +547,29 @@ export const useDashboardEditorStore = defineStore('dashboardEditor', () => {
       || comp.sizeX !== start.sizeX
       || comp.sizeY !== start.sizeY;
     if (!changed) return false;
-    const viewConfig = comp.viewConfig;
-    if (viewConfig) {
-      const visualOverrides = viewConfig.dashboardVisualOverrides || {};
-      const dashboardOverrides = viewConfig.dashboardOverrides || {};
-      if (visualOverrides.layoutSlot || dashboardOverrides.layoutSlot) {
-        viewConfig.dashboardVisualOverrides = {
-          ...visualOverrides,
-          layoutGeometryCustomized: true,
-        };
-        viewConfig.dashboardOverrides = {
-          ...dashboardOverrides,
-          layoutGeometryCustomized: true,
-        };
-      }
-    }
+    const viewConfig = comp.viewConfig || ({} as NonNullable<EditorComponent['viewConfig']>);
+    if (!comp.viewConfig) comp.viewConfig = viewConfig;
+    const visualOverrides = viewConfig.dashboardVisualOverrides || {};
+    const dashboardOverrides = viewConfig.dashboardOverrides || {};
+    const layoutMode = canvasStyle.value.layoutMode === 'business' ? 'business' : 'commandScreen';
+    const geometry = { x: comp.x, y: comp.y, sizeX: comp.sizeX, sizeY: comp.sizeY };
+    const layoutGeometries = {
+      ...(visualOverrides.layoutGeometries || {}),
+      ...(dashboardOverrides.layoutGeometries || {}),
+      [layoutMode]: geometry,
+    };
+    viewConfig.dashboardVisualOverrides = {
+      ...visualOverrides,
+      layoutVariant: layoutMode,
+      layoutGeometryCustomized: true,
+      layoutGeometries,
+    };
+    viewConfig.dashboardOverrides = {
+      ...dashboardOverrides,
+      layoutVariant: layoutMode,
+      layoutGeometryCustomized: true,
+      layoutGeometries,
+    };
     recordSnapshot();
     return true;
   }

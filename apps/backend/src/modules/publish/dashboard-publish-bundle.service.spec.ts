@@ -5,6 +5,7 @@ import {
   dashboardThemeRuntimeFingerprint,
   stableFingerprint,
 } from '@sanqingqi/schemas';
+import { DashboardResolutionService } from '../dashboard-resolution/dashboard-resolution.service';
 
 function createRepository(items: any[] = []) {
   const matchesWhere = (item: any, where: any) =>
@@ -31,6 +32,7 @@ function createRepository(items: any[] = []) {
       }
       return payload;
     }),
+    delete: jest.fn(async () => ({ affected: 1 })),
   };
 }
 
@@ -38,6 +40,7 @@ describe('DashboardPublishBundleService', () => {
   function createService(options: {
     invalidDefinition?: boolean;
     revisionContexts?: Array<Record<string, any>>;
+    realResolution?: boolean;
   } = {}) {
     const dashboardRepository = createRepository([{ id: 'dash1' }]);
     const dashboardVersionRepository = createRepository([
@@ -60,9 +63,20 @@ describe('DashboardPublishBundleService', () => {
                 analysisStepId: 'chart1',
                 inputNodeId: 'source_out',
                 titleOverride: 'Dashboard title',
-                dashboardVisualOverrides: { barRadius: 6, component: { borderWidth: 4 } },
+                dashboardVisualOverrides: {
+                  barRadius: 6,
+                  component: { borderWidth: 4 },
+                  layoutVariant: 'business',
+                  layoutSlot: 'legacy-store',
+                },
                 dashboardOverrides: {
                   themeRole: 'hero',
+                  layoutVariant: 'business',
+                  layoutSlot: 'store',
+                  layoutGeometryCustomized: true,
+                  layoutGeometries: {
+                    business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+                  },
                   visual: { label: { visible: true } },
                 },
                 metricCardLayout: 'equal-pair',
@@ -131,7 +145,7 @@ describe('DashboardPublishBundleService', () => {
         { nodeId: 'chart1', nodeType: 'chart', inputNodeId: 'source_out' },
       ],
     };
-    const dashboardResolutionService = {
+    const mockedDashboardResolutionService = {
       resolveComponent: jest.fn(async (_context: any, _dashboardOwnedState: any) => {
         if (options.invalidDefinition) {
           return {
@@ -180,6 +194,38 @@ describe('DashboardPublishBundleService', () => {
         };
       }),
     };
+    const dashboardResolutionService = options.realResolution
+      ? new DashboardResolutionService(
+          createRepository([
+            {
+              id: 'analysis1',
+              datasetId: 'dataset1',
+              updatedAt: new Date('2026-07-24T00:00:00.000Z'),
+              flowConfig: {
+                flowVersion: 2,
+                nodes: [
+                  { nodeId: 'source1', nodeType: 'source', outputNodeId: 'source_out', config: { fields: ['month', 'sales', 'region', 'store_name'] } },
+                  { nodeId: 'chart1', nodeType: 'chart', inputNodeId: 'source_out', config: { chartType: 'bar', xField: ['month'], yFields: [{ field: 'sales', aggregation: 'SUM' }] } },
+                ],
+              },
+            },
+            {
+              id: 'analysis2',
+              datasetId: 'dataset2',
+              updatedAt: new Date('2026-07-24T00:00:00.000Z'),
+              flowConfig: {
+                flowVersion: 2,
+                nodes: [
+                  { nodeId: 'source2', nodeType: 'source', outputNodeId: 'target_out', config: { fields: ['shop_name', 'stock'] } },
+                  { nodeId: 'chart2', nodeType: 'chart', inputNodeId: 'target_out', config: { chartType: 'bar', xField: ['shop_name'], yFields: [{ field: 'stock', aggregation: 'SUM' }] } },
+                ],
+              },
+            },
+          ]) as never,
+          resolutionRepository as never,
+          createRepository([]) as never,
+        )
+      : mockedDashboardResolutionService;
     const revisionContext = {
       dashboardId: 'dash1',
       dashboardConfigRevision: '6',
@@ -301,6 +347,12 @@ describe('DashboardPublishBundleService', () => {
       queryPlanSnapshot: { fingerprint: expect.any(String) },
       dashboardOverrides: {
         themeRole: 'hero',
+        layoutVariant: 'business',
+        layoutSlot: 'store',
+        layoutGeometryCustomized: true,
+        layoutGeometries: {
+          business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+        },
         visual: { label: { visible: true } },
       },
       dataRevision: '3',
@@ -354,6 +406,27 @@ describe('DashboardPublishBundleService', () => {
     expect(resolvedComponent.queryPlan.sort).toEqual({ field: 'sales', direction: 'desc' });
     expect(resolvedComponent.chartSpec.version).toBe(2);
     expect(resolvedComponent.queryPlan.fingerprint).toBeTruthy();
+  });
+
+  it('publishes a real resolved chart without leaking legacy layout metadata into visual overrides', async () => {
+    const { service } = createService({ realResolution: true });
+
+    const candidate = await service.buildCandidate('dash1');
+
+    expect(candidate.components.chart1.dashboardOverrides).toEqual({
+      titleOverride: 'Dashboard title',
+      themeRole: 'hero',
+      layoutVariant: 'business',
+      layoutSlot: 'store',
+      layoutGeometryCustomized: true,
+      layoutGeometries: {
+        business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+      },
+      visual: {
+        label: { visible: true },
+        bar: { radius: 6 },
+      },
+    });
   });
 
   it('rejects an unexpected config revision before reading or resolving the dashboard config', async () => {

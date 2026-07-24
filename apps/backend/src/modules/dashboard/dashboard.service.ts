@@ -384,7 +384,7 @@ export class DashboardService {
 
   private dashboardOwnedDefinitionState(viewConfig: any): Record<string, unknown> {
     const owned: Record<string, unknown> = {};
-    for (const key of ['titleOverride', 'dashboardFilterBindings', 'dashboardVisualOverrides']) {
+    for (const key of ['titleOverride', 'dashboardOverrides', 'dashboardFilterBindings', 'dashboardVisualOverrides']) {
       if (viewConfig?.[key] !== undefined) owned[key] = viewConfig[key];
     }
     if (Number(viewConfig?.metricCardSchemaVersion) === 2 && viewConfig?.metricCardLayout) {
@@ -407,7 +407,7 @@ export class DashboardService {
       analysisDefinitionFingerprint: this.stablePreviewValue(definition),
       analysisSyncError: result?.issue ?? undefined,
     };
-    for (const key of ['clickLinkage', 'drilldown', 'titleOverride', 'dashboardFilterBindings', 'dashboardVisualOverrides']) {
+    for (const key of ['clickLinkage', 'drilldown', 'titleOverride', 'dashboardOverrides', 'dashboardFilterBindings', 'dashboardVisualOverrides']) {
       if (previous?.[key] !== undefined) next[key] = previous[key];
     }
     if (Number(previous?.metricCardSchemaVersion) === 2 && previous?.metricCardLayout) {

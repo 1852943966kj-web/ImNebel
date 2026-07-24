@@ -254,11 +254,19 @@ const normalizedLayoutOverrides = themeContract.normalizeDashboardVisualOverride
   layoutVariant: 'business',
   layoutSlot: 'store',
   layoutGeometryCustomized: true,
+  layoutGeometries: {
+    business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+    commandScreen: { x: 28, y: 0, sizeX: 38, sizeY: 16 },
+  },
 });
 assert.deepEqual(normalizedLayoutOverrides, {
   layoutVariant: 'business',
   layoutSlot: 'store',
   layoutGeometryCustomized: true,
+  layoutGeometries: {
+    business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+    commandScreen: { x: 28, y: 0, sizeX: 38, sizeY: 16 },
+  },
 }, 'layout geometry ownership must survive visual override normalization');
 
 const invalidLayoutNormalization = themeContract.normalizeDashboardVisualOverrides({
@@ -276,6 +284,10 @@ const validLayoutOverrides = contract.validateDashboardChartOverrides({
   layoutVariant: 'commandScreen',
   layoutSlot: 'category',
   layoutGeometryCustomized: true,
+  layoutGeometries: {
+    business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+    commandScreen: { x: 28, y: 0, sizeX: 38, sizeY: 16 },
+  },
 });
 assert.deepEqual(validLayoutOverrides, { valid: true, diagnostics: [] });
 
@@ -292,6 +304,25 @@ assert.deepEqual(
     ['DASHBOARD_OVERRIDE_INVALID_VALUE', 'layoutSlot'],
     ['DASHBOARD_OVERRIDE_INVALID_VALUE', 'layoutGeometryCustomized'],
   ],
+);
+
+const invalidLayoutGeometryOverrides = contract.validateDashboardChartOverrides({
+  layoutGeometries: {
+    business: { x: '2', y: 3, sizeX: 40, sizeY: 18 },
+  },
+});
+assert.equal(invalidLayoutGeometryOverrides.valid, false);
+assert.deepEqual(
+  invalidLayoutGeometryOverrides.diagnostics.map((item) => item.path),
+  ['layoutGeometries.business'],
+  'canonical layout geometry must use finite numeric fields without coercion',
+);
+assert.equal(
+  Object.hasOwn(themeContract.normalizeDashboardVisualOverrides({
+    layoutGeometries: { business: { x: '2', y: 3, sizeX: 40, sizeY: 18 } },
+  }), 'layoutGeometries'),
+  false,
+  'legacy layout geometry normalization must drop non-numeric rectangles',
 );
 
 const longFingerprint = contract.stableFingerprint({

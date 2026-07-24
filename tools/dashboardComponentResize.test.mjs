@@ -25,6 +25,7 @@ try {
     bindPointerTransformListeners,
     bindScreenGeometryTracking,
     createAnimationFrameCommitter,
+    createTransformFinisher,
     resizeComponentRect,
     resolvePendingComponentScreenRect,
     resolveResizePreviewPlacement,
@@ -136,6 +137,17 @@ try {
   committer.dispose();
   assert.equal(frameQueue.size, 0, 'unmount must cancel the pending frame');
   assert.deepEqual(frameCommits, ['latest', 'mouseup-final']);
+
+  const finishEvents = [];
+  const finishTransform = createTransformFinisher({
+    flush: () => finishEvents.push('flush'),
+    clearGuide: () => finishEvents.push('guide'),
+    cleanup: () => finishEvents.push('cleanup'),
+    finish: () => finishEvents.push('finish'),
+  });
+  assert.equal(finishTransform(), true);
+  assert.equal(finishTransform(), false, 'mouseup and unmount must not finish one transform twice');
+  assert.deepEqual(finishEvents, ['flush', 'guide', 'cleanup', 'finish']);
 
   const pointerListeners = new Map();
   const removedPointerTypes = [];
@@ -308,8 +320,14 @@ try {
   assert.match(editorComponentSource, /componentScreenRect/, 'overlay geometry must be stored as reactive screen state after DOM updates');
   assert.match(editorComponentSource, /measuredComponentRect/, 'pending geometry must use the logical rect captured with the latest screen measurement');
   assert.match(editorComponentSource, /bindScreenGeometryTracking/, 'scroll, resize and element measurement lifecycle must share one cleanup path');
-  assert.match(editorComponentSource, /resizePreviewElement[\s\S]*resolveResizePreviewPlacement/, 'preview placement must use its measured screen size and the pending host rect');
+  assert.doesNotMatch(editorComponentSource, /resizePreviewElement/, 'preview placement must use a stable size without a forced layout read');
+  assert.match(editorComponentSource, /previewSize:\s*RESIZE_PREVIEW_SIZE/, 'preview placement must use the stable preview dimensions');
   assert.doesNotMatch(editorComponentSource, /resize-size-preview--inside/, 'preview fallback must not cover chart content');
+  assert.match(editorComponentSource, /<button[\s\S]*class="resize-handle"/, 'resize handles must be keyboard-focusable buttons');
+  assert.match(editorComponentSource, /:aria-label="resizeHandleAriaLabel\(direction\)"/, 'each resize handle must expose its direction');
+  assert.match(editorComponentSource, /@keydown="handleResizeKeydown\(\$event, direction\)"/, 'resize handles must support keyboard resizing');
+  assert.match(editorComponentSource, /function finishActiveTransform/, 'mouseup and unmount must share one idempotent transform finish path');
+  assert.match(editorComponentSource, /onBeforeUnmount\(\(\) => \{[\s\S]*finishActiveTransform\(\)[\s\S]*resizeCommitter\.dispose\(\)/, 'unmount must flush and finish the active transform before disposing frames');
   assert.match(editorComponentSource, /transformStart/, 'pointer transforms must publish their starting rectangle');
   assert.match(editorComponentSource, /transformEnd/, 'pointer transforms must publish their final rectangle');
   assert.match(dashboardEditorSource, /handleComponentTransformStart/, 'the editor view must retain each transform start');

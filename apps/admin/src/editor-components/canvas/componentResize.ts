@@ -340,6 +340,24 @@ export function createAnimationFrameCommitter<T>(input: {
   };
 }
 
+export function createTransformFinisher(input: {
+  flush?: () => void;
+  clearGuide: () => void;
+  cleanup: () => void;
+  finish: () => void;
+}): () => boolean {
+  let finished = false;
+  return () => {
+    if (finished) return false;
+    finished = true;
+    input.flush?.();
+    input.clearGuide();
+    input.cleanup();
+    input.finish();
+    return true;
+  };
+}
+
 type PointerTransformTarget = {
   addEventListener: (type: 'mousemove' | 'mouseup', listener: (event: MouseEvent) => void) => void;
   removeEventListener: (type: 'mousemove' | 'mouseup', listener: (event: MouseEvent) => void) => void;

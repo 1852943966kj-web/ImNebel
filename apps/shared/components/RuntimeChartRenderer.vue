@@ -52,10 +52,10 @@
 
             <v-chart
               v-if="hasChartData"
+              ref="chartRef"
               :key="renderKey"
               class="runtime-chart-echarts"
               :option="chartOption"
-              autoresize
               @click="handleChartClick"
               @datazoom="handleCategoryDataZoom"
             />
@@ -193,6 +193,7 @@ const emit = defineEmits<{
 }>();
 const tokens = computed(() => props.theme.tokens);
 const plotRef = ref<HTMLElement | null>(null);
+const chartRef = ref<InstanceType<typeof VChart> | null>(null);
 const observedPlotSize = ref<{ width: number; height: number } | null>(null);
 const categoryWindowState = ref<CategoryWindowState | null>(null);
 let plotResizeObserver: ResizeObserver | null = null;
@@ -223,6 +224,7 @@ function schedulePlotResize(width: number, height: number) {
     const measured = observedPlotSize.value;
     if (measured?.width === next.width && measured.height === next.height) return;
     observedPlotSize.value = next;
+    chartRef.value?.resize({ width: next.width, height: next.height });
   });
 }
 

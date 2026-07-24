@@ -227,6 +227,48 @@ verifyRegression('setCanvasStyle 必须原子同步主题真源', () => {
   assert.equal(synchronized.themeSnapshot.id, 'business-mist-light');
 });
 
+verifyRegression('每种布局必须恢复自己的自定义组件几何', () => {
+  const adaptive = createBusinessStore([createChartComponent()]);
+  let component = adaptive.componentData.find((item) => item.id === 'chart-1');
+  const businessStart = { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY };
+  adaptive.updateComponentPosition('chart-1', { x: 3, y: 11, sizeX: 40, sizeY: 17 });
+  adaptive.commitComponentTransform('chart-1', businessStart);
+  component = adaptive.componentData.find((item) => item.id === 'chart-1');
+  assert.deepEqual(component.viewConfig.dashboardOverrides.layoutGeometries.business, {
+    x: 3, y: 11, sizeX: 40, sizeY: 17,
+  });
+
+  adaptive.setLayoutMode('commandScreen');
+  component = adaptive.componentData.find((item) => item.id === 'chart-1');
+  const commandStart = { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY };
+  adaptive.updateComponentPosition('chart-1', { x: 30, y: 2, sizeX: 32, sizeY: 14 });
+  adaptive.commitComponentTransform('chart-1', commandStart);
+  adaptive.setLayoutMode('business');
+  component = adaptive.componentData.find((item) => item.id === 'chart-1');
+  assert.deepEqual([component.x, component.y, component.sizeX, component.sizeY], [3, 11, 40, 17]);
+  adaptive.setLayoutMode('commandScreen');
+  component = adaptive.componentData.find((item) => item.id === 'chart-1');
+  assert.deepEqual([component.x, component.y, component.sizeX, component.sizeY], [30, 2, 32, 14]);
+});
+
+verifyRegression('无 layoutSlot 的组件变形也必须声明当前布局几何 ownership', () => {
+  const unmatched = createChartComponent();
+  unmatched.id = 'note-1';
+  unmatched.componentCode = 'note-1';
+  unmatched.innerType = 'text';
+  unmatched.viewConfig = { title: '运营备注', dashboardOverrides: {}, dashboardVisualOverrides: {} };
+  const adaptive = createBusinessStore([unmatched]);
+  const component = adaptive.componentData.find((item) => item.id === 'note-1');
+  const start = { x: component.x, y: component.y, sizeX: component.sizeX, sizeY: component.sizeY };
+  adaptive.updateComponentPosition('note-1', { x: 5, y: 6, sizeX: 18, sizeY: 9 });
+  adaptive.commitComponentTransform('note-1', start);
+  const changed = adaptive.componentData.find((item) => item.id === 'note-1');
+  assert.equal(changed.viewConfig.dashboardOverrides.layoutGeometryCustomized, true);
+  assert.deepEqual(changed.viewConfig.dashboardOverrides.layoutGeometries.business, {
+    x: 5, y: 6, sizeX: 18, sizeY: 9,
+  });
+});
+
 if (regressionFailures.length > 0) {
   throw new AggregateError(regressionFailures, 'dashboard layout theme state regressions');
 }

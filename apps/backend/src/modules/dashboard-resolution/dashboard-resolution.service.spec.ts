@@ -376,6 +376,62 @@ describe('DashboardResolutionService', () => {
     expect(result.status).toBe('invalidDefinition');
   });
 
+  it('promotes legacy layout metadata without leaking it into chart visual overrides', async () => {
+    const { service } = createService({
+      analysis: {
+        id: 'analysis1',
+        datasetId: 'dataset1',
+        flowConfig: {
+          flowVersion: 2,
+          nodes: [
+            { nodeId: 'source1', nodeType: 'source', outputNodeId: 'source_out', config: { fields: ['region', 'sales'] } },
+            { nodeId: 'chart1', nodeType: 'chart', inputNodeId: 'source_out', config: { chartType: 'bar', xField: ['region'], yFields: [{ field: 'sales' }] } },
+          ],
+        },
+      },
+    });
+
+    const result = await service.resolveComponent(
+      { dashboardId: 'd1', componentId: 'c1', analysisTableId: 'analysis1', analysisStepId: 'chart1' },
+      {
+        dashboardOverrides: {
+          themeRole: 'hero',
+          layoutVariant: 'commandScreen',
+          layoutSlot: 'canonical-slot',
+          layoutGeometryCustomized: true,
+          layoutGeometries: {
+            commandScreen: { x: 30, y: 2, sizeX: 34, sizeY: 14 },
+          },
+          visual: { label: { visible: true } },
+        },
+        dashboardVisualOverrides: {
+          component: { background: '#ffffff' },
+          themeRole: 'panel',
+          layoutVariant: 'business',
+          layoutSlot: 'legacy-slot',
+          layoutGeometryCustomized: false,
+          showGridLines: false,
+        },
+      },
+      {} as never,
+    );
+
+    expect(result.status).toBe('ready');
+    expect(result.definition.dashboardOverrides).toEqual({
+      themeRole: 'hero',
+      layoutVariant: 'commandScreen',
+      layoutSlot: 'canonical-slot',
+      layoutGeometryCustomized: true,
+      layoutGeometries: {
+        commandScreen: { x: 30, y: 2, sizeX: 34, sizeY: 14 },
+      },
+      visual: {
+        label: { visible: true },
+        showGridLines: false,
+      },
+    });
+  });
+
   it('rejects legacy dashboardVisualOverrides that try to change query semantics', async () => {
     const { service } = createService({
       analysis: {

@@ -29,20 +29,21 @@
       class="transform-interaction-overlay"
       :style="transformOverlayStyle"
     >
-      <div
+      <button
         v-for="direction in resizeDirections"
         :key="direction"
+        type="button"
         class="resize-handle"
         :class="`resize-handle--${direction}`"
         :data-resize-direction="direction"
         :style="resizeHandleStyle(direction)"
-        aria-hidden="true"
+        :aria-label="resizeHandleAriaLabel(direction)"
         @mousedown.stop="startResize($event, direction)"
-      />
+        @keydown="handleResizeKeydown($event, direction)"
+      ></button>
     </div>
     <output
       v-if="isResizing"
-      ref="resizePreviewElement"
       class="resize-size-preview"
       :data-placement="resizePreviewOverlay.placement"
       :style="resizePreviewOverlay.style"
@@ -67,6 +68,7 @@ import {
   bindPointerTransformListeners,
   bindScreenGeometryTracking,
   createAnimationFrameCommitter,
+  createTransformFinisher,
   resizeComponentRect,
   resolvePendingComponentScreenRect,
   resolveResizePreviewPlacement,
@@ -147,13 +149,26 @@ watch(
 const isDragging = ref(false);
 const isResizing = ref(false);
 const editorComponentElement = ref<HTMLElement | null>(null);
-const resizePreviewElement = ref<HTMLElement | null>(null);
 const componentScreenRect = ref<ScreenRect | null>(null);
 const measuredComponentRect = ref<ComponentRect | null>(null);
 const measuredScreenUnitPixels = ref(1);
 const resizePreviewRect = ref<ComponentRect | null>(null);
 const resizeDirection = ref<ResizeDirection>("se");
 const resizeDirections: ResizeDirection[] = ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se'];
+const RESIZE_PREVIEW_SIZE = { width: 90, height: 26 } as const;
+const RESIZE_DIRECTION_LABELS: Record<ResizeDirection, string> = {
+  nw: '向左上调整组件大小',
+  n: '向上调整组件高度',
+  ne: '向右上调整组件大小',
+  w: '向左调整组件宽度',
+  e: '向右调整组件宽度',
+  sw: '向左下调整组件大小',
+  s: '向下调整组件高度',
+  se: '向右下调整组件大小',
+};
+function resizeHandleAriaLabel(direction: ResizeDirection) {
+  return RESIZE_DIRECTION_LABELS[direction];
+}
 const resizePreviewLabel = computed(() => {
   const rect = resizePreviewRect.value || componentRect();
   const pixelsPerUnit = props.gridSize * 2;
@@ -218,9 +233,6 @@ function resizeHandleStyle(direction: ResizeDirection) {
 }
 const resizePreviewOverlay = computed(() => {
   const host = activeComponentScreenRect.value;
-  const preview = resizePreviewElement.value?.getBoundingClientRect();
-  const width = Math.max(90, preview?.width || 0);
-  const height = Math.max(26, preview?.height || 0);
   const viewportWidth = typeof window === "undefined" ? 1920 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 1080 : window.innerHeight;
   if (!host) {
@@ -231,7 +243,7 @@ const resizePreviewOverlay = computed(() => {
   }
   const placement = resolveResizePreviewPlacement({
     hostRect: host,
-    previewSize: { width, height },
+    previewSize: RESIZE_PREVIEW_SIZE,
     viewport: { width: viewportWidth, height: viewportHeight },
     preferredDirection: resizeDirection.value,
     gap: 8,
@@ -323,6 +335,7 @@ watch(
   (active) => {
     if (active) startScreenGeometryTracking();
     else {
+      finishActiveTransform();
       stopScreenGeometryTracking();
       componentScreenRect.value = null;
       measuredComponentRect.value = null;
@@ -347,6 +360,13 @@ let dragStartY = 0;
 let dragOrigX = 0;
 let dragOrigY = 0;
 let removePointerListeners: (() => void) | null = null;
+let activeTransformFinish: (() => boolean) | null = null;
+
+function finishActiveTransform(): boolean {
+  const finish = activeTransformFinish;
+  activeTransformFinish = null;
+  return finish?.() ?? false;
+}
 
 function componentRect(): ComponentRect {
   return {
@@ -395,6 +415,8 @@ function handleMouseDown(e: MouseEvent) {
 
   if (props.element.attr?.isLock) return;
 
+  finishActiveTransform();
+
   isDragging.value = true;
   dragStartX = e.clientX;
   dragStartY = e.clientY;
@@ -419,14 +441,16 @@ function handleMouseDown(e: MouseEvent) {
     emit("updateGuide", { x: nextRect.x * pxPerUnit, y: nextRect.y * pxPerUnit });
   };
 
-  const onUp = () => {
-    isDragging.value = false;
-    emit("updateGuide", null);
-    removePointerListeners?.();
-    emit("transformEnd", { kind: "move", rect: finalRect });
-  };
+  activeTransformFinish = createTransformFinisher({
+    clearGuide: () => emit("updateGuide", null),
+    cleanup: () => removePointerListeners?.(),
+    finish: () => {
+      isDragging.value = false;
+      emit("transformEnd", { kind: "move", rect: finalRect });
+    },
+  });
 
-  listenForPointerTransform(onMove, onUp);
+  listenForPointerTransform(onMove, finishActiveTransform);
 }
 
 // ---- 缩放 ----
@@ -455,6 +479,8 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
   e.preventDefault();
   e.stopPropagation();
 
+  finishActiveTransform();
+
   resizeDirection.value = dir;
   resizeStartX = e.clientX;
   resizeStartY = e.clientY;
@@ -480,24 +506,60 @@ function startResize(e: MouseEvent, dir: ResizeDirection) {
     }));
   };
 
-  const onUp = () => {
-    resizeCommitter.flush();
-    componentScreenRect.value = activeComponentScreenRect.value;
-    measuredComponentRect.value = finalResizeRect;
-    measuredScreenUnitPixels.value = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
-    isResizing.value = false;
-    resizePreviewRect.value = null;
-    emit("updateGuide", null);
-    removePointerListeners?.();
-    emit("transformEnd", { kind: "resize", rect: finalResizeRect });
-  };
+  activeTransformFinish = createTransformFinisher({
+    flush: () => resizeCommitter.flush(),
+    clearGuide: () => emit("updateGuide", null),
+    cleanup: () => removePointerListeners?.(),
+    finish: () => {
+      componentScreenRect.value = activeComponentScreenRect.value;
+      measuredComponentRect.value = finalResizeRect;
+      measuredScreenUnitPixels.value = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
+      isResizing.value = false;
+      resizePreviewRect.value = null;
+      emit("transformEnd", { kind: "resize", rect: finalResizeRect });
+    },
+  });
 
-  listenForPointerTransform(onMove, onUp);
+  listenForPointerTransform(onMove, finishActiveTransform);
+}
+
+function handleResizeKeydown(event: KeyboardEvent, direction: ResizeDirection) {
+  if (props.element.attr?.isLock) return;
+  const unitPixels = props.gridSize * 2 * Math.max(0.1, Number(props.scale) || 1);
+  const deltaPixels = {
+    x: direction.includes('e') || direction.includes('w')
+      ? event.key === 'ArrowLeft' ? -unitPixels : event.key === 'ArrowRight' ? unitPixels : 0
+      : 0,
+    y: direction.includes('n') || direction.includes('s')
+      ? event.key === 'ArrowUp' ? -unitPixels : event.key === 'ArrowDown' ? unitPixels : 0
+      : 0,
+  };
+  if (deltaPixels.x === 0 && deltaPixels.y === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const start = componentRect();
+  const next = resizeComponentRect({
+    start,
+    direction,
+    deltaPixels,
+    gridSize: props.gridSize,
+    canvasPixels: {
+      width: Number(store.canvasStyle.width) || 1920,
+      height: Number(store.canvasStyle.height) || 1080,
+    },
+    minimumPixels: MINIMUM_COMPONENT_PIXELS,
+    scale: props.scale || 1,
+  });
+  if (next.x === start.x && next.y === start.y && next.sizeX === start.sizeX && next.sizeY === start.sizeY) return;
+  emit("transformStart", { kind: "resize", rect: start });
+  emit("updatePosition", next);
+  emit("updateGuide", null);
+  emit("transformEnd", { kind: "resize", rect: next });
 }
 
 onBeforeUnmount(() => {
+  finishActiveTransform();
   stopScreenGeometryTracking();
-  removePointerListeners?.();
   resizeCommitter.dispose();
 });
 </script>
@@ -553,7 +615,9 @@ onBeforeUnmount(() => {
 .resize-size-preview {
   position: fixed;
   z-index: 3000;
-  min-width: 74px;
+  width: 90px;
+  height: 26px;
+  box-sizing: border-box;
   padding: 3px 7px;
   border: 1px solid rgba(15, 118, 110, 0.34);
   border-radius: 3px;
@@ -574,7 +638,12 @@ onBeforeUnmount(() => {
   background: #fff;
   border: 1px solid #13a8a8;
   border-radius: 1px;
+  padding: 0;
   pointer-events: auto;
+}
+.resize-handle:focus-visible {
+  outline: 2px solid var(--dashboard-focus-ring);
+  outline-offset: 2px;
 }
 .resize-handle--nw { cursor: nw-resize; }
 .resize-handle--n { cursor: n-resize; }

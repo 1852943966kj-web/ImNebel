@@ -119,6 +119,12 @@ export type DashboardVisualOverrides = {
   layoutVariant?: DashboardLayoutMode;
   layoutSlot?: string | null;
   layoutGeometryCustomized?: boolean;
+  layoutGeometries?: Partial<Record<DashboardLayoutMode, {
+    x: number;
+    y: number;
+    sizeX: number;
+    sizeY: number;
+  }>>;
 };
 
 export type DashboardThemeRuntimeSnapshot = {
@@ -831,6 +837,34 @@ export function normalizeDashboardVisualOverrides(input: unknown): DashboardVisu
   if (source.layoutSlot === null || typeof source.layoutSlot === 'string') output.layoutSlot = source.layoutSlot as string | null;
   if (typeof source.layoutGeometryCustomized === 'boolean') {
     output.layoutGeometryCustomized = source.layoutGeometryCustomized;
+  }
+  if (source.layoutGeometries && typeof source.layoutGeometries === 'object') {
+    const layoutGeometries: NonNullable<DashboardVisualOverrides['layoutGeometries']> = {};
+    for (const mode of ['business', 'commandScreen'] as const) {
+      const geometry = (source.layoutGeometries as Record<string, unknown>)[mode];
+      if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry)) continue;
+      const rect = geometry as Record<string, unknown>;
+      const { x, y, sizeX, sizeY } = rect;
+      if (
+        typeof x === 'number'
+        && typeof y === 'number'
+        && typeof sizeX === 'number'
+        && typeof sizeY === 'number'
+        && [x, y, sizeX, sizeY].every(Number.isFinite)
+        && x >= 0
+        && y >= 0
+        && sizeX > 0
+        && sizeY > 0
+      ) {
+        layoutGeometries[mode] = {
+          x,
+          y,
+          sizeX,
+          sizeY,
+        };
+      }
+    }
+    if (Object.keys(layoutGeometries).length > 0) output.layoutGeometries = layoutGeometries;
   }
   if (source.seriesColorOverrides && typeof source.seriesColorOverrides === 'object') {
     output.seriesColorOverrides = Object.fromEntries(Object.entries(source.seriesColorOverrides as Record<string, unknown>).flatMap(([key, value]) => value === null || typeof value === 'string' ? [[key, value === null ? null : normalizeHex(value)]] : []));

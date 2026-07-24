@@ -309,26 +309,78 @@ function slotScore(component: DashboardComponentLike, slot: LayoutSlot): number 
   return semantic * 100 + rectAffinity(component, slot);
 }
 
+type LayoutGeometry = { x: number; y: number; sizeX: number; sizeY: number };
+
+function hasOwn(source: Record<string, any>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(source, key);
+}
+
+function validLayoutGeometry(value: unknown): LayoutGeometry | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const { x, y, sizeX, sizeY } = source;
+  if (
+    typeof x !== 'number'
+    || typeof y !== 'number'
+    || typeof sizeX !== 'number'
+    || typeof sizeY !== 'number'
+    || ![x, y, sizeX, sizeY].every(Number.isFinite)
+    || x < 0
+    || y < 0
+    || sizeX <= 0
+    || sizeY <= 0
+  ) return null;
+  return {
+    x,
+    y,
+    sizeX,
+    sizeY,
+  };
+}
+
+function layoutOwnership(
+  source: DashboardComponentLike,
+  layoutMode: DashboardLayoutVariantMode,
+): { geometry: LayoutGeometry | null; customized: boolean; layoutGeometries: Record<string, unknown> } {
+  const legacy = source.viewConfig?.dashboardVisualOverrides || {};
+  const canonical = source.viewConfig?.dashboardOverrides || {};
+  const legacyGeometries = legacy.layoutGeometries && typeof legacy.layoutGeometries === 'object'
+    ? legacy.layoutGeometries
+    : {};
+  const canonicalGeometries = canonical.layoutGeometries && typeof canonical.layoutGeometries === 'object'
+    ? canonical.layoutGeometries
+    : {};
+  const layoutGeometries = { ...legacyGeometries, ...canonicalGeometries };
+  const remembered = validLayoutGeometry(layoutGeometries[layoutMode]);
+  if (remembered) return { geometry: remembered, customized: true, layoutGeometries };
+
+  const layoutVariant = hasOwn(canonical, 'layoutVariant') ? canonical.layoutVariant : legacy.layoutVariant;
+  const geometryCustomized = hasOwn(canonical, 'layoutGeometryCustomized')
+    ? canonical.layoutGeometryCustomized
+    : legacy.layoutGeometryCustomized;
+  const current = validLayoutGeometry({
+    x: source.x,
+    y: source.y,
+    sizeX: source.sizeX,
+    sizeY: source.sizeY,
+  });
+  const useCurrent = Boolean(geometryCustomized && layoutVariant === layoutMode && current);
+  return {
+    geometry: useCurrent ? current : null,
+    customized: useCurrent,
+    layoutGeometries,
+  };
+}
+
 function applySlotVisuals<T extends DashboardComponentLike>(
   source: T,
   slot: LayoutSlot,
   grid: number,
   layoutMode: DashboardLayoutVariantMode,
 ): T {
-  const legacyOverrides = source.viewConfig?.dashboardVisualOverrides || {};
-  const dashboardOverrides = source.viewConfig?.dashboardOverrides || {};
-  const layoutVariant = legacyOverrides.layoutVariant || dashboardOverrides.layoutVariant;
-  const customGeometry = Boolean(
-    (legacyOverrides.layoutGeometryCustomized || dashboardOverrides.layoutGeometryCustomized)
-    && layoutVariant === layoutMode
-    && [source.x, source.y, source.sizeX, source.sizeY].every((value) => Number.isFinite(Number(value)))
-    && Number(source.x) >= 0
-    && Number(source.y) >= 0
-    && Number(source.sizeX) > 0
-    && Number(source.sizeY) > 0,
-  );
-  const [x, y, sizeX, sizeY] = customGeometry
-    ? [Number(source.x), Number(source.y), Number(source.sizeX), Number(source.sizeY)]
+  const ownership = layoutOwnership(source, layoutMode);
+  const [x, y, sizeX, sizeY] = ownership.geometry
+    ? [ownership.geometry.x, ownership.geometry.y, ownership.geometry.sizeX, ownership.geometry.sizeY]
     : slot.rect;
   const px = Math.max(1, grid) * 2;
   const next = clonePlain(source);
@@ -362,12 +414,16 @@ function applySlotVisuals<T extends DashboardComponentLike>(
     themeRole: slot.role,
     layoutVariant: layoutMode,
     layoutSlot: slot.key,
+    layoutGeometryCustomized: ownership.customized,
+    layoutGeometries: ownership.layoutGeometries,
   };
   next.viewConfig.dashboardOverrides = {
     ...restDashboardOverrides,
     themeRole: slot.role,
     layoutVariant: layoutMode,
     layoutSlot: slot.key,
+    layoutGeometryCustomized: ownership.customized,
+    layoutGeometries: ownership.layoutGeometries,
     visual: {
       ...restDashboardVisual,
       themeRole: slot.role,
@@ -391,11 +447,21 @@ function hideComponent<T extends DashboardComponentLike>(source: T): T {
 function preserveUnmatchedComponent<T extends DashboardComponentLike>(
   source: T,
   layoutMode: DashboardLayoutVariantMode,
+  grid: number,
 ): T {
   const next = clonePlain(source);
+  const ownership = layoutOwnership(source, layoutMode);
+  if (ownership.geometry) {
+    next.x = ownership.geometry.x;
+    next.y = ownership.geometry.y;
+    next.sizeX = ownership.geometry.sizeX;
+    next.sizeY = ownership.geometry.sizeY;
+  }
   next.attr = { ...(next.attr || {}), isShow: true };
   next.style = {
     ...(next.style || {}),
+    width: Number(next.sizeX) * Math.max(1, grid) * 2,
+    height: Number(next.sizeY) * Math.max(1, grid) * 2,
     backgroundColor: 'transparent',
     borderColor: 'transparent',
     boxShadow: 'none',
@@ -418,11 +484,15 @@ function preserveUnmatchedComponent<T extends DashboardComponentLike>(
     ...restVisualOverrides,
     themeRole: restVisualOverrides.themeRole || 'panel',
     layoutVariant: layoutMode,
+    layoutGeometryCustomized: ownership.customized,
+    layoutGeometries: ownership.layoutGeometries,
   };
   next.viewConfig.dashboardOverrides = {
     ...restDashboardOverrides,
     themeRole: restDashboardOverrides.themeRole || 'panel',
     layoutVariant: layoutMode,
+    layoutGeometryCustomized: ownership.customized,
+    layoutGeometries: ownership.layoutGeometries,
     visual: {
       ...restDashboardVisual,
       themeRole: restDashboardOverrides.themeRole || 'panel',
@@ -491,7 +561,7 @@ export function applyDashboardLayoutVariant<T extends DashboardComponentLike>(in
           || isPlacedOnLayoutSlot(component, oppositeSlots)
           || competesWithSelectedLayoutSlot(component, selectedSlots)
           ? hideComponent(component)
-          : preserveUnmatchedComponent(component, layoutMode)),
+          : preserveUnmatchedComponent(component, layoutMode, grid)),
   ] as T[];
   const visibleComponents = positionedComponents.filter((component) => component.attr?.isShow !== false);
   const remappedComponents = positionedComponents.map((component) =>
@@ -524,8 +594,11 @@ function selectedLayoutVariantComponents<T extends DashboardComponentLike>(
   layoutMode: DashboardLayoutVariantMode,
 ): T[] {
   return visibleDashboardLayoutComponents(components).filter((component) => {
-    const overrides = component.viewConfig?.dashboardVisualOverrides || {};
-    return overrides.layoutVariant === layoutMode && typeof overrides.layoutSlot === 'string' && overrides.layoutSlot;
+    const legacy = component.viewConfig?.dashboardVisualOverrides || {};
+    const canonical = component.viewConfig?.dashboardOverrides || {};
+    const layoutVariant = hasOwn(canonical, 'layoutVariant') ? canonical.layoutVariant : legacy.layoutVariant;
+    const layoutSlot = hasOwn(canonical, 'layoutSlot') ? canonical.layoutSlot : legacy.layoutSlot;
+    return layoutVariant === layoutMode && typeof layoutSlot === 'string' && layoutSlot;
   });
 }
 

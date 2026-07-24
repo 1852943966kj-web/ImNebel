@@ -56,6 +56,12 @@ export type DashboardChartOverrides = {
   layoutVariant?: DashboardLayoutMode;
   layoutSlot?: string | null;
   layoutGeometryCustomized?: boolean;
+  layoutGeometries?: Partial<Record<DashboardLayoutMode, {
+    x: number;
+    y: number;
+    sizeX: number;
+    sizeY: number;
+  }>>;
 };
 
 export type DashboardChartOverrideDiagnostic = {
@@ -404,6 +410,7 @@ const DASHBOARD_CHART_OVERRIDE_KEYS = new Set([
   "layoutVariant",
   "layoutSlot",
   "layoutGeometryCustomized",
+  "layoutGeometries",
 ]);
 
 const DASHBOARD_CHART_VISUAL_OVERRIDE_KEYS = new Set([
@@ -546,6 +553,37 @@ export function validateDashboardChartOverrides(
       "layoutGeometryCustomized",
       "看板布局自定义几何标记必须是布尔值",
     ));
+  }
+  if (input.layoutGeometries !== undefined) {
+    if (!isPlainRecord(input.layoutGeometries)) {
+      diagnostics.push(chartOverrideDiagnostic(
+        "DASHBOARD_OVERRIDE_INVALID_VALUE",
+        "layoutGeometries",
+        "看板布局几何映射必须是对象",
+      ));
+    } else {
+      for (const [mode, geometry] of Object.entries(input.layoutGeometries)) {
+        const path = `layoutGeometries.${mode}`;
+        const validMode = mode === "business" || mode === "commandScreen";
+        const validGeometry = isPlainRecord(geometry)
+          && typeof geometry.x === "number"
+          && typeof geometry.y === "number"
+          && typeof geometry.sizeX === "number"
+          && typeof geometry.sizeY === "number"
+          && [geometry.x, geometry.y, geometry.sizeX, geometry.sizeY].every(Number.isFinite)
+          && geometry.x >= 0
+          && geometry.y >= 0
+          && geometry.sizeX > 0
+          && geometry.sizeY > 0;
+        if (!validMode || !validGeometry) {
+          diagnostics.push(chartOverrideDiagnostic(
+            "DASHBOARD_OVERRIDE_INVALID_VALUE",
+            path,
+            "看板布局几何必须包含非负坐标和正数尺寸",
+          ));
+        }
+      }
+    }
   }
 
   const visual = input.visual;

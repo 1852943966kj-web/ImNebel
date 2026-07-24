@@ -271,8 +271,37 @@ export class DashboardResolutionService {
       : {};
     const legacyVisual = dashboardOwned.dashboardVisualOverrides ?? binding.dashboardVisualOverrides;
     if (legacyVisual !== undefined && legacyVisual !== null) {
-      if (this.isRecord(base.visual) && this.isRecord(legacyVisual)) {
-        base.visual = { ...legacyVisual, ...base.visual };
+      if (this.isRecord(legacyVisual)) {
+        const legacy = structuredClone(legacyVisual);
+        for (const key of ['titleOverride', 'themeRole', 'layoutVariant', 'layoutSlot', 'layoutGeometryCustomized', 'layoutGeometries']) {
+          if (!Object.prototype.hasOwnProperty.call(base, key) && Object.prototype.hasOwnProperty.call(legacy, key)) {
+            base[key] = legacy[key];
+          }
+          delete legacy[key];
+        }
+
+        // Component surfaces stay in dashboardVisualOverrides; they are not chart visual settings.
+        delete legacy.component;
+        delete legacy.seriesColorOverrides;
+        if (Object.prototype.hasOwnProperty.call(legacy, 'barRadius')) {
+          const legacyBar = this.isRecord(legacy.bar) ? legacy.bar : {};
+          if (!Object.prototype.hasOwnProperty.call(legacyBar, 'radius')) legacyBar.radius = legacy.barRadius;
+          legacy.bar = legacyBar;
+          delete legacy.barRadius;
+        }
+
+        if (this.isRecord(base.visual)) {
+          const canonicalVisual = base.visual;
+          const mergedVisual: Record<string, unknown> = { ...legacy, ...canonicalVisual };
+          for (const key of ['label', 'legend', 'axis', 'series', 'bar', 'line', 'table', 'metric']) {
+            if (this.isRecord(legacy[key]) && this.isRecord(canonicalVisual[key])) {
+              mergedVisual[key] = { ...legacy[key], ...canonicalVisual[key] };
+            }
+          }
+          base.visual = mergedVisual;
+        } else if (base.visual === undefined) {
+          base.visual = legacy;
+        }
       } else if (base.visual === undefined) {
         base.visual = legacyVisual;
       }

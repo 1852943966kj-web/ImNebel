@@ -198,6 +198,11 @@ describe('DashboardService config normalization', () => {
         sortField: 'gross_profit',
         sortDirection: 'asc',
         clickLinkage: { enabled: true, sourceField: 'month', targets: [] },
+        dashboardOverrides: {
+          layoutVariant: 'business',
+          layoutSlot: 'primary-chart',
+          layoutGeometryCustomized: true,
+        },
       },
       { projection: { outputFields: ['month', 'sales', 'gross_profit'] } },
     );
@@ -205,6 +210,11 @@ describe('DashboardService config normalization', () => {
     expect(resolved.sortField).toBe('sales');
     expect(resolved.sortDirection).toBe('desc');
     expect(resolved.clickLinkage).toEqual({ enabled: true, sourceField: 'month', targets: [] });
+    expect(resolved.dashboardOverrides).toEqual({
+      layoutVariant: 'business',
+      layoutSlot: 'primary-chart',
+      layoutGeometryCustomized: true,
+    });
   });
 
   it('uses frozen publish query plan sort when portal bundle components carry stale live sort fields', async () => {

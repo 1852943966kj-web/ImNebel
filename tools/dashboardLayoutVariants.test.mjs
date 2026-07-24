@@ -130,6 +130,79 @@ test('业务布局必须恢复常规业务结构，而不是继续显示大屏�
   assert.equal(shown.find((item) => item.viewConfig?.title === '销售额')?.viewConfig?.dashboardVisualOverrides?.themeRole, 'metric');
 });
 
+test('canonical 布局 ownership 必须逐字段优先于 legacy', () => {
+  const source = chart('priority-store', '区域销售额', 'bar', 2, 3, 10, 10);
+  source.viewConfig.dashboardVisualOverrides = {
+    layoutVariant: 'business',
+    layoutSlot: 'store',
+    layoutGeometryCustomized: true,
+  };
+  source.viewConfig.dashboardOverrides = {
+    layoutVariant: 'commandScreen',
+    layoutSlot: 'store',
+    layoutGeometryCustomized: false,
+  };
+
+  const result = applyDashboardLayoutVariant({
+    layoutMode: 'business',
+    components: [source],
+    canvasStyle: { grid: 10 },
+  });
+  const resolved = visible(result)[0];
+  assert.deepEqual(
+    [resolved.x, resolved.y, resolved.sizeX, resolved.sizeY],
+    [0, 9, 48, 20],
+    'canonical 明确声明非自定义时不得被 legacy true 覆盖',
+  );
+});
+
+test('布局实体化必须恢复目标布局自己的几何并保留另一布局映射', () => {
+  const source = chart('remembered-store', '店铺销售', 'bar', 50, 40, 12, 12);
+  const layoutGeometries = {
+    business: { x: 2, y: 3, sizeX: 40, sizeY: 18 },
+    commandScreen: { x: 30, y: 2, sizeX: 34, sizeY: 14 },
+  };
+  source.viewConfig.dashboardVisualOverrides = {
+    layoutVariant: 'business',
+    layoutSlot: 'store',
+    layoutGeometryCustomized: true,
+    layoutGeometries,
+  };
+  source.viewConfig.dashboardOverrides = {
+    layoutVariant: 'business',
+    layoutSlot: 'store',
+    layoutGeometryCustomized: true,
+    layoutGeometries,
+  };
+
+  const business = visible(applyDashboardLayoutVariant({
+    layoutMode: 'business', components: [source], canvasStyle: { grid: 10 },
+  }))[0];
+  const command = visible(applyDashboardLayoutVariant({
+    layoutMode: 'commandScreen', components: [source], canvasStyle: { grid: 10 },
+  }))[0];
+
+  assert.deepEqual([business.x, business.y, business.sizeX, business.sizeY], [2, 3, 40, 18]);
+  assert.deepEqual([command.x, command.y, command.sizeX, command.sizeY], [30, 2, 34, 14]);
+  assert.deepEqual(command.viewConfig.dashboardOverrides.layoutGeometries, layoutGeometries);
+});
+
+test('未匹配槽位的组件恢复布局几何时必须同步像素尺寸', () => {
+  const source = chart('generic-remembered', '会员转化分析', 'scatter', 4, 4, 24, 12);
+  source.viewConfig.dashboardOverrides = {
+    layoutGeometries: {
+      commandScreen: { x: 7, y: 8, sizeX: 20, sizeY: 11 },
+    },
+  };
+  const resolved = visible(applyDashboardLayoutVariant({
+    layoutMode: 'commandScreen',
+    components: [source],
+    canvasStyle: { grid: 10 },
+  }))[0];
+  assert.deepEqual([resolved.x, resolved.y, resolved.sizeX, resolved.sizeY], [7, 8, 20, 11]);
+  assert.deepEqual([resolved.style.width, resolved.style.height], [400, 220]);
+});
+
 test('业务布局不得把总花费组合图塞进指标卡槽或用目标仪表盘替代人员销售', () => {
   const actualBusinessOrder = [
     chart('metric-sales', '销售额', 'metricCard', 0, 0, 18, 8),
