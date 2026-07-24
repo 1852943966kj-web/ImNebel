@@ -3,13 +3,16 @@ import {
   type CategoryNavigator,
   type CategoryNavigatorInput,
 } from './categoryNavigator';
-const MINIMUM_VISUAL_TEXT_FONT_SIZE = 9;
-
 export type ChartViewportMode = 'regular' | 'compact' | 'micro';
 
 export type ChartViewportGeometryStrategy = {
   mode: ChartViewportMode;
-  text: { axisFontSize: number; labelFontSize: number; titleFontSize: number };
+  text: {
+    axisFontSize: number;
+    labelFontSize: number;
+    titleFontSize: number;
+    minimumVisualFontSize?: number;
+  };
   axis: { valueSplitNumber: number; showNames: boolean; reserveOutsideLabels: boolean };
   legend: { visible: boolean; position: 'bottom' | 'none'; mode: 'plain' | 'scroll' };
   bar: { autoWidth: true; targetOccupancy: number; minimumWidth: number };
@@ -194,11 +197,14 @@ function logicalSignedMeasurement(visualPixels: number, scale: number): number {
   return Math.round((visualPixels / scale) * 1000) / 1000;
 }
 
-function visualAxisFontSize(axis: ChartViewportAxis | undefined, scale: number): number {
-  return clamp(
-    finitePositive(axis?.fontSize, 10) * scale,
-    MINIMUM_VISUAL_TEXT_FONT_SIZE,
-    11,
+function visualAxisFontSize(
+  axis: ChartViewportAxis | undefined,
+  scale: number,
+  minimumVisualFontSize: number,
+): number {
+  return Math.max(
+    minimumVisualFontSize,
+    finitePositive(axis?.fontSize, minimumVisualFontSize / scale) * scale,
   );
 }
 
@@ -220,15 +226,20 @@ function resolveVisualXAxisMetrics(input: {
   plotWidth: number;
   visualHeight: number;
   scale: number;
+  minimumVisualFontSize: number;
   compact: boolean;
   legendBand: number;
   legendPosition: ChartViewport['legend']['position'];
 }): VisualXAxisMetrics {
   const labelCount = Math.max(1, normalizedCategoryCount(input.labelCount));
   const slotWidth = Math.max(1, input.plotWidth) / labelCount;
-  const preferredFontSize = visualAxisFontSize(input.axis, input.scale);
+  const preferredFontSize = visualAxisFontSize(
+    input.axis,
+    input.scale,
+    input.minimumVisualFontSize,
+  );
   const fontSize = input.axis.type === 'category'
-    ? clamp(slotWidth * 0.82, MINIMUM_VISUAL_TEXT_FONT_SIZE, preferredFontSize)
+    ? clamp(slotWidth * 0.82, input.minimumVisualFontSize, preferredFontSize)
     : preferredFontSize;
   const widestLabel = widestVisualLabel(input.axis, fontSize);
   const margin = input.compact ? 4 : 5;
@@ -495,6 +506,7 @@ type HorizontalBarRightLabelSearchContext = {
 function createHorizontalBarRightLabelSearchContext(input: {
   dataLabels: ChartViewportDataLabels;
   scale: number;
+  minimumVisualFontSize: number;
   categoryLabels: string[];
   categoryFontSize: number;
 }): HorizontalBarRightLabelSearchContext {
@@ -503,7 +515,7 @@ function createHorizontalBarRightLabelSearchContext(input: {
     baseFontSize,
     finitePositive(
       input.dataLabels.minimumFontSize,
-      MINIMUM_VISUAL_TEXT_FONT_SIZE / input.scale,
+      input.minimumVisualFontSize / input.scale,
     ) * input.scale,
   );
   const fontSizes = visualFontCandidates(baseFontSize, minimumFontSize);
@@ -690,6 +702,10 @@ function resolveChartViewportWithGeometryStrategy(
   const visualHeight = height * scale;
   const navigation = input.categoryNavigation;
   const mode = geometryStrategy.mode;
+  const minimumVisualFontSize = finitePositive(
+    geometryStrategy.text.minimumVisualFontSize,
+    11,
+  );
   const compact = mode !== 'regular';
   const preferredEdge = compact ? 4 : 8;
   const edge = Math.min(preferredEdge, visualWidth * 0.1, visualHeight * 0.1);
@@ -704,8 +720,8 @@ function resolveChartViewportWithGeometryStrategy(
 
   const leftAxis = input.axes.yLeft;
   const rightAxis = input.axes.yRight;
-  const leftAxisFontSize = visualAxisFontSize(leftAxis, scale);
-  const rightAxisFontSize = visualAxisFontSize(rightAxis, scale);
+  const leftAxisFontSize = visualAxisFontSize(leftAxis, scale, minimumVisualFontSize);
+  const rightAxisFontSize = visualAxisFontSize(rightAxis, scale, minimumVisualFontSize);
   const rightLabelSearchContext = isHorizontalBar
     && input.dataLabels.visible
     && input.dataLabels.placement === 'right'
@@ -713,6 +729,7 @@ function resolveChartViewportWithGeometryStrategy(
     ? createHorizontalBarRightLabelSearchContext({
         dataLabels: input.dataLabels,
         scale,
+        minimumVisualFontSize,
         categoryLabels: leftAxis.labels || [],
         categoryFontSize: leftAxisFontSize,
       })
@@ -777,6 +794,7 @@ function resolveChartViewportWithGeometryStrategy(
     plotWidth: initialPlotVisualWidth,
     visualHeight,
     scale,
+    minimumVisualFontSize,
     compact,
     legendBand,
     legendPosition,
@@ -920,6 +938,7 @@ function resolveChartViewportWithGeometryStrategy(
     plotWidth: Math.max(1, visualWidth - left - finalRight),
     visualHeight,
     scale,
+    minimumVisualFontSize,
     compact,
     legendBand,
     legendPosition,

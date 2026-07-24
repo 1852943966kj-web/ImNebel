@@ -1607,6 +1607,40 @@ assertVisualFontSize(
 assert.equal(microBarTypography.xAxis.axisLabel.fontSize, microBarGeometry.strategy.text.axisFontSize);
 assert.equal(microBarTypography.series[0].label.fontSize, microBarGeometry.strategy.text.labelFontSize);
 
+for (const renderScale of [0.05, 0.1, 0.2]) {
+  const option = buildAxisChartOption({
+    config: normalizeChartViewConfig({
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: [{ field: 'value', aggregation: 'SUM' }],
+    }),
+    rows: typographyRows,
+    size: { width: 80, height: 60 },
+    renderScale,
+  });
+  const geometry = resolveChartGeometry({
+    chartType: 'bar',
+    logicalSize: { width: 80, height: 60 },
+    renderScale,
+    categories: typographyRows.map(({ category }) => category),
+    totalSeriesCount: 1,
+    barSeriesCount: 1,
+    axisFontSize: 11 / renderScale,
+    dataLabelFontSize: 11 / renderScale,
+  });
+  assertVisualFontSize(option.xAxis.axisLabel.fontSize, renderScale, `bar ${renderScale} xAxis`);
+  assertVisualFontSize(option.yAxis.axisLabel.fontSize, renderScale, `bar ${renderScale} yAxis`);
+  assertVisualFontSize(option.series[0].label.fontSize, renderScale, `bar ${renderScale} series label`);
+  assertVisualFontSize(
+    option.series[0].labelLayout({ dataIndex: 0, rect: { x: 0, y: 0, width: 24, height: 12 } }).fontSize,
+    renderScale,
+    `bar ${renderScale} labelLayout`,
+  );
+  assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
+  assert.equal(option.yAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
+  assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);
+}
+
 for (const chartType of ['scatter', 'bubble']) {
   const option = buildDashboardChartOption({
     config: normalizeChartViewConfig({

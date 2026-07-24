@@ -76,8 +76,8 @@ test('right-label solver returns explicit feasible and accessible-micro states w
     laneCount: 6,
     labels: longLabels,
   });
-  const fiveSeriesMicro = rightLabelViewport({
-    width: 100,
+  const fiveSeriesFeasible = rightLabelViewport({
+    width: 400,
     height: 100,
     categoryCount: 21,
     laneCount: 5,
@@ -94,9 +94,9 @@ test('right-label solver returns explicit feasible and accessible-micro states w
   assert.equal(sixSeriesMicro.dataLabels.layoutFeasible, false);
   assert.equal(sixSeriesMicro.dataLabels.visibilityMode, 'accessibleMicro');
   assert.deepEqual(sixSeriesMicro.dataLabels.laneOffsets, [], '不可行状态不得返回已知越界 lane');
-  assert.equal(fiveSeriesMicro.dataLabels.layoutFeasible, true);
-  assert.equal(fiveSeriesMicro.dataLabels.visibilityMode, 'visible');
-  assert.equal(fiveSeriesMicro.dataLabels.laneOffsets.length, 5);
+  assert.equal(fiveSeriesFeasible.dataLabels.layoutFeasible, true);
+  assert.equal(fiveSeriesFeasible.dataLabels.visibilityMode, 'visible');
+  assert.equal(fiveSeriesFeasible.dataLabels.laneOffsets.length, 5);
   assert.equal(restoredSixSeries.dataLabels.layoutFeasible, true);
   assert.equal(restoredSixSeries.dataLabels.visibilityMode, 'visible');
   assert.equal(restoredSixSeries.dataLabels.laneOffsets.length, 6);

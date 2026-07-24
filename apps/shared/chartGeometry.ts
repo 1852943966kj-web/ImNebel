@@ -227,7 +227,12 @@ function resolveStrategy(
   const legendVisible = input.legendRequested && totalSeriesCount > 1;
   return {
     mode,
-    text: { axisFontSize: input.axisFontSize, labelFontSize: input.dataLabelFontSize, titleFontSize: input.titleFontSize },
+    text: {
+      axisFontSize: input.axisFontSize,
+      labelFontSize: input.dataLabelFontSize,
+      titleFontSize: input.titleFontSize,
+      minimumVisualFontSize: MINIMUM_CHART_FONT_SIZE,
+    },
     axis: { valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2, showNames: mode === 'regular', reserveOutsideLabels: mode !== 'micro' },
     legend: { visible: legendVisible, position: legendVisible ? 'bottom' : 'none', mode: legendVisible ? 'scroll' : 'plain' },
     bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: 4 },
@@ -308,7 +313,12 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
         ? { yRight: { ...viewportInput.axes.yRight, fontSize: strategy.text.axisFontSize } }
         : {}),
     },
-    dataLabels: { ...defaults.dataLabels, ...viewportInput.dataLabels, fontSize: strategy.text.labelFontSize },
+    dataLabels: {
+      ...defaults.dataLabels,
+      ...viewportInput.dataLabels,
+      fontSize: strategy.text.labelFontSize,
+      minimumFontSize: strategy.text.labelFontSize,
+    },
     categoryNavigation: {
       categoryCount: normalizedInput.sourceCategoryCount,
       seriesCount: Math.max(1, nonNegativeInteger(categoryNavigation?.seriesCount, normalizedInput.totalSeriesCount)),

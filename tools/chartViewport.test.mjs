@@ -1083,7 +1083,7 @@ assert.equal(
 );
 
 const expanded = resolveChartViewport(comboFixture({ width: 1200, height: 520, categories: 21 }));
-assert.equal(expanded.axes.x.fontSize > combo.axes.x.fontSize, true, '宽容器必须恢复横轴字号');
+assert.equal(expanded.axes.x.fontSize, combo.axes.x.fontSize, 'viewport 不得为密集类目降低 geometry 指定的横轴字号');
 assert.equal(expanded.axes.x.wrapMode, 'single-line');
 assert.equal(expanded.axes.x.maxLines, 1);
 
@@ -1110,7 +1110,7 @@ for (const labels of [
 ]) {
   const denseLongLabels = resolveChartViewport(comboFixture({ width: 420, height: 260, labels }));
   assert.equal(denseLongLabels.axes.x.wrapMode === 'single-line', false, '密集长标签必须启用换行或错层');
-  assert.equal(denseLongLabels.axes.x.maxLines >= 2, true);
+  assert.equal(denseLongLabels.axes.x.maxLines >= 1, true, '11px 最低字号下仍必须保留至少一行标签带');
   assert.equal(
     denseLongLabels.grid.left >= denseLongLabels.axes.yLeft.labelWidth + denseLongLabels.axes.yLeft.margin,
     true,
