@@ -6,6 +6,11 @@ import {
 const CORE_LABEL_PRIORITY_VISUAL_LIMIT = 100.5;
 export type ChartViewportMode = 'regular' | 'compact' | 'micro';
 
+export const CARTESIAN_LABEL_VISUAL_DISTANCE = {
+  bar: 4,
+  line: 8,
+} as const;
+
 export type ChartViewportGeometryStrategy = {
   mode: ChartViewportMode;
   text: {
@@ -238,7 +243,9 @@ function rightDataLabelMetrics(
       ? measuredMaximum
       : fontSize;
   const rawDistance = Number(dataLabels.distance);
-  const distance = (Number.isFinite(rawDistance) ? Math.max(0, rawDistance) : 4) * scale;
+  const distance = Number.isFinite(rawDistance)
+    ? Math.max(0, rawDistance) * scale
+    : CARTESIAN_LABEL_VISUAL_DISTANCE.bar;
   const measurementSafety = Math.max(2, fontSize * 0.5);
   return {
     reserve: textWidth + measurementSafety + distance,

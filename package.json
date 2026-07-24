@@ -26,7 +26,8 @@
   "dependencies": {
     "mysql2": "^3.22.5",
     "playwright": "^1.60.0",
-    "typeorm": "^0.3.30"
+    "typeorm": "^0.3.30",
+    "unicode-segmenter": "0.17.1"
   },
   "overrides": {
     "typeorm": "^0.3.30"

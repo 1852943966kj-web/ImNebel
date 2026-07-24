@@ -1,5 +1,6 @@
 import { buildResponsiveGaugeOption } from './gaugeDisplay';
 import { CHART_FONT_FAMILY, MINIMUM_CHART_FONT_SIZE, resolveChartGeometry } from './chartGeometry';
+import { CARTESIAN_LABEL_VISUAL_DISTANCE } from './chartViewport';
 import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
@@ -637,6 +638,10 @@ function readableLogicalFontSize(baseFontSize: number, renderScale: number): num
   return Math.round((visualFontSize / renderScale) * 1000) / 1000;
 }
 
+function logicalCartesianLabelDistance(type: 'bar' | 'line', renderScale: number): number {
+  return CARTESIAN_LABEL_VISUAL_DISTANCE[type] / renderScale;
+}
+
 function seriesColor(input: {
   color?: string;
   fallback: string;
@@ -855,7 +860,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       labels: dataLabelTexts,
       fontSize: dataLabelFontSize,
       laneCount: isHorizontal ? Math.max(1, seriesRoles.length) : 4,
-      distance: isHorizontal ? 4 : 0,
+      distance: isHorizontal ? logicalCartesianLabelDistance('bar', renderScale) : 0,
         minimumFontSize: MINIMUM_CHART_FONT_SIZE / renderScale,
       textBorderWidth: 0,
       },
@@ -938,7 +943,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   ) => {
     const labelPosition = resolvedLabelPosition;
     const labelVisible = dataLabelsVisible && labelPosition !== 'none' && !accessibleMicroRightLabels;
-    const labelDistance = type === 'line' ? 8 : 4;
+    const labelDistance = logicalCartesianLabelDistance(type, renderScale);
     const explicitRightLaneOffset = explicitRightLaneOffsets[index] || 0;
     const explicitRightLaneColumnOffset = explicitRightLaneColumnOffsets[index] || 0;
     const seriesData = rows.map((row) => readValue(row, measure));

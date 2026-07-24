@@ -7,6 +7,7 @@ import {
   type ChartViewportTextMeasurements,
 } from './chartViewport';
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
+import { collectGraphemes } from 'unicode-segmenter/grapheme';
 
 export const CHART_FONT_FAMILY = 'SimSun, "宋体", STSong, serif';
 export const MINIMUM_CHART_FONT_SIZE = 11;
@@ -176,68 +177,11 @@ function splitForcedLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/);
 }
 
-const combiningMarkPattern = /^\p{M}$/u;
-const extendedPictographicPattern = /^\p{Extended_Pictographic}$/u;
-
-function graphemeCodePoint(value: string): number {
-  return value.codePointAt(0) ?? 0;
-}
-
-function isRegionalIndicator(value: string): boolean {
-  const codePoint = graphemeCodePoint(value);
-  return codePoint >= 0x1F1E6 && codePoint <= 0x1F1FF;
-}
-
-function isGraphemeExtension(value: string): boolean {
-  const codePoint = graphemeCodePoint(value);
-  return combiningMarkPattern.test(value)
-    || codePoint === 0x200C
-    || (codePoint >= 0xFE00 && codePoint <= 0xFE0F)
-    || (codePoint >= 0xE0100 && codePoint <= 0xE01EF)
-    || (codePoint >= 0x1F3FB && codePoint <= 0x1F3FF)
-    || (codePoint >= 0xE0020 && codePoint <= 0xE007F);
-}
-
-function fallbackGraphemes(text: string): string[] {
-  const codePoints = Array.from(text);
-  const clusters: string[] = [];
-  let regionalIndicatorRun = 0;
-  for (const value of codePoints) {
-    const current = clusters[clusters.length - 1];
-    if (!current) {
-      clusters.push(value);
-      regionalIndicatorRun = isRegionalIndicator(value) ? 1 : 0;
-      continue;
-    }
-    const currentCodePoints = Array.from(current);
-    const previous = currentCodePoints[currentCodePoints.length - 1];
-    const joinsRegionalPair = isRegionalIndicator(value)
-      && isRegionalIndicator(previous)
-      && regionalIndicatorRun % 2 === 1;
-    const joinsEmojiSequence = previous === '\u200D'
-      && extendedPictographicPattern.test(value)
-      && currentCodePoints.slice(0, -1).some((part) => extendedPictographicPattern.test(part));
-    const joinsCurrent = value === '\u200D'
-      || isGraphemeExtension(value)
-      || joinsRegionalPair
-      || joinsEmojiSequence;
-    if (joinsCurrent) {
-      clusters[clusters.length - 1] += value;
-    } else {
-      clusters.push(value);
-    }
-    regionalIndicatorRun = isRegionalIndicator(value)
-      ? regionalIndicatorRun + 1
-      : 0;
-  }
-  return clusters;
-}
-
 function splitGraphemes(text: string): string[] {
   if (!text) return [];
   return graphemeSegmenter
     ? [...graphemeSegmenter.segment(text)].map((part) => part.segment)
-    : fallbackGraphemes(text);
+    : collectGraphemes(text);
 }
 
 function cachedTextWidth(

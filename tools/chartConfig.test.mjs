@@ -2163,4 +2163,97 @@ assert.equal(
   `相同视觉尺寸的图表几何与策略必须与 renderScale 无关:\n${scaleInvariantFailures.join('\n')}\n${JSON.stringify(scaleInvariantMatrix, null, 2)}`,
 );
 
+function explicitRightScaleOption({ renderScale, seriesCount, longLabels }) {
+  const measures = Array.from({ length: seriesCount }, (_, index) => ({
+    field: `value${index + 1}`,
+    displayName: `指标${index + 1}`,
+    aggregation: 'SUM',
+    decimalPlaces: longLabels ? 2 : 0,
+    unitSuffix: longLabels ? '万元' : undefined,
+  }));
+  const rows = Array.from({ length: 21 }, (_, rowIndex) => ({
+    category: `分类${rowIndex + 1}`,
+    ...Object.fromEntries(measures.map((measure, seriesIndex) => [
+      measure.field,
+      longLabels
+        ? 99_999_999 - rowIndex * 1_337 - seriesIndex * 77_777
+        : 10 + rowIndex + seriesIndex,
+    ])),
+  }));
+  return buildAxisChartOption({
+    config: normalizeChartViewConfig({
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: measures,
+      labelPosition: 'right',
+    }),
+    rows,
+    size: { width: 400 / renderScale, height: 240 / renderScale },
+    renderScale,
+  });
+}
+
+const explicitRightScaleMatrix = [];
+const explicitRightScaleFailures = [];
+for (const longLabels of [false, true]) {
+  for (const seriesCount of [1, 2, 6]) {
+    const snapshots = renderScaleMatrix.map((renderScale) => {
+      const option = explicitRightScaleOption({ renderScale, seriesCount, longLabels });
+      return {
+        scale: renderScale,
+        distances: option.series.map((series) => Number(series.label.distance) * renderScale),
+        gridRight: Number(option.grid.right) * renderScale,
+      };
+    });
+    explicitRightScaleMatrix.push({ labels: longLabels ? 'long' : 'short', seriesCount, snapshots });
+    const baseline = snapshots.find(({ scale }) => scale === 1);
+    for (const snapshot of snapshots) {
+      snapshot.distances.forEach((distance, seriesIndex) => {
+        if (Math.abs(distance - 4) > 0.001) {
+          explicitRightScaleFailures.push(
+            `${longLabels ? 'long' : 'short'}/${seriesCount}series scale=${snapshot.scale} series=${seriesIndex} distance=${distance}`,
+          );
+        }
+      });
+      if (Math.abs(snapshot.gridRight - baseline.gridRight) > 1) {
+        explicitRightScaleFailures.push(
+          `${longLabels ? 'long' : 'short'}/${seriesCount}series scale=${snapshot.scale} grid.right=${snapshot.gridRight} != ${baseline.gridRight}`,
+        );
+      }
+    }
+  }
+}
+const mixedSeriesDistanceMatrix = renderScaleMatrix.map((renderScale) => {
+  const option = buildAxisChartOption({
+    config: normalizeChartViewConfig({
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [{ field: 'barValue', aggregation: 'SUM' }],
+      lineMeasures: [{ field: 'lineValue', aggregation: 'SUM' }],
+      labelPosition: 'right',
+    }),
+    rows: [{ category: '分类', barValue: 10, lineValue: 20 }],
+    size: { width: 400 / renderScale, height: 240 / renderScale },
+    renderScale,
+  });
+  return {
+    scale: renderScale,
+    distances: option.series.map((series) => Number(series.label.distance) * renderScale),
+  };
+});
+for (const snapshot of mixedSeriesDistanceMatrix) {
+  [4, 8].forEach((expected, seriesIndex) => {
+    if (Math.abs(snapshot.distances[seriesIndex] - expected) > 0.001) {
+      explicitRightScaleFailures.push(
+        `combo scale=${snapshot.scale} series=${seriesIndex} distance=${snapshot.distances[seriesIndex]} != ${expected}`,
+      );
+    }
+  });
+}
+assert.equal(
+  explicitRightScaleFailures.length,
+  0,
+  `显式 right 标签的视觉距离和右侧 gutter 必须与 renderScale 无关:\n${explicitRightScaleFailures.join('\n')}\n${JSON.stringify({ explicitRightScaleMatrix, mixedSeriesDistanceMatrix }, null, 2)}`,
+);
+
 console.log('chartConfig tests passed');

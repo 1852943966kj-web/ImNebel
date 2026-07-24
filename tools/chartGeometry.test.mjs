@@ -70,6 +70,9 @@ try {
     ['variation selector', '\u2708\uFE0F'],
     ['skin tone', '\u{1F44D}\u{1F3FD}'],
     ['regional flag', '\u{1F1E8}\u{1F1F3}'],
+    ['Hangul Jamo', '\u1100\u1161'],
+    ['Indic ZWJ conjunct', '\u0915\u094D\u200D\u0937'],
+    ['Prepend', '\u0600A'],
     ['forced newlines', 'A\r\nB\nC'],
   ]) {
     const nativeCalls = chartTextMeasurementCalls(geometryModule, text);
