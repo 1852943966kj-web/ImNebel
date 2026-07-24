@@ -67,7 +67,7 @@ assert.notEqual(businessMist.fingerprint, businessDefault.fingerprint);
 
 for (const runtime of [businessDefault, businessMist]) {
   assert.equal(
-    contrastRatio(runtime.tokens.text.primary, runtime.tokens.canvas.background) >= 4.5,
+    contrastRatio(runtime.tokens.text.primary, runtime.canvas.backgroundColor) >= 4.5,
     true,
     `${runtime.id} primary text must remain readable on its transparent business canvas`,
   );
@@ -179,8 +179,16 @@ for (const componentKind of ['chart', 'metricCard', 'filter']) {
   }, `${componentKind} must merge with the business canvas`);
 }
 
+const productionTableComponent = {
+  innerType: 'chart',
+  viewConfig: {
+    chartType: 'table',
+    chartSpec: { chartType: 'table' },
+  },
+};
 const businessTableSurface = resolveDashboardComponentSurface({
-  componentKind: 'table',
+  componentKind: productionTableComponent.innerType,
+  chartType: productionTableComponent.viewConfig.chartSpec.chartType,
   themeRuntime: businessDefault,
 });
 assert.notEqual(businessTableSurface.backgroundColor, 'transparent');

@@ -1129,6 +1129,7 @@ function readingWidgetStyle(comp: EditorComponent): Record<string, string | numb
   const style = comp.style || {};
   const surface = resolveDashboardComponentSurface({
     componentKind: comp.innerType,
+    chartType: chartType(comp),
     themeRuntime: theme,
     dashboardVisualOverrides: componentVisualOverrides(comp),
     borderStyle: style.borderStyle ?? "solid",

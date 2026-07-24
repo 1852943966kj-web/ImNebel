@@ -120,6 +120,7 @@ const componentStyle = computed(() => {
   const tokens = theme.tokens;
   const surface = resolveDashboardComponentSurface({
     componentKind: el.innerType,
+    chartType: el.viewConfig?.chartSpec?.chartType || el.viewConfig?.chartType,
     themeRuntime: theme,
     dashboardVisualOverrides: componentVisualOverrides.value,
     borderStyle: el.style.borderStyle || "solid",

@@ -168,6 +168,7 @@ function widgetStyle(comp: EditorComponent): Record<string, string | number> {
   const tokens = theme.tokens;
   const surface = resolveDashboardComponentSurface({
     componentKind: comp.innerType,
+    chartType: comp.viewConfig?.chartSpec?.chartType || comp.viewConfig?.chartType,
     themeRuntime: theme,
     dashboardVisualOverrides: componentVisualOverrides(comp),
     borderStyle: comp.style?.borderStyle ?? 'solid',
@@ -201,6 +202,7 @@ function adaptiveWidgetStyle(comp: EditorComponent): Record<string, string | num
   const tokens = theme.tokens;
   const surface = resolveDashboardComponentSurface({
     componentKind: comp.innerType,
+    chartType: comp.viewConfig?.chartSpec?.chartType || comp.viewConfig?.chartType,
     themeRuntime: theme,
     dashboardVisualOverrides: componentVisualOverrides(comp),
     borderStyle: comp.style?.borderStyle ?? 'solid',

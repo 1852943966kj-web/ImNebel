@@ -11,6 +11,7 @@ const sources = {
   metric: await readFile('apps/shared/components/MetricCardRenderer.vue', 'utf8'),
   state: await readFile('apps/shared/components/DashboardComponentState.vue', 'utf8'),
   renderer: await readFile('apps/admin/src/views/dashboard-center/DashboardCanvasRenderer.vue', 'utf8'),
+  editorComponent: await readFile('apps/admin/src/editor-components/canvas/EditorComponent.vue', 'utf8'),
   preview: await readFile('apps/admin/src/views/dashboard-center/DashboardPreviewView.vue', 'utf8'),
   templatePreview: await readFile('apps/admin/src/views/dashboard-center/template-market/DashboardTemplatePreview.vue', 'utf8'),
 };
@@ -223,6 +224,21 @@ assert.match(
   sources.renderer,
   /const surface = resolveDashboardComponentSurface\(\{[\s\S]*componentKind: comp\.innerType[\s\S]*backgroundColor: surface\.backgroundColor/,
   'Dashboard canvas widgets must consume the shared component surface policy',
+);
+assert.match(
+  sources.editorComponent,
+  /resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: el\.innerType,[\s\S]*?chartType: el\.viewConfig\?\.(?:chartSpec\?\.chartType|chartType)/,
+  'Dashboard editor widgets must pass the semantic chart type to the shared surface policy',
+);
+assert.equal(
+  [...sources.renderer.matchAll(/resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: comp\.innerType,[\s\S]*?chartType: comp\.viewConfig\?\.(?:chartSpec\?\.chartType|chartType)/g)].length,
+  2,
+  'Dashboard canvas fixed and adaptive widgets must both pass the semantic chart type',
+);
+assert.match(
+  sources.portal,
+  /resolveDashboardComponentSurface\(\{[\s\S]*?componentKind: comp\.innerType,[\s\S]*?chartType: chartType\(comp\)/,
+  'Portal widgets must pass the semantic chart type to the shared surface policy',
 );
 assert.match(
   sources.portal,

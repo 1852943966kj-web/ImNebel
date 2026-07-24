@@ -181,13 +181,18 @@ export function deriveDashboardComponentThemeRuntime(
 
 export function resolveDashboardComponentSurface(input: {
   componentKind: string;
+  chartType?: string | null;
   themeRuntime: DashboardThemeRuntime;
   dashboardVisualOverrides?: DashboardVisualOverrides | null;
   borderStyle?: string;
 }): DashboardComponentSurface {
+  const componentKind = input.componentKind === 'chart'
+    && String(input.chartType || '').trim().toLowerCase() === 'table'
+    ? 'table'
+    : input.componentKind;
   if (
     input.themeRuntime.layoutMode === 'business'
-    && TRANSPARENT_BUSINESS_COMPONENT_KINDS.has(input.componentKind)
+    && TRANSPARENT_BUSINESS_COMPONENT_KINDS.has(componentKind)
   ) {
     return {
       backgroundColor: 'transparent',
