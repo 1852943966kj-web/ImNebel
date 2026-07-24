@@ -366,6 +366,42 @@ type HorizontalBarVerticalSlotLayout = HorizontalBarSlotGeometry & {
   visibilityMode: 'visible' | 'accessibleMicro';
 };
 
+function horizontalBarInlineMinimumCategorySpan(input: {
+  dataLabels: ChartViewportDataLabels;
+  categoryLabels: string[];
+  categoryTextWidth: number;
+  categoryFontSize: number;
+  estimatedLabelHeight: number;
+  scale: number;
+  minimumCategorySpan: number;
+}): number {
+  const categoryTextWidth = Math.max(1, input.categoryTextWidth);
+  const categoryLineHeight = Math.max(1, input.categoryFontSize * 1.18);
+  const categoryLineCount = Math.max(
+    1,
+    ...input.categoryLabels.map((label) => Math.ceil(
+      estimateTextWidth(label, input.categoryFontSize) / categoryTextWidth,
+    )),
+  );
+  if (!input.dataLabels.visible || input.dataLabels.placement === 'right') {
+    return Math.max(input.minimumCategorySpan, categoryLineCount * categoryLineHeight);
+  }
+
+  const visualFontSize = finitePositive(input.dataLabels.fontSize, 10) * input.scale;
+  const labelBlockHeight = Math.max(
+    input.estimatedLabelHeight * input.scale,
+    visualFontSize + 2,
+  );
+  const laneCount = Math.max(1, Math.trunc(finitePositive(input.dataLabels.laneCount, 1)));
+  const laneGap = Math.max(0.8, visualFontSize * 0.1);
+  const labelsHeight = laneCount * labelBlockHeight + Math.max(0, laneCount - 1) * laneGap;
+  return Math.max(
+    input.minimumCategorySpan,
+    categoryLineCount * categoryLineHeight,
+    labelsHeight,
+  );
+}
+
 type HorizontalBarSlotCandidate = HorizontalBarSlotGeometry & {
   categoryHeight: number;
   lanesHeight: number;
@@ -836,9 +872,22 @@ function resolveChartViewportWithAdaptiveLayout(
     right = rightSlotLayout.right;
     plotVisualWidth = Math.max(0, visualWidth - left - right);
   } else {
+    const inlineMinimumCategorySpan = isHorizontalBar
+      && leftAxis.visible
+      && leftAxis.type === 'category'
+      ? horizontalBarInlineMinimumCategorySpan({
+          dataLabels: input.dataLabels,
+          categoryLabels: leftAxis.labels || [],
+          categoryTextWidth: Math.max(1, left - edge - axisGap),
+          categoryFontSize: leftAxisFontSize,
+          estimatedLabelHeight: navigation?.labelHeight || input.dataLabels.fontSize,
+          scale,
+          minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+        })
+      : adaptiveLayout.navigator.minimumCategorySpan;
     navigatorCandidate = buildNavigator(
       plotVisualWidth,
-      adaptiveLayout.navigator.minimumCategorySpan,
+      inlineMinimumCategorySpan,
     );
   }
   if (
@@ -847,26 +896,46 @@ function resolveChartViewportWithAdaptiveLayout(
     && leftAxis.visible
     && leftAxis.type === 'category'
   ) {
-    const visibleCategoryCount = Math.max(1, navigatorCandidate.visibleCount);
-    const categorySlotHeight = plotVisualHeight / visibleCategoryCount;
-    const categoryLineHeight = Math.max(1, leftAxisFontSize * 1.18);
-    const availableLines = clamp(
-      Math.floor(Math.max(categoryLineHeight, categorySlotHeight - axisGap) / categoryLineHeight),
-      1,
-      3,
-    );
-    const wrappedLabelWidth = Math.max(
-      leftAxisFontSize * 4,
-      leftLabelWidth / availableLines,
-    );
-    const categoryBandCap = Math.min(visualWidth * 0.31, 220);
-    left = Math.min(categoryBandCap, wrappedLabelWidth + axisGap + edge);
+    for (let pass = 0; pass < 2; pass += 1) {
+      const visibleCategoryCount = Math.max(1, navigatorCandidate.visibleCount);
+      const categorySlotHeight = plotVisualHeight / visibleCategoryCount;
+      const categoryLineHeight = Math.max(1, leftAxisFontSize * 1.18);
+      const availableLines = clamp(
+        Math.floor(Math.max(categoryLineHeight, categorySlotHeight - axisGap) / categoryLineHeight),
+        1,
+        3,
+      );
+      const wrappedLabelWidth = Math.max(
+        leftAxisFontSize * 4,
+        leftLabelWidth / availableLines,
+      );
+      const categoryBandCap = Math.min(visualWidth * 0.31, 220);
+      left = Math.min(categoryBandCap, wrappedLabelWidth + axisGap + edge);
+      plotVisualWidth = Math.max(0, visualWidth - left - right);
+      const minimumCategorySpan = horizontalBarInlineMinimumCategorySpan({
+        dataLabels: input.dataLabels,
+        categoryLabels: leftAxis.labels || [],
+        categoryTextWidth: Math.max(1, left - edge - axisGap),
+        categoryFontSize: leftAxisFontSize,
+        estimatedLabelHeight: navigation?.labelHeight || input.dataLabels.fontSize,
+        scale,
+        minimumCategorySpan: adaptiveLayout.navigator.minimumCategorySpan,
+      });
+      const nextNavigator = buildNavigator(plotVisualWidth, minimumCategorySpan);
+      const stable = nextNavigator.visibleCount === navigatorCandidate.visibleCount
+        && nextNavigator.enabled === navigatorCandidate.enabled;
+      navigatorCandidate = nextNavigator;
+      if (stable) break;
+    }
   }
   const navigator = navigatorCandidate;
   const verticalNavigatorBand = navigator.enabled && navigator.orientation === 'vertical'
     ? navigator.band
     : 0;
-  const finalRight = externalRightLabelReserve > 0 ? right : right + verticalNavigatorBand;
+  const verticalNavigatorClearance = verticalNavigatorBand > 0 ? 4 : 0;
+  const finalRight = externalRightLabelReserve > 0
+    ? right
+    : right + verticalNavigatorBand + verticalNavigatorClearance;
   let finalXLabelCount = navigator.enabled
     && navigator.orientation === 'horizontal'
     && xAxis.type === 'category'

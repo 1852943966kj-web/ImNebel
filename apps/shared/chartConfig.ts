@@ -753,6 +753,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     : undefined;
   const explicitRightCategorySlotHeight = viewport.dataLabels.categorySlotHeight;
   const explicitRightLaneOffsets = viewport.dataLabels.laneOffsets || [];
+  const inlineHorizontalLabelFontSize = isHorizontal && resolvedLabelPosition !== 'right'
+    ? Math.min(
+        dataLabelFontSize,
+        (viewport.mode === 'regular' ? dataLabelFontSize : viewport.mode === 'compact' ? 10 : 9)
+          / renderScale,
+      )
+    : dataLabelFontSize;
   const verticalLabelTopClearance = !isHorizontal
     && showCartesianAxis
     && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
@@ -767,7 +774,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     seriesCount: Math.max(1, seriesRoles.length),
     estimatedLabelWidth,
     estimatedLabelHeight,
-    fontSize: dataLabelFontSize,
+    fontSize: inlineHorizontalLabelFontSize,
     minimumFontSize: 6 / renderScale,
     topClearance: verticalLabelTopClearance,
     leftClearance: !isHorizontal && viewport.axes.yLeft.inside
@@ -883,7 +890,9 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           ? (input.renderTokens?.tooltip.background ?? '#ffffff')
           : undefined,
         textBorderWidth: isHorizontal ? 2 : undefined,
-        fontSize: explicitRightLabelFontSize,
+        fontSize: isHorizontal && labelPosition !== 'right'
+          ? inlineHorizontalLabelFontSize
+          : explicitRightLabelFontSize,
         lineHeight: explicitRightLabelLineHeight,
         width: constrainedRightLabelWidth,
         overflow: constrainedRightLabelWidth === undefined ? undefined : 'breakAll',

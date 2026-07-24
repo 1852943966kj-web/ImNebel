@@ -1731,6 +1731,78 @@ test('real SVG auto horizontal labels place a short bar outside and a long bar i
   );
 });
 
+function compactInlineMultiSeriesOption(labelPosition) {
+  const measures = Array.from({ length: 5 }, (_, seriesIndex) => ({
+    field: `value${seriesIndex + 1}`,
+    displayName: `销售额${seriesIndex + 1}`,
+    decimalPlaces: 2,
+    unitSuffix: '万',
+  }));
+  const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+    category: `类目-${dataIndex + 1}`,
+    ...Object.fromEntries(measures.map((measure, seriesIndex) => [
+      measure.field,
+      70 + seriesIndex * 6 + dataIndex % 3,
+    ])),
+  }));
+  return {
+    rows,
+    option: buildAxisChartOption({
+      config: {
+        chartType: 'horizontalBar',
+        xField: ['category'],
+        yFields: measures,
+        labelPosition,
+      },
+      rows,
+      renderTokens: tokens,
+      size: { width: 100, height: 100 },
+    }),
+  };
+}
+
+test('100x100 five-series auto and inside labels use capacity-driven non-overlapping slots', () => {
+  const size = { width: 100, height: 100 };
+  const failures = [];
+  for (const labelPosition of ['auto', 'inside']) {
+    const { rows, option } = compactInlineMultiSeriesOption(labelPosition);
+    const visibleCount = navigatorVisibleCount(option);
+    const starts = [0, Math.floor((rows.length - visibleCount) / 2), rows.length - visibleCount];
+    assert.equal(option.yAxis.data.length, rows.length, `${labelPosition} 必须保留完整类目源数组`);
+    assert.equal(option.series.length, 5, `${labelPosition} 必须保留全部五个系列`);
+    assert.equal(option.series.every((series) => series.data.length === rows.length), true);
+
+    for (const startValue of starts) {
+      const endValue = startValue + visibleCount - 1;
+      const evidence = collectActualCartesianLabels(option, size, { startValue, endValue });
+      const expectedIndexes = new Set(
+        Array.from({ length: visibleCount }, (_, offset) => startValue + offset),
+      );
+      const labels = evidence.labels.filter((label) => expectedIndexes.has(label.dataIndex));
+      if (labels.length !== visibleCount * option.series.length) {
+        failures.push({ type: 'missing-label', labelPosition, startValue, endValue, count: labels.length });
+      }
+      labels.forEach((label) => {
+        if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
+          failures.push({ type: 'incomplete-label', labelPosition, startValue, label });
+        }
+        if (!rectInsideCanvas(label.labelRect, size) || label.fontSize < 6) {
+          failures.push({ type: 'invalid-label-bounds', labelPosition, startValue, label });
+        }
+        const sliderIntersection = rectIntersection(label.labelRect, evidence.navigatorRect);
+        if (sliderIntersection.width > 0.5 && sliderIntersection.height > 0.5) {
+          failures.push({ type: 'label-overlaps-slider', labelPosition, startValue, label, sliderIntersection });
+        }
+      });
+      const overlaps = overlappingLabelPairs(labels);
+      if (overlaps.length > 0) {
+        failures.push({ type: 'label-overlap', labelPosition, startValue, endValue, overlaps });
+      }
+    }
+  }
+  assert.deepEqual(failures, [], 'auto/inside 必须按多系列标签块高度降低窗口容量');
+});
+
 test('real SVG preserves explicit inside placement for every horizontal bar datum', () => {
   const { labels } = horizontalPositionEvidence('inside');
   labels.forEach((label) => {

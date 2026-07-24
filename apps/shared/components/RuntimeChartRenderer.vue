@@ -97,7 +97,7 @@ import {
   type CategoryWindowState,
 } from '../categoryNavigator';
 import type { ComponentRenderState } from '../dashboardVisualState';
-import { resolveDashboardComponentRenderState } from '../dashboardVisualState';
+import { resolveRuntimeChartComponentRenderState } from '../dashboardVisualState';
 import type { MetricDisplayParts } from '../dashboardValueFormat';
 import { resolveMetricDisplayParts } from '../dashboardValueFormat';
 import {
@@ -432,10 +432,10 @@ const hasChartData = computed(() =>
     (props.result.series.length > 0 || props.result.rows.length > 0),
 );
 const effectiveRenderState = computed(() =>
-  props.renderState || resolveDashboardComponentRenderState({
-    configured: true,
+  props.renderState || resolveRuntimeChartComponentRenderState({
+    isTableChart: isTableChart.value,
     rows: contentRows.value,
-    hasLastSuccess: hasChartData.value || contentRows.value.length > 0,
+    hasChartData: hasChartData.value,
     runtimeState: props.result.state,
   }),
 );

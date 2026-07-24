@@ -3,14 +3,16 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compileTemplate, parse } from '@vue/compiler-sfc';
-import { createSSRApp, h } from 'vue';
+import { computed, createSSRApp, h } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { build } from 'esbuild';
 
 const outdir = resolve('.tmp-chart-viewport-test');
 const outfile = resolve(outdir, 'chartViewport.mjs');
 const categoryNavigatorOutfile = resolve(outdir, 'categoryNavigator.mjs');
+const dashboardVisualStateOutfile = resolve(outdir, 'dashboardVisualState.mjs');
 const runtimeRendererTemplateOutfile = resolve(outdir, 'RuntimeChartRenderer.template.mjs');
+const dashboardStateTemplateOutfile = resolve(outdir, 'DashboardComponentState.template.mjs');
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 try {
@@ -30,6 +32,14 @@ await build({
   format: 'esm',
   target: 'node20',
 });
+await build({
+  entryPoints: [resolve('apps/shared/dashboardVisualState.ts')],
+  outfile: dashboardVisualStateOutfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
 
 const { resolveChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
 const {
@@ -40,6 +50,9 @@ const {
   reconcileCategoryWindow,
   selectCategoryNavigatorWindowEvent,
 } = await import(`${pathToFileURL(categoryNavigatorOutfile).href}?v=${Date.now()}`);
+const { resolveRuntimeChartComponentRenderState } = await import(
+  `${pathToFileURL(dashboardVisualStateOutfile).href}?v=${Date.now()}`
+);
 const runtimeRendererSource = await readFile(
   resolve('apps/shared/components/RuntimeChartRenderer.vue'),
   'utf8',
@@ -67,18 +80,48 @@ await writeFile(runtimeRendererTemplateOutfile, compiledRuntimeRendererTemplate.
 const { ssrRender: runtimeRendererSsrRender } = await import(
   `${pathToFileURL(runtimeRendererTemplateOutfile).href}?v=${Date.now()}`
 );
+const dashboardStateSource = await readFile(
+  resolve('apps/shared/components/DashboardComponentState.vue'),
+  'utf8',
+);
+const dashboardStateSfc = parse(dashboardStateSource, {
+  filename: 'DashboardComponentState.vue',
+});
+assert.ok(dashboardStateSfc.descriptor.template, 'DashboardComponentState 必须包含模板');
+const compiledDashboardStateTemplate = compileTemplate({
+  source: dashboardStateSfc.descriptor.template.content,
+  filename: 'DashboardComponentState.vue',
+  id: 'dashboard-component-state-composition-test',
+  ssr: true,
+  ssrCssVars: dashboardStateSfc.descriptor.cssVars,
+});
+assert.deepEqual(
+  compiledDashboardStateTemplate.errors,
+  [],
+  'DashboardComponentState 模板必须能完成 SSR 编译',
+);
+await writeFile(dashboardStateTemplateOutfile, compiledDashboardStateTemplate.code, 'utf8');
+const { ssrRender: dashboardStateSsrRender } = await import(
+  `${pathToFileURL(dashboardStateTemplateOutfile).href}?v=${Date.now()}`
+);
 async function renderRuntimeRendererTemplate({
   isTableChart,
   hasChartData,
   summary = '',
 }) {
+  const effectiveRenderState = resolveRuntimeChartComponentRenderState({
+    isTableChart,
+    rows: [],
+    hasChartData,
+    runtimeState: hasChartData ? 'ready' : 'empty',
+  });
   const runtimeRendererApp = createSSRApp({
     ssrRender: runtimeRendererSsrRender,
     setup() {
       return {
         isMetricChart: false,
         metricReady: false,
-        effectiveRenderState: { status: 'ready' },
+        effectiveRenderState,
         tokens: {},
         rootStyle: {},
         spec: { chartType: isTableChart ? 'table' : 'bar' },
@@ -103,8 +146,21 @@ async function renderRuntimeRendererTemplate({
     },
   });
   runtimeRendererApp.component('DashboardComponentState', {
-    setup(_props, { slots }) {
-      return () => h('section', { class: 'dashboard-state-stub' }, slots.default?.());
+    props: ['renderState', 'tokens', 'kind'],
+    ssrRender: dashboardStateSsrRender,
+    setup(props) {
+      const runtimeState = computed(() => {
+        const state = props.renderState;
+        if (state.issue?.kind === 'invalidDefinition') return 'invalid-config';
+        if (state.issue?.kind === 'query') return 'query-error';
+        if (state.phase === 'loading') return 'loading';
+        if (state.content === 'empty') return 'empty';
+        if (state.freshness === 'stale' && state.content === 'data') return 'stale-data';
+        if (state.content === 'data') return 'ready';
+        return 'unconfigured';
+      });
+      const stateStyle = computed(() => ({}));
+      return { runtimeState, stateStyle };
     },
   });
   runtimeRendererApp.component('MetricCardRenderer', {
@@ -166,7 +222,8 @@ const chartNoDataHtml = await renderRuntimeRendererTemplate({
 });
 assert.doesNotMatch(chartNoDataHtml, /data-table-stub="mounted"/, '普通图表空态不能挂载 a-table');
 assert.doesNotMatch(chartNoDataHtml, /data-v-chart-stub="mounted"/, '普通图表无数据时不能挂载 VChart');
-assert.match(chartNoDataHtml, /runtime-chart-empty/, '普通图表无数据时必须只渲染图表空态');
+assert.doesNotMatch(chartNoDataHtml, /runtime-chart-empty/, '普通图表无数据时默认 slot 必须由真实状态容器关闭');
+assert.match(chartNoDataHtml, /暂无数据/, '普通图表无数据时必须只渲染共享空态');
 
 const verticalNavigatorInput = {
   chartType: 'combo',
@@ -1436,12 +1493,15 @@ assert.equal(
 );
 assert.equal(
   Math.abs(
-    horizontalNavigatorViewport.navigator.option.right
-      + horizontalNavigatorViewport.navigator.option.width
-      - horizontalNavigatorViewport.grid.right,
+    (
+      horizontalNavigatorViewport.grid.right
+        - horizontalNavigatorViewport.navigator.option.right
+        - horizontalNavigatorViewport.navigator.option.width
+    ) * horizontalNavigatorFixture.renderScale
+      - 4,
   ) < 0.01,
   true,
-  '纵向导航 option 必须完整落在最终右侧导航带内',
+  '纵向导航 option 与 safePlot 之间必须保留 4px 标签安全带',
 );
 assert.equal(
   Math.abs(horizontalNavigatorViewport.navigator.option.top - horizontalNavigatorViewport.grid.top) < 0.01,
@@ -1452,6 +1512,53 @@ assert.equal(
   Math.abs(horizontalNavigatorViewport.navigator.option.bottom - horizontalNavigatorViewport.grid.bottom) < 0.01,
   true,
   '纵向导航 option 底部必须与最终 plot 底部对齐',
+);
+
+const regularInlineHorizontalFixture = {
+  chartType: 'horizontalBar',
+  logicalSize: { width: 720, height: 360 },
+  renderScale: 1,
+  title: { visible: false, height: 0 },
+  legend: { visible: false, position: 'none', height: 0 },
+  axes: {
+    x: { visible: true, type: 'value', labels: ['0', '100'], fontSize: 10 },
+    yLeft: {
+      visible: true,
+      type: 'category',
+      labels: Array.from({ length: 21 }, (_, index) => `类目-${index + 1}`),
+      fontSize: 10,
+    },
+  },
+  dataLabels: {
+    visible: true,
+    placement: 'inside',
+    labels: Array.from({ length: 105 }, (_, index) => `${index + 1}`),
+    fontSize: 12,
+    laneCount: 5,
+  },
+  categoryNavigation: {
+    categoryCount: 21,
+    longestCategoryWidth: 54,
+    longestValueLabelWidth: 38,
+    labelHeight: 12,
+  },
+};
+const regularInlineHorizontalViewport = resolveChartViewport(regularInlineHorizontalFixture);
+const regularInlineVisualFontSize = regularInlineHorizontalFixture.dataLabels.fontSize
+  * regularInlineHorizontalFixture.renderScale;
+const regularInlineLabelBlockHeight = regularInlineVisualFontSize + 2;
+const regularInlineLaneGap = Math.max(0.8, regularInlineVisualFontSize * 0.1);
+const regularInlineRequiredCategorySpan = regularInlineHorizontalFixture.dataLabels.laneCount
+  * regularInlineLabelBlockHeight
+  + (regularInlineHorizontalFixture.dataLabels.laneCount - 1) * regularInlineLaneGap;
+assert.equal(regularInlineHorizontalViewport.mode, 'regular');
+assert.equal(regularInlineHorizontalViewport.navigator.enabled, true);
+assert.equal(
+  regularInlineHorizontalViewport.safePlot.height
+    / regularInlineHorizontalViewport.navigator.visibleCount
+    >= regularInlineRequiredCategorySpan - 0.01,
+  true,
+  'regular 横条多系列容量必须按真实 12px 标签块而不是 9px 上限预算',
 );
 
 const roomyBarFixture = comboFixture({ width: 720, height: 360, categories: 6 });

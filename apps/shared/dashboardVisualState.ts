@@ -52,3 +52,23 @@ export function resolveDashboardComponentRenderState(input: {
       : 'fresh';
   return { phase, content, freshness, ...(issue ? { issue } : {}) };
 }
+
+export function resolveRuntimeChartComponentRenderState(input: {
+  isTableChart: boolean;
+  rows?: unknown[] | null;
+  hasChartData: boolean;
+  runtimeState: ChartRuntimeRenderState;
+}): ComponentRenderState {
+  const rows = Array.isArray(input.rows) ? input.rows : [];
+  const tableOwnsEmptyContent = input.isTableChart && (
+    input.runtimeState === 'ready'
+    || input.runtimeState === 'empty'
+    || input.runtimeState === 'stale-data'
+  );
+  return resolveDashboardComponentRenderState({
+    configured: true,
+    rows,
+    hasLastSuccess: input.hasChartData || rows.length > 0 || tableOwnsEmptyContent,
+    runtimeState: input.runtimeState,
+  });
+}
