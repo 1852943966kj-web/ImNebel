@@ -92,6 +92,115 @@ assert.deepEqual(
   '唯一业务 id 必须优先保留，重复或缺失 id 必须进入确定且无覆盖的 fallback 命名空间',
 );
 
+function tooltipIdentityComboOption({ first }) {
+  return buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [first
+        ? { field: 'valueA', displayName: 'A', aggregation: 'SUM', decimalPlaces: 0, unitSuffix: 'A-unit' }
+        : { field: 'valueB', displayName: 'B', aggregation: 'SUM', decimalPlaces: 2, unitSuffix: '%' }],
+      lineMeasures: [first
+        ? { field: 'valueB', displayName: 'B', aggregation: 'SUM', decimalPlaces: 2, unitSuffix: '%' }
+        : { field: 'valueC', displayName: 'C', aggregation: 'SUM', decimalPlaces: 0, unitSuffix: 'C-unit' }],
+    },
+    rows: [{ category: '唯一类目', valueA: 300, valueB: 0.25, valueC: 1200 }],
+    size: { width: 500, height: 320 },
+  });
+}
+
+const initialTooltipIdentityOption = tooltipIdentityComboOption({ first: true });
+const replacedTooltipIdentityOption = tooltipIdentityComboOption({ first: false });
+assert.deepEqual(
+  replacedTooltipIdentityOption.series.map((series) => series.id),
+  ['measure:fallback:valueB:SUM:value', 'measure:fallback:valueC:SUM:value'],
+  '缺失业务 id 时，tooltip 映射必须复用发送给 ECharts 的稳定 fallback seriesId',
+);
+assert.deepEqual(
+  replacedTooltipIdentityOption.series.map((series) => [series.type, series.yAxisIndex]),
+  [['bar', 0], ['line', 1]],
+  '真实 tooltip 回归必须覆盖 bar/line 双轴组合图',
+);
+const tooltipIdentityChart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 500, height: 320 });
+try {
+  initialTooltipIdentityOption.animation = false;
+  replacedTooltipIdentityOption.animation = false;
+  tooltipIdentityChart.setOption(initialTooltipIdentityOption, true);
+  tooltipIdentityChart.setOption(replacedTooltipIdentityOption, { replaceMerge: ['series'] });
+  const mergedSeriesModels = tooltipIdentityChart.getModel().getSeries();
+  const mergedTooltipParams = mergedSeriesModels.map((seriesModel) => seriesModel.getDataParams(0));
+  assert.deepEqual(
+    replacedTooltipIdentityOption.series.map((series) => series.name),
+    ['B', 'C'],
+    '最终 option 必须保持 B/C 的业务顺序',
+  );
+  assert.deepEqual(
+    mergedSeriesModels.map((seriesModel) => seriesModel.name),
+    ['C', 'B'],
+    '真实 ECharts replaceMerge model 必须复现 C/B 的内部顺序',
+  );
+  assert.deepEqual(
+    mergedTooltipParams.map((params) => ({
+      seriesId: params.seriesId,
+      seriesName: params.seriesName,
+      seriesIndex: params.seriesIndex,
+    })),
+    [
+      { seriesId: replacedTooltipIdentityOption.series[1].id, seriesName: 'C', seriesIndex: 0 },
+      { seriesId: replacedTooltipIdentityOption.series[0].id, seriesName: 'B', seriesIndex: 1 },
+    ],
+    '真实 model params 必须携带可用于稳定绑定的 seriesId',
+  );
+  const mergedTooltip = replacedTooltipIdentityOption.tooltip.formatter(mergedTooltipParams);
+  assert.match(mergedTooltip, /C: 1,200C-unit/, `C 必须使用自己的 unit format: ${mergedTooltip}`);
+  assert.match(mergedTooltip, /B: 0\.25%/, `B 必须使用自己的 percent format: ${mergedTooltip}`);
+} finally {
+  tooltipIdentityChart.dispose();
+}
+
+const duplicateNameIdentityOption = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [
+      { id: 'same-field-percent', field: 'sharedValue', displayName: '重复名称', decimalPlaces: 2, unitSuffix: '%' },
+      { id: 'same-field-unit', field: 'sharedValue', displayName: '重复名称', decimalPlaces: 0, unitSuffix: 'C-unit' },
+    ],
+  },
+  rows: [{ category: '唯一类目', sharedValue: 1200 }],
+  size: { width: 500, height: 320 },
+});
+assert.deepEqual(
+  duplicateNameIdentityOption.series.map((series) => series.id),
+  ['measure:same-field-percent', 'measure:same-field-unit'],
+  '相同 field 和 name 的 measure 必须由规范化业务 id 生成不同 seriesId',
+);
+const idPriorityTooltip = duplicateNameIdentityOption.tooltip.formatter([{
+  seriesId: duplicateNameIdentityOption.series[1].id,
+  seriesName: '重复名称',
+  seriesIndex: 0,
+  value: 1200,
+}]);
+assert.match(idPriorityTooltip, /1,200C-unit/, `seriesId 必须优先于重复 name 和错误 index: ${idPriorityTooltip}`);
+assert.doesNotMatch(idPriorityTooltip, /%/, 'seriesId 命中后不得使用另一 measure 的 percent format');
+const uniqueNameFallbackOption = tooltipIdentityComboOption({ first: false });
+const uniqueNameFallbackTooltip = uniqueNameFallbackOption.tooltip.formatter([{
+  seriesName: 'C',
+  seriesIndex: 0,
+  value: 1200,
+}]);
+assert.match(uniqueNameFallbackTooltip, /1,200C-unit/, '缺失 seriesId 时必须先使用唯一 seriesName');
+const duplicateNameIndexFallbackTooltip = duplicateNameIdentityOption.tooltip.formatter([{
+  seriesName: '重复名称',
+  seriesIndex: 1,
+  value: 1200,
+}]);
+assert.match(
+  duplicateNameIndexFallbackTooltip,
+  /1,200C-unit/,
+  '重复 seriesName 不得任取第一个 measure，只能落入边界受控的 index fallback',
+);
+
 for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
   const normalizedEmptyPercent = normalizeChartViewConfig({
     chartType: 'bar',

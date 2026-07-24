@@ -451,6 +451,15 @@ function measureSeriesIds(measures: ChartMeasure[]): string[] {
   });
 }
 
+function measureSeriesBindings(measures: ChartMeasure[]) {
+  const seriesIds = measureSeriesIds(measures);
+  return measures.map((measure, index) => ({
+    measure,
+    seriesId: seriesIds[index],
+    seriesName: measureLabel(measure),
+  }));
+}
+
 function normalizedUnitText(unit: unknown, unitSuffix?: string): string {
   if (unitSuffix) return unitSuffix;
   const text = String(unit || '').trim();
@@ -751,8 +760,20 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const dataLabelsVisible = true;
 
   const seriesRoles = cartesianSeriesRoles(config);
-  const seriesIds = measureSeriesIds(seriesRoles.map((role) => role.measure));
-  const seriesMeasures = seriesRoles.map((role) => role.measure);
+  const seriesBindings = measureSeriesBindings(seriesRoles.map((role) => role.measure));
+  const seriesMeasures = seriesBindings.map((binding) => binding.measure);
+  const seriesMeasureById = new Map(
+    seriesBindings.map((binding) => [binding.seriesId, binding.measure]),
+  );
+  const seriesNameCounts = new Map<string, number>();
+  seriesBindings.forEach((binding) => {
+    seriesNameCounts.set(binding.seriesName, (seriesNameCounts.get(binding.seriesName) || 0) + 1);
+  });
+  const seriesMeasureByUniqueName = new Map(
+    seriesBindings
+      .filter((binding) => seriesNameCounts.get(binding.seriesName) === 1)
+      .map((binding) => [binding.seriesName, binding.measure]),
+  );
   const leftAxisMeasures = seriesRoles
     .filter((role) => role.yAxisIndex === 0)
     .map((role) => role.measure);
@@ -1068,7 +1089,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     role.measure,
     role.colorIndex,
     role.type,
-    seriesIds[seriesIndex],
+    seriesBindings[seriesIndex].seriesId,
     role.yAxisIndex,
   ));
   const detailedAccessibleSummary = accessibleMicroRightLabels
@@ -1119,7 +1140,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         const items = Array.isArray(params) ? params : [params];
         const titleText = items[0]?.axisValueLabel || items[0]?.name || '';
         const lines = items.map((item: any) => {
-          const measure = seriesMeasures[item.seriesIndex] || seriesMeasures.find((entry) => item.seriesName === measureLabel(entry)) || seriesMeasures[0];
+          const seriesId = String(item?.seriesId ?? '').trim();
+          const seriesName = String(item?.seriesName ?? '').trim();
+          const seriesIndex = Number(item?.seriesIndex);
+          const measure = (seriesId ? seriesMeasureById.get(seriesId) : undefined)
+            ?? (seriesName ? seriesMeasureByUniqueName.get(seriesName) : undefined)
+            ?? (Number.isInteger(seriesIndex) && seriesIndex >= 0 && seriesIndex < seriesMeasures.length
+              ? seriesMeasures[seriesIndex]
+              : seriesMeasures[0]);
           const rawValue = item.value ?? (item.data && typeof item.data === 'object' ? item.data.value : item.data);
           return String(item.marker || '') + item.seriesName + ': ' + formatOptionalMeasureValue(rawValue, measure, formatValue);
         });
