@@ -168,6 +168,32 @@ assert.doesNotMatch(
   'Portal Final QA 不得把持续版本轮询期间的 networkidle 当作业务就绪条件',
 );
 assert.match(finalVisualQaScript, /waitForChart\(portalPage\)/, 'Portal Final QA 必须以真实图表出现作为业务就绪条件');
+assert.match(finalVisualQaScript, /consoleWarnings/, 'Final QA 必须记录控制台 warning 证据');
+assert.match(
+  finalVisualQaScript,
+  /message\.type\(\)\s*===\s*['"]warning['"]/,
+  'Final QA 必须采集 console.warn，不能只记录 console.error',
+);
+assert.match(
+  finalVisualQaScript,
+  /assert\.deepEqual\(pageEvidence\.consoleErrors,\s*\[\]/,
+  'Final QA 输出 ok:true 前必须拒绝任何控制台 error',
+);
+assert.match(
+  finalVisualQaScript,
+  /assert\.deepEqual\(pageEvidence\.consoleWarnings,\s*\[\]/,
+  'Final QA 输出 ok:true 前必须拒绝任何控制台 warning',
+);
+assert.match(
+  finalVisualQaScript,
+  /const\s+samplingCanvas\s*=\s*document\.createElement\(['"]canvas['"]\)/,
+  'Final QA 必须在独立的高频读取 canvas 上采样，不能直接反复读取 ECharts canvas',
+);
+assert.match(
+  finalVisualQaScript,
+  /samplingContext\?\.drawImage\(canvas,\s*0,\s*0\)/,
+  'Final QA 像素采样前必须把 ECharts canvas 绘制到独立读取面',
+);
 assert.match(finalVisualQaScript, /geometry\.collectSeriesGeometry\(/, 'Final QA 必须从真实 series model 采集数据项几何');
 assert.match(finalVisualQaScript, /geometry\.validateChartGeometry\(/, 'Final QA 必须执行共享几何断言');
 assert.match(finalVisualQaScript, /expectedLabelTexts/, 'Final QA 必须从运行时 formatter 计算每个数据标签的期望原值');

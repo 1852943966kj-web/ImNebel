@@ -369,9 +369,15 @@ async function launchBrowser() {
 }
 
 function observePage(page, name) {
-  const evidence = { name, consoleErrors: [], failedApiResponses: [] };
+  const evidence = {
+    name,
+    consoleErrors: [],
+    consoleWarnings: [],
+    failedApiResponses: [],
+  };
   page.on('console', (message) => {
     if (message.type() === 'error') evidence.consoleErrors.push(message.text());
+    if (message.type() === 'warning') evidence.consoleWarnings.push(message.text());
   });
   page.on('response', (response) => {
     if (response.status() >= 400 && /\/api\//.test(response.url())) {
@@ -648,8 +654,12 @@ async function chartEvidence(page) {
       let nonTransparentSamples = 0;
       let pixelSamples = 0;
       if (canvas) {
-        const context = canvas.getContext('2d', { willReadFrequently: true });
-        const pixels = context?.getImageData(0, 0, canvas.width, canvas.height).data;
+        const samplingCanvas = document.createElement('canvas');
+        samplingCanvas.width = canvas.width;
+        samplingCanvas.height = canvas.height;
+        const samplingContext = samplingCanvas.getContext('2d', { willReadFrequently: true });
+        samplingContext?.drawImage(canvas, 0, 0);
+        const pixels = samplingContext?.getImageData(0, 0, canvas.width, canvas.height).data;
         if (pixels) {
           const pixelStep = Math.max(4, Math.floor((canvas.width * canvas.height) / 60_000)) * 4;
           for (let index = 3; index < pixels.length; index += pixelStep) {
@@ -1593,6 +1603,8 @@ try {
   });
 
   Object.values(report.pages).forEach((pageEvidence) => {
+    assert.deepEqual(pageEvidence.consoleErrors, [], `${pageEvidence.name} 不得出现控制台 error`);
+    assert.deepEqual(pageEvidence.consoleWarnings, [], `${pageEvidence.name} 不得出现控制台 warning`);
     assert.deepEqual(pageEvidence.failedApiResponses, [], `${pageEvidence.name} 不得出现失败 API 响应`);
   });
 
