@@ -72,6 +72,8 @@ await build({
 });
 const {
   barVisualOverridesFromViewConfig,
+  barGeometryModelFromVisual,
+  mergeBarVisualGeometry,
   mergeChartVisual,
   normalizeBarGeometryModel,
   optionalBarMaxWidth,
@@ -230,6 +232,23 @@ assert.equal(invalidCanonicalModeSpec.visual.bar.categoryGapPercent, 0);
 assert.equal(invalidCanonicalModeSpec.visual.bar.seriesGapPercent, 100);
 assert.equal(invalidCanonicalModeSpec.visual.bar.widthMode, 'auto');
 assert.equal(invalidCanonicalModeSpec.visual.bar.fixedWidth, 72, '自动模式必须保留固定宽度记忆值');
+const invalidCanonicalGeometryModel = barGeometryModelFromVisual({
+  categoryGapPercent: -10,
+  seriesGapPercent: 140,
+  widthMode: 'invalid',
+  fixedWidth: 72,
+});
+assert.equal(
+  invalidCanonicalGeometryModel.widthMode,
+  invalidCanonicalModeSpec.visual.bar.widthMode,
+  'schema 与共享表单入口必须把非法 canonical widthMode 统一归一为 auto',
+);
+assert.equal(invalidCanonicalGeometryModel.fixedWidth, 72, 'auto 必须跨入口保留固定宽度记忆值');
+assert.equal(
+  barGeometryModelFromVisual({ fixedWidth: 72 }).widthMode,
+  'auto',
+  '缺失 canonical widthMode 不得仅因记忆宽度存在而切换为 fixed',
+);
 assert.equal(
   runtimeSpecToLegacyChartConfig(invalidCanonicalModeSpec).customStyle?.barMaxWidth,
   undefined,
@@ -260,13 +279,36 @@ assert.deepEqual(
   },
   '视觉覆盖必须逐个嵌套域深合并，后层局部 bar 不能清空前层样式',
 );
+const mixedLegacyCanonicalBar = mergeChartVisual(
+  {
+    bar: barVisualOverridesFromViewConfig({
+      customStyle: { barRadius: 6, barFillMode: 'glass' },
+    }),
+  },
+  { bar: { seriesGapPercent: 12 } },
+).bar;
+assert.deepEqual(
+  mergeBarVisualGeometry(
+    mixedLegacyCanonicalBar,
+    barGeometryModelFromVisual(mixedLegacyCanonicalBar),
+  ),
+  {
+    radius: 6,
+    fillMode: 'glass',
+    categoryGapPercent: 20,
+    seriesGapPercent: 12,
+    widthMode: 'auto',
+    fixedWidth: 24,
+  },
+  '混合 legacy 样式与局部 canonical 几何重建后必须保留 radius/fillMode',
+);
 for (const emptyWidth of [undefined, null, '', ' ', 'bad', Number.POSITIVE_INFINITY]) {
   assert.equal(optionalBarMaxWidth(emptyWidth), undefined);
-  assert.equal(resolveBarWidthMode(undefined, emptyWidth), 'auto');
 }
 assert.equal(optionalBarMaxWidth('24'), 24);
-assert.equal(resolveBarWidthMode(undefined, '24'), 'fixed');
-assert.equal(resolveBarWidthMode('auto', '24'), 'auto');
+assert.equal(resolveBarWidthMode(undefined), 'auto');
+assert.equal(resolveBarWidthMode('auto'), 'auto');
+assert.equal(resolveBarWidthMode('fixed'), 'fixed');
 assert.equal(barVisualOverridesFromViewConfig({}), undefined);
 const emptyBarOverrides = barVisualOverridesFromViewConfig({});
 assert.equal(
@@ -1046,6 +1088,16 @@ assert.match(
   chartAttrSource,
   /normalizeAnalysisChartConfig[\s\S]*barGeometryModelFromVisual/,
   '看板端链接分析图表时必须通过共享规范 model 转换柱形几何',
+);
+assert.match(
+  chartAttrSource,
+  /normalizeAnalysisChartConfig[\s\S]*mergeChartVisual\([\s\S]*analysisVisualDefaults[\s\S]*savedVisual[\s\S]*mergeBarVisualGeometry/,
+  '看板端必须先合并分析默认值和局部 visual，再结构保留式覆盖几何字段',
+);
+assert.match(
+  chartAttrSource,
+  /const barGeometryModel = computed\([\s\S]*mergeBarVisualGeometry/,
+  '看板端共享控件 setter 必须基于现有 canonical bar 仅覆盖几何字段',
 );
 assert.match(barGeometryControlsSource, /类目组间距/);
 assert.match(barGeometryControlsSource, /组内系列间距/);

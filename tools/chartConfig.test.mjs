@@ -427,6 +427,7 @@ for (const [option, axisKey, count] of [
 ]) {
   assert.equal(option[axisKey].data.length, count, '自适应柱宽不得裁剪类目源数组');
   assert.equal(option.series.every((series) => series.data.length === count), true, '自适应柱宽不得裁剪系列源数组');
+  assert.equal(option.series[0].barWidth, undefined, '自动模式不得向 ECharts 发送固定 barWidth');
   assert.equal(option.series[0].barMaxWidth, undefined, '自动模式必须交由 ECharts 按动态间距计算柱宽');
   assert.equal(option.series[0].barGap, '0%');
   assert.equal(option.series[0].barCategoryGap, '8%');
@@ -439,8 +440,17 @@ const fixedTwentyFourGeometry = geometryOption({
   barWidthMode: 'fixed',
   barMaxWidth: 24,
 });
-assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth <= 24, true);
-assert.equal(Number.isFinite(fixedTwentyFourGeometry.series[0].barMaxWidth), true);
+assert.equal(fixedTwentyFourGeometry.series[0].barWidth, undefined);
+assert.equal(fixedTwentyFourGeometry.series[0].barMaxWidth, 24, '固定模式必须发送用户选择的柱宽');
+const fixedOversizedGeometry = geometryOption({
+  categories: 6,
+  width: 960,
+  height: 420,
+  seriesCount: 1,
+  barWidthMode: 'fixed',
+  barMaxWidth: 120,
+});
+assert.equal(fixedOversizedGeometry.series[0].barMaxWidth, 96, '固定柱宽仍必须经过 geometry 的 8..96 钳制');
 
 const twoSeriesGeometry = geometryOption({ categories: 6, width: 960, height: 420, seriesCount: 2 });
 assert.equal(twoSeriesGeometry.series.every((series) => series.barMaxWidth === twoSeriesGeometry.series[0].barMaxWidth), true);

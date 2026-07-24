@@ -833,7 +833,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       yAxisIndex,
       barGap: type === 'bar' ? `${geometry.bar.seriesGapPercent}%` : undefined,
       barCategoryGap: type === 'bar' ? `${geometry.bar.categoryGapPercent}%` : undefined,
-      barMaxWidth: type === 'bar' ? resolvedBarMaxWidth : undefined,
+      barMaxWidth: type === 'bar' && config.barWidthMode === 'fixed' ? resolvedBarMaxWidth : undefined,
       lineStyle: type === 'line' ? {
         color: themedSeriesColor,
         width: config.line?.width ?? lineToken?.width ?? 2,

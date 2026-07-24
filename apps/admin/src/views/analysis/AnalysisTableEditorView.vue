@@ -1805,6 +1805,8 @@ import { createRenderMetrics } from '@shared/renderMetrics';
 import {
   barGeometryModelFromVisual,
   barVisualOverridesFromViewConfig,
+  mergeBarVisualGeometry,
+  mergeChartVisual,
   normalizeBarGeometryModel,
 } from '@shared/chartVisualConfig';
 import ComputedFieldModal from './ComputedFieldModal.vue';
@@ -2716,6 +2718,10 @@ function normalizeChartConfig(raw: any = {}) {
     ? raw.visual as ChartVisualSpec
     : {};
   const legacyBar = barVisualOverridesFromViewConfig(raw);
+  const mergedBarVisual = mergeChartVisual(
+    legacyBar ? { bar: legacyBar } : undefined,
+    savedVisual,
+  ).bar;
   return {
     chartType,
     title: raw.title || '',
@@ -2735,11 +2741,10 @@ function normalizeChartConfig(raw: any = {}) {
     gaugePercentLabel: raw.gaugePercentLabel || '完成率',
     visual: {
       ...savedVisual,
-      bar: {
-        ...(legacyBar || {}),
-        ...(savedVisual.bar || {}),
-        ...barGeometryModelFromVisual(savedVisual.bar, raw),
-      },
+      bar: mergeBarVisualGeometry(
+        mergedBarVisual,
+        barGeometryModelFromVisual(mergedBarVisual),
+      ),
     },
     filters: normalizeChartFilters(raw.filters || []),
   };
@@ -3053,10 +3058,7 @@ const barGeometryModel = computed({
     const cfg = stepConfig.value.chart;
     cfg.visual = {
       ...(cfg.visual || {}),
-      bar: {
-        ...(cfg.visual?.bar || {}),
-        ...normalizeBarGeometryModel(model),
-      },
+      bar: mergeBarVisualGeometry(cfg.visual?.bar, model),
     };
     refreshChartIfReady();
   },

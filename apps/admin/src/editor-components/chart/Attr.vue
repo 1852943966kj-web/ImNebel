@@ -274,7 +274,8 @@ import type { DatasetField } from "@/types/data-center";
 import { chartMeasuresForQuery, normalizeChartViewConfig } from "@shared/chartConfig";
 import {
   barGeometryModelFromVisual,
-  normalizeBarGeometryModel,
+  mergeBarVisualGeometry,
+  mergeChartVisual,
 } from "@shared/chartVisualConfig";
 import { buildAutomaticClickLinkagePlan, filterFieldsForChartSource } from "@shared/dashboardFilterLinkage";
 import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
@@ -330,18 +331,14 @@ function normalizeAnalysisChartConfig(step: any, datasetId: string, analysisTabl
   const savedVisual = cfg.visual && typeof cfg.visual === 'object' && !Array.isArray(cfg.visual)
     ? cfg.visual as Record<string, any>
     : {};
-  const visualBar = savedVisual.bar && typeof savedVisual.bar === 'object'
-    ? savedVisual.bar
-    : analysisVisualDefaults.bar && typeof analysisVisualDefaults.bar === 'object'
-      ? analysisVisualDefaults.bar as any
-      : undefined;
+  const visualBar = mergeChartVisual(
+    analysisVisualDefaults as any,
+    savedVisual as any,
+  ).bar;
   const barGeometry = barGeometryModelFromVisual(visualBar, {
     ...analysisVisualDefaults,
     ...cfg,
   });
-  const canonicalBar = { ...(visualBar || {}) };
-  delete canonicalBar.maxWidth;
-  delete canonicalBar.gapPercent;
   const comboConfig = definition.chartType === "combo"
     ? normalizeChartViewConfig({
       chartType: "combo",
@@ -360,10 +357,7 @@ function normalizeAnalysisChartConfig(step: any, datasetId: string, analysisTabl
     tableFields: definition.tableFields,
     visual: {
       ...savedVisual,
-      bar: {
-        ...canonicalBar,
-        ...barGeometry,
-      },
+      bar: mergeBarVisualGeometry(visualBar, barGeometry),
     },
     showXAxisLabels: cfg.showXAxisLabels !== false,
     gaugeDisplayMode: cfg.gaugeDisplayMode || "value",
@@ -685,10 +679,7 @@ const barGeometryModel = computed({
       : {};
     dashboardOverrides.value.visual = {
       ...visual,
-      bar: {
-        ...(visual.bar || {}),
-        ...normalizeBarGeometryModel(model),
-      },
+      bar: mergeBarVisualGeometry(visual.bar, model),
     };
     onChange();
   },

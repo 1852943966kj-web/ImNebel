@@ -68,10 +68,8 @@ export function optionalPercentNumber(
 
 export function resolveBarWidthMode(
   explicitMode: unknown,
-  configuredMaxWidth: unknown,
 ): 'auto' | 'fixed' {
-  if (explicitMode === 'auto' || explicitMode === 'fixed') return explicitMode;
-  return optionalBarMaxWidth(configuredMaxWidth) === undefined ? 'auto' : 'fixed';
+  return explicitMode === 'fixed' ? 'fixed' : 'auto';
 }
 
 export function normalizeBarGeometryModel(
@@ -87,6 +85,19 @@ export function normalizeBarGeometryModel(
   };
 }
 
+export function mergeBarVisualGeometry(
+  visualBar: ChartBarVisual | undefined,
+  geometry: Partial<BarGeometryModel> | undefined,
+): ChartBarVisual {
+  const canonicalBar = { ...(visualBar || {}) };
+  delete canonicalBar.maxWidth;
+  delete canonicalBar.gapPercent;
+  return {
+    ...canonicalBar,
+    ...normalizeBarGeometryModel(geometry),
+  };
+}
+
 export function barGeometryModelFromVisual(
   visualBar: ChartBarVisual | undefined,
   legacyViewConfig?: Record<string, unknown>,
@@ -96,11 +107,7 @@ export function barGeometryModelFromVisual(
     : undefined;
   const source = { ...(legacyBar || {}), ...(visualBar || {}) };
   const legacyMaxWidth = source.maxWidth === 'auto' ? undefined : source.maxWidth;
-  const widthMode = source.widthMode === 'auto' || source.widthMode === 'fixed'
-    ? source.widthMode
-    : source.maxWidth === 'auto'
-      ? 'auto'
-      : resolveBarWidthMode(undefined, source.fixedWidth ?? legacyMaxWidth);
+  const widthMode = resolveBarWidthMode(source.widthMode);
   return normalizeBarGeometryModel({
     categoryGapPercent: source.categoryGapPercent,
     seriesGapPercent: source.seriesGapPercent ?? source.gapPercent,

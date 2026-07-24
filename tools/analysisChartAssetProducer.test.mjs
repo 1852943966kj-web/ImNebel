@@ -142,6 +142,16 @@ assert.match(editor, /raw\.visual\.bar\.widthMode/, '旧版嵌套柱形字段不
 assert.match(editor, /raw\.visual\.bar\.seriesGapPercent/, '分析表已规范化判断必须锁定规范组内间距字段');
 assert.match(
   editor,
+  /function normalizeChartConfig[\s\S]*mergeChartVisual\([\s\S]*legacyBar[\s\S]*savedVisual[\s\S]*mergeBarVisualGeometry/,
+  '分析表必须先合并 legacy 转换结果与局部 canonical bar，再结构保留式覆盖几何字段',
+);
+assert.match(
+  editor,
+  /const barGeometryModel = computed\([\s\S]*mergeBarVisualGeometry/,
+  '分析表共享控件 setter 必须基于现有 canonical bar 仅覆盖几何字段',
+);
+assert.match(
+  editor,
   /raw\.visual\.bar\.fixedWidth === undefined[\s\S]*raw\.visual\.bar\.fixedWidth >= 8[\s\S]*raw\.visual\.bar\.fixedWidth <= 96/,
   '自动模式保留的固定宽度记忆值也必须通过 8..96 规范化门禁',
 );
