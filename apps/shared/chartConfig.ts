@@ -912,6 +912,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const hasDualValueAxes = config.chartType === 'combo' && rightAxisMeasures.length > 0;
   const showXAxisLabels = !isMiniTrend;
   const showVerticalValueAxisMinLabel = !visuallyCompact;
+  const showVerticalValueAxisMaxLabel = false;
   const baseDataLabelFontSize = Math.max(
     MINIMUM_CHART_FONT_SIZE,
     Number(labelToken?.fontSize) || MINIMUM_CHART_FONT_SIZE,
@@ -1452,6 +1453,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           axisLabel: {
             show: showValueAxisLabels,
             showMinLabel: showVerticalValueAxisMinLabel,
+            showMaxLabel: showVerticalValueAxisMaxLabel,
             inside: viewport.axes.yLeft.inside,
             fontSize: axisFontSize,
             color: input.renderTokens?.text.secondary,
@@ -1473,7 +1475,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           axisLine: { show: false },
           axisTick: { show: false },
           splitLine: { show: false },
-          axisLabel: { show: showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
+          axisLabel: { show: showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, showMaxLabel: showVerticalValueAxisMaxLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
         },
       ]
       : {
@@ -1485,7 +1487,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         data: isHorizontal ? categories : undefined,
         axisLabel: isHorizontal
           ? { show: isMiniTrend || prioritizeCoreLabels ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
-          : { show: isMiniTrend ? false : showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
+          : { show: isMiniTrend ? false : showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, showMaxLabel: showVerticalValueAxisMaxLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
         inverse: isHorizontal || undefined,
       },
     series,

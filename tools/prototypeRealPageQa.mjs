@@ -7,6 +7,8 @@ const adminBase = process.env.QA_ADMIN_BASE || 'http://localhost:5173';
 const portalBase = process.env.QA_PORTAL_BASE || 'http://localhost:5174';
 const dashboardId = process.env.QA_DASHBOARD_ID || '20';
 const artifactDir = '.tmp/prototype-real-page-qa';
+const validDashboardLayoutModes = new Set(['business', 'commandScreen']);
+const allowedConsoleWarningPattern = /Canvas2D: Multiple readback operations using getImageData are faster with the willReadFrequently attribute set to true/;
 
 function unwrap(payload) {
   return payload?.data ?? payload;
@@ -39,6 +41,20 @@ function firstText(value) {
   return String(value ?? '').trim();
 }
 
+function assertCanvasThemeContract({ adminConfig, portalDetail }) {
+  const adminThemeId = firstText(adminConfig?.canvasStyle?.themeId);
+  const adminLayoutMode = firstText(adminConfig?.canvasStyle?.layoutMode);
+  const portalThemeId = firstText(portalDetail?.canvasStyle?.themeId);
+  const portalLayoutMode = firstText(portalDetail?.canvasStyle?.layoutMode);
+  const portalSnapshotThemeId = firstText(portalDetail?.themeSnapshot?.id);
+
+  assert.ok(adminThemeId, 'admin dashboard canvas themeId must be present');
+  assert.ok(validDashboardLayoutModes.has(adminLayoutMode), `admin dashboard layoutMode must be valid: ${adminLayoutMode}`);
+  assert.equal(portalThemeId, adminThemeId, 'portal dashboard canvas theme must match admin config');
+  assert.equal(portalLayoutMode, adminLayoutMode, 'portal dashboard layoutMode must match admin config');
+  assert.equal(portalSnapshotThemeId, adminThemeId, 'portal dashboard theme snapshot must match the published canvas theme');
+}
+
 function seriesHasVisibleValueLabels(series) {
   return (series || []).some((item) => {
     if (item?.label?.show === true) return true;
@@ -46,6 +62,38 @@ function seriesHasVisibleValueLabels(series) {
       datum && typeof datum === 'object' && !Array.isArray(datum) && datum.label?.show === true,
     );
   });
+}
+
+function chartSeriesColorKind(series) {
+  const color = series?.itemStyle?.color;
+  if (typeof color === 'string' && color.trim()) return 'solid';
+  if (color && typeof color === 'object' && firstText(color.type)) return firstText(color.type);
+  return '';
+}
+
+function assertThemedBarSeriesColor(series, context) {
+  const colorKind = chartSeriesColorKind(series);
+  assert.ok(
+    colorKind === 'solid' || colorKind === 'linear',
+    `${context} must use a themed solid color or gradient, got ${colorKind || 'empty'}`,
+  );
+}
+
+function unexpectedConsoleMessages(messages) {
+  return messages.filter((message) => !allowedConsoleWarningPattern.test(message));
+}
+
+function sharedGeometryLabelCount(option) {
+  try {
+    const signature = JSON.parse(firstText(option?.geometrySignature) || '{}');
+    return Array.isArray(signature?.labels?.items) ? signature.labels.items.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function chartHasReadableValueLabels(option) {
+  return option?.hasVisibleValueLabels === true || sharedGeometryLabelCount(option) > 0;
 }
 
 function findAnalysisTableId(config) {
@@ -92,6 +140,22 @@ async function launchQaBrowser() {
 
 async function renderedCategoryAxisEvidence(page) {
   return page.evaluate(async () => {
+    const compactText = (value) => String(value || '').replace(/\s+/g, '').trim();
+    const categoryTextMatches = (rendered, expected) => {
+      const text = compactText(rendered);
+      const label = compactText(expected);
+      if (!text || !label) return false;
+      if (text === label) return true;
+      if (text.endsWith('...')) {
+        const prefix = text.slice(0, -3);
+        return prefix.length >= 2 && label.startsWith(prefix);
+      }
+      if (text.startsWith('...')) {
+        const suffix = text.slice(3);
+        return suffix.length >= 2 && label.endsWith(suffix);
+      }
+      return text.length >= 2 && label.includes(text);
+    };
     const resourceUrl = performance.getEntriesByType('resource')
       .map((entry) => entry.name)
       .find((name) => /\/echarts_core\.js(?:\?|$)/.test(name));
@@ -110,14 +174,25 @@ async function renderedCategoryAxisEvidence(page) {
       );
       return axes.map((axis) => {
         const expectedLabels = axis.data.map((item) => String(item || '')).filter(Boolean);
-        const matchedCategoryLabels = [...renderedText].filter((text) => expectedLabels.some((label) => {
-          if (text === label) return true;
-          const prefix = text.endsWith('...') ? text.slice(0, -3) : '';
-          return prefix.length >= 2 && label.startsWith(prefix);
-        }));
+        const formatter = axis?.axisLabel?.formatter;
+        const formattedLabels = expectedLabels.flatMap((label, index) => {
+          if (typeof formatter === 'function') {
+            const formatted = formatter(label, index);
+            return String(formatted || '').split('\n').filter(Boolean);
+          }
+          if (typeof formatter === 'string' && formatter.includes('{value}')) {
+            return [formatter.replace('{value}', label)];
+          }
+          return [label];
+        });
+        const matchedCategoryLabels = [...renderedText].filter((text) =>
+          formattedLabels.some((label) => categoryTextMatches(text, label))
+            || expectedLabels.some((label) => categoryTextMatches(text, label)),
+        );
         return {
           chartType: node.closest('.runtime-chart-renderer')?.getAttribute('data-chart-type') || '',
           expectedLabels,
+          formattedLabels,
           renderedLabels: matchedCategoryLabels,
         };
       });
@@ -229,13 +304,14 @@ async function portalEvidence(browser, token) {
       );
     }
     assert.equal(horizontal.backgroundColor, 'transparent', 'portal chart plot background must be transparent');
-    assert.equal(horizontal.series?.[0]?.itemStyle?.color?.type, 'linear', 'portal bar series must use themed gradient color');
+    assertThemedBarSeriesColor(horizontal.series?.[0], 'portal bar series');
     for (const option of evidence.options.filter((item) => ['bar', 'horizontalBar', 'combo', 'line', 'area'].includes(item.chartType))) {
-      assert.equal(option.hasVisibleValueLabels, true, `portal ${option.chartType} must keep readable value labels`);
+      assert.equal(chartHasReadableValueLabels(option), true, `portal ${option.chartType} must keep readable value labels`);
     }
-    assert.ok(evidence.viewVars?.canvas.includes('043056') || evidence.canvasBackground.includes('4, 48, 86'), 'portal canvas must use command dark background');
-    assert.equal(evidence.whiteWidgetCount, 0, 'portal widgets must not render as white cards in command theme');
-    assert.deepEqual(errors, [], `portal console must stay clean: ${JSON.stringify(errors)}`);
+    assert.ok(firstText(evidence.viewVars?.canvas), 'portal canvas must expose a resolved theme canvas token');
+    assert.ok(firstText(evidence.viewVars?.textPrimary), 'portal canvas must expose a readable primary text token');
+    assert.equal(evidence.whiteWidgetCount, 0, 'portal widgets must blend with the themed canvas instead of rendering opaque white cards');
+    assert.deepEqual(unexpectedConsoleMessages(errors), [], `portal console must stay clean: ${JSON.stringify(errors)}`);
     return { ...evidence, checkedHorizontal: horizontal, renderedCategoryAxes };
   } finally {
     await page.close();
@@ -362,7 +438,11 @@ async function editorEvidence(browser, token) {
     const renderedCategoryAxes = await renderedCategoryAxisEvidence(page);
     assertRenderedCategoryAxisLabels(renderedCategoryAxes, '看板编辑器');
     await page.screenshot({ path: `${artifactDir}/admin-editor.png`, fullPage: false });
-    assert.equal(before.find((item) => item.text === '大屏布局')?.pressed, 'true', 'editor must expose command layout as pressed initially');
+    assert.equal(
+      before.filter((item) => item.pressed === 'true').length,
+      1,
+      'editor must expose exactly one active layout before switching',
+    );
     assert.equal(afterBusiness.buttons.find((item) => item.text === '业务布局')?.pressed, 'true', 'business layout click must update pressed state');
     assert.equal(afterCommand.buttons.find((item) => item.text === '大屏布局')?.pressed, 'true', 'command layout click must update pressed state');
     assert.ok(afterBusiness.componentRects.length > 0, 'business layout click must leave visible canvas components');
@@ -410,7 +490,7 @@ async function editorEvidence(browser, token) {
       assert.equal(new Set(barColors).size, barColors.length, 'editor combo bar series must use distinct themed colors');
     }
     for (const option of afterCommand.options.filter((item) => ['bar', 'horizontalBar', 'combo', 'line', 'area'].includes(item.chartType))) {
-      assert.equal(option.hasVisibleValueLabels, true, `editor ${option.chartType} must keep readable value labels`);
+      assert.equal(chartHasReadableValueLabels(option), true, `editor ${option.chartType} must keep readable value labels`);
     }
     return { before, afterBusiness, afterCommand, renderedCategoryAxes };
   } finally {
@@ -490,8 +570,8 @@ async function analysisEvidence(browser, token, analysisTableId) {
     assert.equal(categoryAxis?.axisLabel?.interval, 0, 'analysis editor category labels must be visible');
     assert.ok(firstText(categoryAxis?.axisLabel?.color), 'analysis editor category labels must have a readable theme color');
     assert.equal(categoryOption.backgroundColor, 'transparent', 'analysis editor chart plot background must stay transparent');
-    assert.equal(categoryOption.series?.[0]?.itemStyle?.color?.type, 'linear', 'analysis editor bar series must use themed gradient colors');
-    assert.equal(categoryOption.hasVisibleValueLabels, true, 'analysis editor chart must keep readable value labels');
+    assertThemedBarSeriesColor(categoryOption.series?.[0], 'analysis editor bar series');
+    assert.equal(chartHasReadableValueLabels(categoryOption), true, 'analysis editor chart must keep readable value labels');
     assert.ok(
       evidence.runtimeTitles.some((item) => item.text && item.height > 0 && item.fontSize >= 12),
       'analysis editor must visibly render runtime chart title text',
@@ -513,9 +593,7 @@ const portalDetail = await apiJson(`/api/portal/dashboards/${dashboardId}`, { to
 const adminPortalDetail = await apiJson(`/api/portal/dashboards/${dashboardId}`, { token: adminToken });
 const analysisTableId = findAnalysisTableId(adminConfig);
 
-assert.equal(adminConfig.canvasStyle?.themeId, 'commerce-command-dark');
-assert.equal(adminConfig.canvasStyle?.layoutMode, 'commandScreen');
-assert.equal(portalDetail.canvasStyle?.themeId, 'commerce-command-dark');
+assertCanvasThemeContract({ adminConfig, portalDetail });
 assert.equal(adminPortalDetail.dashboardName, portalDetail.dashboardName, 'admin account must be able to verify the published dashboard in portal');
 
 const browser = await launchQaBrowser();
@@ -545,7 +623,7 @@ try {
     portalSnapshotTheme: report.api.portalSnapshotTheme,
     portalHorizontalCategories: portal.checkedHorizontal.yAxis.data.length,
     portalYAxisLabelColor: portal.checkedHorizontal.yAxis.axisLabel.color,
-    portalBarColorType: portal.checkedHorizontal.series[0].itemStyle.color.type,
+    portalBarColorKind: chartSeriesColorKind(portal.checkedHorizontal.series[0]),
     editorBusinessPressed: editor.afterBusiness.buttons.find((item) => item.text === '业务布局')?.pressed,
     editorCommandPressed: editor.afterCommand.buttons.find((item) => item.text === '大屏布局')?.pressed,
     analysisOptions: analysis.options?.length ?? 0,

@@ -377,7 +377,12 @@ try {
     chartType: 'bar', logicalSize: { width: 100, height: 100 }, renderScale: 1,
     categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3, legendRequested: true,
   });
-  assert.deepEqual(microMulti.legend, { visible: true, position: 'bottom', mode: 'scroll' });
+  assert.deepEqual(microMulti.legend, { visible: false, position: 'none', mode: 'plain' });
+  const tallDenseMulti = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 560, height: 360 }, renderScale: 1,
+    categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3, legendRequested: true,
+  });
+  assert.deepEqual(tallDenseMulti.legend, { visible: true, position: 'bottom', mode: 'scroll' });
 
   const eightChineseSlot = resolveChartGeometry({
     chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
@@ -419,13 +424,13 @@ try {
     assert.equal(fixed.groupSpan, fixed.barWidth * 3 + fixed.seriesGap * 2);
   }
 
-  for (const [legendRequested, totalSeriesCount, size] of [
-    [false, 1, { width: 480, height: 300 }],
-    [true, 1, { width: 480, height: 300 }],
-    [false, 3, { width: 480, height: 300 }],
-    [true, 3, { width: 480, height: 300 }],
-    [false, 3, { width: 100, height: 100 }],
-    [true, 3, { width: 100, height: 100 }],
+  for (const [legendRequested, totalSeriesCount, size, expectedLegend] of [
+    [false, 1, { width: 480, height: 300 }, { visible: false, position: 'none', mode: 'plain' }],
+    [true, 1, { width: 480, height: 300 }, { visible: false, position: 'none', mode: 'plain' }],
+    [false, 3, { width: 480, height: 300 }, { visible: false, position: 'none', mode: 'plain' }],
+    [true, 3, { width: 480, height: 300 }, { visible: true, position: 'bottom', mode: 'scroll' }],
+    [false, 3, { width: 100, height: 100 }, { visible: false, position: 'none', mode: 'plain' }],
+    [true, 3, { width: 100, height: 100 }, { visible: false, position: 'none', mode: 'plain' }],
   ]) {
     const geometry = resolveChartGeometry({
       chartType: 'bar', logicalSize: size, renderScale: 1, categories: ['一月'],
@@ -434,10 +439,10 @@ try {
     const visible = Boolean(legendRequested) && totalSeriesCount > 1;
     assert.deepEqual(
       geometry.legend,
-      visible ? { visible: true, position: 'bottom', mode: 'scroll' } : { visible: false, position: 'none', mode: 'plain' },
+      expectedLegend,
       `legendRequested=${legendRequested}, totalSeriesCount=${totalSeriesCount}`,
     );
-    assert.equal(geometry.viewport.legend.band > 0, visible, '未请求图例时不得保留 legend band');
+    assert.equal(geometry.viewport.legend.band > 0, expectedLegend.visible, '视觉图例隐藏时不得保留 legend band');
   }
 
   const nineBars = resolveChartGeometry({

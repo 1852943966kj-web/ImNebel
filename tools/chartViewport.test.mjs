@@ -730,10 +730,12 @@ const compactNavigatorTop = compactDualAxisFixture.logicalSize.height
     '横向 slider 必须位于 X 类目标签带下方并保留至少 4px 几何间隔',
   );
   assert.equal(compactDualAxis.axes.x.margin >= 4, true, 'compact 横轴不得再把标签 margin 压到 1px');
+  assert.equal(compactDualAxis.legend.visible, false, '紧凑双轴图必须隐藏底部图例，把空间交还给绘图区与横向 slider');
+  assert.equal(compactDualAxis.legend.band, 0, '视觉图例隐藏时不得继续占用底部 band');
   assert.equal(
-    compactDualAxis.navigator.option.bottom >= compactDualAxis.legend.band + 4,
+    compactDualAxis.navigator.option.bottom >= compactDualAxis.legend.band + (compactDualAxis.legend.visible ? 4 : 0),
     true,
-    '底部图例与横向 slider 必须保留至少 4px 独立间隔',
+    '只有底部图例实际可见时，才需要图例与横向 slider 的独立间隔',
   );
 assert.equal(
   compactNavigatorTop >= compactDualAxis.safePlot.bottom - 0.01,
@@ -755,12 +757,12 @@ assert.equal(
 assert.deepEqual(
   compactDualAxis.legend,
   {
-    visible: true,
-    position: 'bottom',
-    mode: 'scroll',
-    band: compactDualAxis.legend.band,
+    visible: false,
+    position: 'none',
+    mode: 'plain',
+    band: 0,
   },
-  'compact 图例必须使用底部单行 scroll 带',
+  '紧凑双轴图必须隐藏底部图例，避免和 slider/坐标轴争夺像素',
 );
 
 const mediumCategoryFixture = comboFixture({ width: 240, height: 170, categories: 9 });
@@ -1473,9 +1475,10 @@ semanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const semanticStarvedViewport = resolveChartViewport(semanticStarvedFixture);
-assert.equal(semanticStarvedViewport.legend.visible, true, '空间受压不得擅自改变统一图例策略');
-assert.equal(semanticStarvedViewport.legend.position, 'bottom');
-assert.equal(semanticStarvedViewport.legend.mode, 'scroll');
+assert.equal(semanticStarvedViewport.legend.visible, false, '空间受压时必须由统一几何策略隐藏视觉图例，优先保留核心数据和导航');
+assert.equal(semanticStarvedViewport.legend.position, 'none');
+assert.equal(semanticStarvedViewport.legend.mode, 'plain');
+assert.equal(semanticStarvedViewport.legend.band, 0);
 assert.equal(semanticStarvedViewport.navigator.enabled, true, '空间受压仍必须保留完整类目导航');
 const moderateSemanticStarvedFixture = comboFixture({ width: 741, height: 313.5, categories: 25 });
 moderateSemanticStarvedFixture.renderScale = 427.22 / 741;
@@ -1490,10 +1493,19 @@ moderateSemanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const moderateSemanticStarvedViewport = resolveChartViewport(moderateSemanticStarvedFixture);
-assert.equal(moderateSemanticStarvedViewport.legend.visible, true, '空间求解器不得隐藏多系列图例');
-assert.equal(moderateSemanticStarvedViewport.legend.position, 'bottom');
-assert.equal(moderateSemanticStarvedViewport.legend.mode, 'scroll');
+assert.equal(moderateSemanticStarvedViewport.legend.visible, false, '有效高度仍受压且需要 slider 时，统一几何策略必须隐藏视觉图例');
+assert.equal(moderateSemanticStarvedViewport.legend.position, 'none');
+assert.equal(moderateSemanticStarvedViewport.legend.mode, 'plain');
 assert.equal(moderateSemanticStarvedViewport.navigator.enabled, true);
+const tallSemanticNavigatorFixture = {
+  ...moderateSemanticStarvedFixture,
+  logicalSize: { width: 741, height: 520 },
+};
+const tallSemanticNavigatorViewport = resolveChartViewport(tallSemanticNavigatorFixture);
+assert.equal(tallSemanticNavigatorViewport.navigator.enabled, true, '高度充足但宽度仍不足时必须继续保留 slider');
+assert.equal(tallSemanticNavigatorViewport.legend.visible, true, '高度充足时多系列视觉图例必须恢复显示');
+assert.equal(tallSemanticNavigatorViewport.legend.position, 'bottom');
+assert.equal(tallSemanticNavigatorViewport.legend.mode, 'scroll');
 const axisCapacityBaselineFixture = {
   ...compressedNavigatorFixture,
   legend: { visible: false, position: 'none', height: 0 },
@@ -1552,11 +1564,14 @@ assert.equal(
   true,
   '横向导航 option 右侧必须与最终 plot 右侧对齐',
 );
+const compressedNavigatorLegendBand = compressedNavigatorViewport.legend.visible
+  ? compressedNavigatorViewport.legend.band
+  : 0;
 assert.equal(
   compressedNavigatorViewport.navigator.option.bottom
-    >= compressedNavigatorFixture.legend.height,
+    >= compressedNavigatorLegendBand,
   true,
-  '横向导航 option 必须位于 24px 底部图例上方，不能与图例相交',
+  '横向导航 option 必须位于最终可见底部图例上方，不能与图例相交',
 );
 assert.equal(
   compressedNavigatorViewport.navigator.option.bottom
@@ -1569,20 +1584,24 @@ assert.equal(
   compressedNavigatorViewport.grid.bottom * compressedNavigatorFixture.renderScale
     >= 4
       + compressedNavigatorViewport.axes.x.labelBand * compressedNavigatorFixture.renderScale
-      + compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale
+      + compressedNavigatorLegendBand * compressedNavigatorFixture.renderScale
       + 20
       - 0.01,
   true,
-  '最终底部 grid 必须容纳紧凑安全间隔、横轴标签、底部图例和固定导航带四层空间',
+  '最终底部 grid 必须容纳紧凑安全间隔、横轴标签、可见底部图例和固定导航带',
 );
-assert.equal(
-  Math.abs(
-    compressedNavigatorViewport.navigator.option.bottom * compressedNavigatorFixture.renderScale
-      - compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale,
-  ) >= 4,
-  true,
-  '紧凑横向导航器必须与底部图例保留至少 4px 几何间隔',
-);
+if (compressedNavigatorViewport.legend.visible) {
+  assert.equal(
+    Math.abs(
+      compressedNavigatorViewport.navigator.option.bottom * compressedNavigatorFixture.renderScale
+        - compressedNavigatorLegendBand * compressedNavigatorFixture.renderScale,
+    ) >= 4,
+    true,
+    '紧凑横向导航器必须与可见底部图例保留至少 4px 几何间隔',
+  );
+} else {
+  assert.equal(compressedNavigatorViewport.legend.band, 0, '隐藏图例不得继续占用底部空间');
+}
 
 const compactPortalComboFixture = comboFixture({ width: 758, height: 319, categories: 25 });
 compactPortalComboFixture.renderScale = 0.4574;
@@ -1630,18 +1649,15 @@ expandedPortalComboFixture.categoryNavigation = {
 };
 const expandedPortalComboViewport = resolveChartViewport(expandedPortalComboFixture);
 assert.equal(expandedPortalComboViewport.navigator.enabled, true, '门户放大组合图必须保留横向滑动轴');
-assert.equal(expandedPortalComboViewport.legend.position, 'bottom', '宽扁 regular 图例必须保留在底部带');
+assert.equal(expandedPortalComboViewport.legend.visible, false, '宽扁且需要 slider 的门户组合图必须隐藏视觉图例');
+assert.equal(expandedPortalComboViewport.legend.position, 'none');
+assert.equal(expandedPortalComboViewport.legend.mode, 'plain');
 assert.equal(
   expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale <= 73,
   true,
-  '右侧图例应按实际内容预算，不得为 24px 底部图例带预留超过 73px 视觉宽度',
+  '隐藏视觉图例后不得继续预留底部图例带',
 );
-assert.equal(
-    expandedPortalComboViewport.navigator.option.bottom * expandedPortalComboFixture.renderScale
-      >= expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale + 4,
-  true,
-  '底部图例与 navigator 必须保留独立间隔',
-);
+assert.equal(expandedPortalComboViewport.legend.band, 0, '隐藏视觉图例时 legend band 必须为 0');
 assert.equal(
   expandedPortalComboViewport.safePlot.width > 0 && expandedPortalComboViewport.safePlot.height > 0,
   true,

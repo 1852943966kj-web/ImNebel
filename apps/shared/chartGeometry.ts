@@ -99,6 +99,9 @@ export type ChartGeometry = {
 const MAX_LOGICAL_SIZE = 100_000;
 const MAX_SERIES_COUNT = 1_000;
 const MAX_CATEGORY_COUNT = 50_000;
+const MINIMUM_VISUAL_LEGEND_WIDTH = 260;
+const MINIMUM_VISUAL_LEGEND_HEIGHT = 180;
+const MAX_NAVIGATOR_LEGEND_VISUAL_HEIGHT = 260;
 
 function finite(value: unknown, fallback: number): number {
   const numeric = Number(value);
@@ -170,8 +173,11 @@ function minimumWrappedColumnCategorySpan(
     Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth * scale),
   );
   const twoLineReadableSpan = textBasis / 2 + padding;
+  const valueLabelReadableSpan = input.longestValueLabelWidth > 0
+    ? input.longestValueLabelWidth * scale
+    : 0;
   const textSlotSpan = clamp(
-    Math.ceil(Math.max(readableFloor, twoLineReadableSpan)),
+    Math.ceil(Math.max(readableFloor, twoLineReadableSpan, valueLabelReadableSpan)),
     Math.ceil(readableFloor),
     96,
   );
@@ -488,7 +494,18 @@ function resolveStrategy(
         ]),
         minimumBarGroupSlotSpan(input),
       );
-  const legendVisible = input.legendRequested && totalSeriesCount > 1;
+  const navigatorLikely = categoryAxis === 'x'
+    && input.sourceCategoryCount > 0
+    && input.sourceCategoryCount * minimumCategorySpan > width;
+  const constrainedByNavigatorBand = navigatorLikely
+    && input.logicalSize.height * scale <= MAX_NAVIGATOR_LEGEND_VISUAL_HEIGHT;
+  const visualLegendFits = categoryAxis !== 'x'
+    || (
+      canvasWidth > MINIMUM_VISUAL_LEGEND_WIDTH
+      && input.logicalSize.height * scale > MINIMUM_VISUAL_LEGEND_HEIGHT
+      && !constrainedByNavigatorBand
+    );
+  const legendVisible = input.legendRequested && totalSeriesCount > 1 && visualLegendFits;
   return {
     mode,
     text: {

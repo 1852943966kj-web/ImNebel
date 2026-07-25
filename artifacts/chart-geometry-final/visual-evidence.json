@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-07-25T06:33:15.393Z",
-  "commit": "60848edb",
+  "generatedAt": "2026-07-25T07:58:29.039Z",
+  "commit": "ab6e6726",
   "status": "complete",
   "records": [
     {
@@ -34,18 +34,18 @@
         "height": 320,
         "deviceScaleFactor": 1
       },
-      "signature": "{\"labels\":{\"items\":[],\"rail\":{\"backgroundColor\":\"transparent\",\"contentHeight\":0,\"contentWidth\":0,\"rect\":{\"height\":199.04000000000002,\"width\":522.5,\"x\":47,\"y\":8},\"scrollX\":false,\"scrollY\":false,\"visible\":false}},\"normalizedInput\":{\"axisFontSize\":11,\"barSeriesCount\":1,\"categories\":[\"门店1\",\"门店2\",\"门店3\",\"门店4\",\"门店5\",\"门店6\",\"门店7\",\"门店8\",\"门店9\",\"门店10\",\"门店11\",\"门店12\",\"门店13\",\"门店14\",\"门店15\",\"门店16\",\"门店17\",\"门店18\",\"门店19\",\"门店20\",\"门店21\"],\"categoryGapPercent\":20,\"chartType\":\"combo\",\"dataLabelFontSize\":11,\"fontFamily\":\"SimSun, \\\"宋体\\\", STSong, serif\",\"legendRequested\":true,\"logicalSize\":{\"height\":294,\"width\":600},\"longestValueLabelWidth\":33,\"renderScale\":1,\"seriesGapPercent\":30,\"sourceCategoryCount\":21,\"titleFontSize\":13,\"totalSeriesCount\":2,\"widthMode\":\"auto\"},\"phase\":\"initial\",\"plot\":{\"height\":199.04000000000002,\"width\":522.5,\"x\":47,\"y\":8},\"rendered\":null}",
+      "signature": "{\"labels\":{\"items\":[],\"rail\":{\"backgroundColor\":\"transparent\",\"contentHeight\":0,\"contentWidth\":0,\"rect\":{\"height\":212.01999999999998,\"width\":522.5,\"x\":47,\"y\":8},\"scrollX\":false,\"scrollY\":false,\"visible\":false}},\"normalizedInput\":{\"axisFontSize\":11,\"barSeriesCount\":1,\"categories\":[\"门店1\",\"门店2\",\"门店3\",\"门店4\",\"门店5\",\"门店6\",\"门店7\",\"门店8\",\"门店9\",\"门店10\",\"门店11\",\"门店12\",\"门店13\",\"门店14\",\"门店15\",\"门店16\",\"门店17\",\"门店18\",\"门店19\",\"门店20\",\"门店21\"],\"categoryGapPercent\":20,\"chartType\":\"combo\",\"dataLabelFontSize\":11,\"fontFamily\":\"SimSun, \\\"宋体\\\", STSong, serif\",\"legendRequested\":true,\"logicalSize\":{\"height\":294,\"width\":600},\"longestValueLabelWidth\":33,\"renderScale\":1,\"seriesGapPercent\":30,\"sourceCategoryCount\":21,\"titleFontSize\":13,\"totalSeriesCount\":2,\"widthMode\":\"auto\"},\"phase\":\"initial\",\"plot\":{\"height\":212.01999999999998,\"width\":522.5,\"x\":47,\"y\":8},\"rendered\":null}",
       "chartType": "combo",
       "sourceRowCount": 21,
       "axisCategoryCount": 21,
       "seriesPointCount": 21,
       "sourceCategoryCount": 21,
-      "renderedTextCount": 94,
+      "renderedTextCount": 57,
       "visibleRawWindow": {
         "startRawIndex": 0,
-        "endRawIndex": 19
+        "endRawIndex": 13
       },
-      "paintedPixels": 27174,
+      "paintedPixels": 26597,
       "minimumContrast": 8.4,
       "overlaps": [],
       "screenshot": "analysis-editor.png",

@@ -573,6 +573,36 @@ assertBottomOrHiddenLegend('long-series-names', longLegendOption, true);
 assert.deepEqual(longLegendOption.legend.data, longLegendNames,
   '超长系列名必须保留在底部单行 scroll，不得截断或挪到左右绘图区');
 
+const narrowBusinessComboLegendOption = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [
+      { field: 'actual', displayName: '实际销售额', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' },
+      { field: 'target', displayName: '销售目标', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' },
+    ],
+    lineMeasures: [{ field: 'rate', displayName: '人员销售完成率', aggregation: 'AVG', unitSuffix: '%' }],
+  },
+  rows: Array.from({ length: 25 }, (_, index) => ({
+    owner: `负责人${index + 1}`,
+    actual: 8_202_000 - index * 42_000,
+    target: 5_422_000 - index * 31_000,
+    rate: 80 + index,
+  })),
+  renderTokens: unifiedTokens,
+  size: { width: 233, height: 167 },
+});
+assert.equal(
+  narrowBusinessComboLegendOption.legend.show,
+  false,
+  '窄业务 combo 卡片放不下底部图例时必须隐藏视觉图例，避免图例文字越界',
+);
+assert.match(
+  String(narrowBusinessComboLegendOption.__dashboardAccessibleSummary || ''),
+  /实际销售额.*销售目标.*人员销售完成率/,
+  '隐藏窄图例时必须用可访问摘要保留全部系列身份',
+);
+
 for (const chartType of ['combo', 'pie', 'funnel']) {
   const config = chartType === 'combo'
     ? { chartType, xField: ['category'], barMeasures: [multiMeasures[0]], lineMeasures: [multiMeasures[1]] }
@@ -759,6 +789,74 @@ assert.equal(
   true,
   '密集组合图的初始窗口必须至少容纳两个类目且小于全集',
 );
+const compactMultiLabelRows = Array.from({ length: 25 }, (_, index) => ({
+  owner: `负责人${index + 1}`,
+  actual: [0, 8000, 1_140_000, 52_900, 2_915_300, 139_900, 120_500, 131_400][index] ?? 100_000 + index * 10_000,
+  target: [40_000, 1_140_000, 65_000, 2_915_300, 139_900, 120_500, 131_400, 120_000][index] ?? 120_000 + index * 12_000,
+  rate: [1129.26, 661.77, 255.72, 215.27, 137.68, 125.10, 96.4, 88.2][index] ?? 80 + index,
+}));
+const compactMultiLabelConfig = {
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [
+      { field: 'actual', displayName: '实际销售额', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' },
+      { field: 'target', displayName: '销售目标', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' },
+    ],
+    lineMeasures: [{ field: 'rate', displayName: '人员销售完成率', aggregation: 'AVG', unitSuffix: '%' }],
+};
+const compactMultiLabelCombo = buildAxisChartOption({
+  config: compactMultiLabelConfig,
+  rows: compactMultiLabelRows,
+  size: { width: 368, height: 156 },
+});
+const compactMultiLabelNavigator = compactMultiLabelCombo.dataZoom?.[0];
+const compactMultiLabelPlotWidth = 368 - compactMultiLabelCombo.grid.left - compactMultiLabelCombo.grid.right;
+const compactMultiLabelWidth = Number(compactMultiLabelCombo.series[0].__dashboardEstimatedLabelWidth);
+const compactMultiLabelVisibleCount = compactMultiLabelNavigator
+  ? Number(compactMultiLabelNavigator.endValue) - Number(compactMultiLabelNavigator.startValue) + 1
+  : compactMultiLabelRows.length;
+assert.equal(compactMultiLabelCombo.xAxis.data.length, compactMultiLabelRows.length, '小卡片 combo 不得裁剪源类目数组');
+assert.equal(
+  compactMultiLabelCombo.series.every((series) => series.data.length === compactMultiLabelRows.length),
+  true,
+  '小卡片 combo 不得裁剪系列源数据',
+);
+assert.equal(
+  compactMultiLabelCombo.series.every((series) => series.label.show === true),
+  true,
+  '小卡片 combo 必须保留全量标签语义，不能靠隐藏解决拥挤',
+);
+assert.ok(compactMultiLabelNavigator, '多标签小卡片放不下全集时必须启用系统横向 slider');
+assert.equal(
+  compactMultiLabelVisibleCount <= Math.max(1, Math.floor(compactMultiLabelPlotWidth / compactMultiLabelWidth)),
+  true,
+  `多标签小卡片当前窗口必须服从最宽数据标签容量: ${JSON.stringify({
+    compactMultiLabelVisibleCount,
+    compactMultiLabelPlotWidth,
+    compactMultiLabelWidth,
+  })}`,
+);
+const resizedMultiLabelCombo = buildAxisChartOption({
+  config: compactMultiLabelConfig,
+  rows: compactMultiLabelRows,
+  size: { width: 455, height: 195 },
+});
+const resizedMultiLabelNavigator = resizedMultiLabelCombo.dataZoom?.[0];
+const resizedMultiLabelPlotWidth = 455 - resizedMultiLabelCombo.grid.left - resizedMultiLabelCombo.grid.right;
+const resizedMultiLabelWidth = Number(resizedMultiLabelCombo.series[0].__dashboardEstimatedLabelWidth);
+const resizedMultiLabelVisibleCount = resizedMultiLabelNavigator
+  ? Number(resizedMultiLabelNavigator.endValue) - Number(resizedMultiLabelNavigator.startValue) + 1
+  : compactMultiLabelRows.length;
+assert.ok(resizedMultiLabelNavigator, '缩放后多标签 combo 仍放不下全集时必须保留系统横向 slider');
+assert.equal(
+  resizedMultiLabelVisibleCount <= Math.max(1, Math.floor(resizedMultiLabelPlotWidth / (resizedMultiLabelWidth * 1.08))),
+  true,
+  `多标签 slider 窗口必须包含边界夹紧安全带: ${JSON.stringify({
+    resizedMultiLabelVisibleCount,
+    resizedMultiLabelPlotWidth,
+    resizedMultiLabelWidth,
+  })}`,
+);
 const denseLabelOne = denseAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 0);
 const denseLabelTwo = denseAdaptiveCombo.xAxis.axisLabel.formatter('类目-2', 1);
 assert.notEqual(denseLabelOne, denseLabelTwo, '密集换行不能把不同类目截断成相同文本');
@@ -917,9 +1015,10 @@ const compactSuppressedLegend = buildAxisChartOption({
   renderScale: 427.22 / 741,
 });
 assert.equal(compactSuppressedLegend.__dashboardAdaptiveMode, 'compact');
-assert.notEqual(compactSuppressedLegend.legend.show, false, '空间受压不得隐藏多系列图例');
-assert.equal(compactSuppressedLegend.yAxis[0].axisLabel.show, true, '保留图例不得隐藏左数值轴');
-assert.equal(compactSuppressedLegend.yAxis[1].axisLabel.show, true, '保留图例不得隐藏右折线数值轴');
+assert.equal(compactSuppressedLegend.legend.show, false, '空间受压且存在类目 slider 时必须隐藏视觉图例，把高度还给绘图区');
+assert.match(String(compactSuppressedLegend.__dashboardAccessibleSummary || ''), /销售额.*完成率/, '隐藏受压图例时必须保留系列身份摘要');
+assert.equal(compactSuppressedLegend.yAxis[0].axisLabel.show, true, '隐藏受压图例不得隐藏左数值轴');
+assert.equal(compactSuppressedLegend.yAxis[1].axisLabel.show, true, '隐藏受压图例不得隐藏右折线数值轴');
 
 const denseHorizontalNavigatorOption = buildAxisChartOption({
   config: {
@@ -1172,19 +1271,39 @@ assert.equal(twoSeriesGeometry.series.every((series) => series.barMaxWidth === t
 assert.equal(twoSeriesGeometry.series[0].barMaxWidth, undefined);
 
 const initialCapacityBySeries = [1, 3, 5].map((seriesCount) => {
-  const option = geometryOption({ categories: 21, width: 420, height: 260, seriesCount });
+  const width = 420;
+  const option = geometryOption({ categories: 21, width, height: 260, seriesCount });
   return {
     seriesCount,
     visibleCount: Number(option.dataZoom?.[0]?.endValue ?? 20)
       - Number(option.dataZoom?.[0]?.startValue ?? 0)
       + 1,
+    plotWidth: width - option.grid.left - option.grid.right,
+    labelWidth: Number(option.series[0].__dashboardEstimatedLabelWidth || 0),
     option,
   };
 });
 assert.equal(
-  initialCapacityBySeries.every((entry) => entry.visibleCount === initialCapacityBySeries[0].visibleCount),
+  initialCapacityBySeries[1].visibleCount,
+  initialCapacityBySeries[0].visibleCount,
+  '同等最宽标签时，X 类目容量不得因为系列数量增加而变化',
+);
+initialCapacityBySeries.forEach(({ visibleCount, plotWidth, labelWidth, seriesCount }) => {
+  assert.equal(
+    visibleCount <= Math.max(1, Math.floor(plotWidth / Math.max(1, labelWidth))),
+    true,
+    `X 类目容量必须服从最宽数据标签槽位，而不是裸类目数量: ${JSON.stringify({
+      seriesCount,
+      visibleCount,
+      plotWidth,
+      labelWidth,
+    })}`,
+  );
+});
+assert.equal(
+  initialCapacityBySeries[2].visibleCount < initialCapacityBySeries[0].visibleCount,
   true,
-  'X 类目容量必须只由可用绘图区与稳健标签槽位决定，不能把系列数混入容量策略',
+  '新增系列带来更宽数据标签时，当前窗口必须收缩以避免标签相交',
 );
 initialCapacityBySeries.forEach(({ seriesCount, option }) => {
   assert.equal(option.xAxis.data.length, 21);
@@ -2191,6 +2310,8 @@ const billionScaleComboOption = buildAxisChartOption({
 
 assert.match(billionScaleComboOption.yAxis[0].axisLabel.formatter(1_280_000_000), /亿$/, '十亿级左轴应自动使用紧凑单位');
 assert.match(billionScaleComboOption.yAxis[1].axisLabel.formatter(9_600_000_000), /亿$/, '十亿级右轴应自动使用紧凑单位');
+assert.equal(billionScaleComboOption.yAxis[0].axisLabel.showMaxLabel, false, '左 value 轴顶部最大刻度不得越出画布');
+assert.equal(billionScaleComboOption.yAxis[1].axisLabel.showMaxLabel, false, '右 value 轴顶部最大刻度不得越出画布');
 assert.equal(billionScaleComboOption.grid.left > 10, true, '十亿级左轴必须使用独立 gutter');
 assert.equal(billionScaleComboOption.grid.right > 10, true, '十亿级右轴必须使用独立 gutter');
 assert.equal(plotAreaRatio(billionScaleComboOption, 560, 360) > 0, true, '大数轴 gutter 不得吞掉绘图区');
@@ -2206,8 +2327,9 @@ const trueCompactComboOption = buildAxisChartOption({
   size: { width: 220, height: 160 },
 });
 
-assert.notEqual(trueCompactComboOption.legend.show, false, '真正 compact 的多系列图仍须显示图例');
-assert.equal(trueCompactComboOption.grid.bottom >= 22, true, 'compact 图在保留顶部标签安全带后仍须为横轴与图例留出底部空间');
+assert.equal(trueCompactComboOption.legend.show, false, '窄 compact 多系列图必须隐藏视觉图例，避免挤占绘图区');
+assert.match(String(trueCompactComboOption.__dashboardAccessibleSummary || ''), /目标.*完成率/, '窄 compact 隐藏图例时必须保留系列身份摘要');
+assert.equal(trueCompactComboOption.grid.bottom >= 22, true, 'compact 图在保留顶部标签安全带后仍须为横轴与导航留出底部空间');
 assert.equal(plotAreaRatio(trueCompactComboOption, 220, 160) >= 0.3, true, 'compact 图的安全区不能吞掉主要绘图区');
 assert.equal(trueCompactComboOption.xAxis.axisLabel.interval, 0, 'compact 编辑态横轴也必须显示当前视窗内全部标签');
 
@@ -2274,12 +2396,12 @@ const compactAdaptiveOption = adaptiveDualAxisOption({ width: 240, height: 170 }
 assert.equal(compactAdaptiveOption.__dashboardAdaptiveMode, 'compact');
 assert.equal(compactAdaptiveOption.yAxis[0].splitNumber, 3, 'compact 左数值轴必须使用 3 split');
 assert.equal(compactAdaptiveOption.yAxis[1].splitNumber, 3, 'compact 右数值轴必须使用 3 split');
-assert.equal(compactAdaptiveOption.legend.type, 'scroll');
-assert.equal(compactAdaptiveOption.legend.orient, 'horizontal');
-assert.equal(Number.isFinite(Number(compactAdaptiveOption.legend.bottom)), true);
-assert.equal(compactAdaptiveOption.legend.left, compactAdaptiveOption.grid.left);
-assert.equal(compactAdaptiveOption.legend.right, compactAdaptiveOption.grid.right);
-assert.equal(Number(compactAdaptiveOption.legend.height) > 0, true, '底部图例必须限制在独立图例带内');
+assert.equal(compactAdaptiveOption.legend.show, false, '窄 compact 多系列图必须隐藏视觉图例，避免图例挤压和越界');
+assert.match(
+  String(compactAdaptiveOption.__dashboardAccessibleSummary || ''),
+  /实际销售额.*销售目标.*完成率/,
+  '窄 compact 隐藏图例时必须保留全部系列身份摘要',
+);
 assert.equal(compactAdaptiveOption.dataZoom?.length, 1);
 
 const microAdaptiveOption = adaptiveDualAxisOption({ width: 100, height: 100 }, 18);

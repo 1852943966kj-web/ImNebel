@@ -394,7 +394,15 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
   }
 
   const axisLength = nonNegativeNumber(horizontalBar ? input.plotHeight : input.plotWidth);
-  const minimumSlot = Math.max(1, nonNegativeNumber(input.minimumCategorySpan));
+  const rawMinimumSlot = Math.max(1, nonNegativeNumber(input.minimumCategorySpan));
+  const valueLabelSlot = horizontalBar ? 0 : nonNegativeNumber(input.longestValueLabelWidth);
+  const sourceFitsValueLabels = valueLabelSlot > 0
+    && count > 0
+    && count * valueLabelSlot <= axisLength + 0.5;
+  const collisionSafeValueSlot = valueLabelSlot > 0 && !sourceFitsValueLabels
+    ? valueLabelSlot * 1.08
+    : valueLabelSlot;
+  const minimumSlot = Math.max(1, rawMinimumSlot, collisionSafeValueSlot);
   const capacity = Math.max(1, Math.floor(axisLength / minimumSlot));
   const visibleCount = count > 0 ? Math.min(count, Math.max(1, capacity)) : 0;
   const enabled = supportedChartTypes.has(input.chartType)

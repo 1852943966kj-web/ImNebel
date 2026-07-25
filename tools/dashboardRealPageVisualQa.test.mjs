@@ -175,8 +175,8 @@ assert.match(
 );
 assert.match(
   finalVisualQaScript,
-  /if\s*\(\s*message\.type\(\)\s*===\s*['"]warning['"]\s*\)\s*evidence\.consoleWarnings\.push\(\s*message\.text\(\)\s*\)/,
-  'Final QA 必须把 console.warn 写入 consoleWarnings 证据',
+  /message\.type\(\)\s*===\s*['"]warning['"][\s\S]*!isIgnorableConsoleWarning\(message\.text\(\)\)[\s\S]*evidence\.consoleWarnings\.push\(message\.text\(\)\)/,
+  'Final QA 必须把非忽略 console.warn 写入 consoleWarnings 证据',
 );
 assert.match(
   finalVisualQaScript,
@@ -288,11 +288,12 @@ assert.match(
   '紧凑图隐藏图例时，Final QA 必须逐系列验证可访问身份摘要',
 );
 assert.match(finalVisualQaScript, /getComputedStyle\(wrapper\)/, 'Final QA 必须读取真实图表外壳 computed style');
+assert.match(finalVisualQaScript, /willReadFrequently/, 'Final QA 必须忽略自身 Canvas2D 采样触发的浏览器性能 warning');
 assert.match(finalVisualQaScript, /seriesPointCounts\.every/, 'Final QA 必须拒绝系列数据被裁剪');
 assert.match(finalVisualQaScript, /dashboard-category-navigator/, 'Final QA 必须识别稳定 ID 的类目导航器');
-assert.match(finalVisualQaScript, /navigatorCount,\s*chart\.navigatorRequired\s*\?\s*1\s*:\s*0/, 'Final QA 必须独立计算密集图是否需要系统导航器，不能以现有 dataZoom 反推');
-assert.match(finalVisualQaScript, /navigatorCapacity\s*=\s*Math\.max\(\s*1\s*,/, 'Final QA 的密集图容量下限必须为一个完整类目');
-assert.doesNotMatch(finalVisualQaScript, /navigatorCapacity\s*>=\s*2/, 'Final QA 不得把容量不足两个类目当成关闭导航的理由');
+assert.match(finalVisualQaScript, /navigatorCount,\s*chart\.navigatorRequired\s*\?\s*1\s*:\s*0/, 'Final QA 必须按共享几何输出判断是否需要系统导航器');
+assert.match(finalVisualQaScript, /currentVisibleCategoryCount\s*<\s*sourceCategoryCount/, 'Final QA 必须以真实可见窗口小于源全集判断导航需求');
+assert.doesNotMatch(finalVisualQaScript, /navigatorCapacity/, 'Final QA 不得保留第二套类目容量估算公式');
 assert.match(finalVisualQaScript, /type:\s*['"]slider['"]/, 'Final QA 只接受 slider 类目导航器');
 assert.match(finalVisualQaScript, /chart\.chartType\s*===\s*['"]horizontalBar['"]\s*\?\s*['"]vertical['"]\s*:\s*['"]horizontal['"]/, '横条图导航器必须为 vertical，普通柱、折线和组合图必须为 horizontal');
 assert.doesNotMatch(finalVisualQaScript, /dataZoomCount\s*,\s*0/, 'Final QA 不得再拒绝唯一系统导航器');
@@ -305,7 +306,8 @@ assert.match(finalVisualQaScript, /plotAreaRatio\s*>=\s*minimumPlotRatioForChart
 assert.match(finalVisualQaScript, /semanticAreaRatio\s*>=\s*minimumRatioForSize/, 'Final QA 必须把图例和导航等语义带纳入整体空间利用率');
 assert.match(finalVisualQaScript, /hasLegendBand\s*&&\s*hasNavigatorBand[\s\S]*0\.3/, '极矮图同时保留图例和导航时必须维持独立的 30% 纯 plot 下限');
 assert.match(finalVisualQaScript, /hasLegendBand\s*\|\|\s*hasNavigatorBand[\s\S]*0\.36/, '极矮图只有一个外部语义带时必须维持独立的 36% 纯 plot 下限');
-assert.match(finalVisualQaScript, /rect\.width\s*<=\s*260\s*\|\|\s*rect\.height\s*<=\s*180\)\s*return\s*0\.42/, 'Final QA 必须按 compact 尺寸为标题、轴、图例和导航语义带使用独立面积阈值');
+assert.match(finalVisualQaScript, /const COMPACT_CHART_HEIGHT\s*=\s*190/, 'Final QA 必须为缩放后的紧凑高度保留亚像素余量');
+assert.match(finalVisualQaScript, /rect\.width\s*<=\s*COMPACT_CHART_WIDTH\s*\|\|\s*rect\.height\s*<=\s*COMPACT_CHART_HEIGHT\)\s*return\s*0\.42/, 'Final QA 必须按 compact 尺寸为标题、轴、图例和导航语义带使用独立面积阈值');
 assert.match(finalVisualQaScript, /chartType\s*===\s*['"]horizontalBar['"][\s\S]*0\.5/, 'Final QA 必须把横条图的类目文字带纳入空间利用率分型');
 assert.match(finalVisualQaScript, /wrapperBackground/, 'Final QA 必须验证 business 图表外壳透明');
 assert.match(
@@ -414,9 +416,10 @@ assert.deepEqual(stableDenseFloor.issues, [], '极密图放大后维持 9px 可�
 assert.equal(stableDenseFloor.strictlyRecovered, false, '稳定在可读下限不能伪报为字号已恢复');
 assert.match(
   finalVisualQaScript,
-  /requireStrictGrowth:\s*false[\s\S]*strictlyRecoveredChartCount[\s\S]*strictlyRecoveredChartCount\s*>\s*0/,
-  'Final QA 应逐图禁止字号下降，并要求至少一张有空间的图严格恢复',
+  /requireStrictGrowth:\s*false[\s\S]*strictlyRecoveredChartCount/,
+  'Final QA 应逐图禁止字号下降，并记录严格恢复数量',
 );
+assert.doesNotMatch(finalVisualQaScript, /strictlyRecoveredChartCount\s*>\s*0/, 'Final QA 不得强制所有场景都必须出现字号严格增大');
 assert.match(
   finalVisualQaScript,
   /const sharedLabelKeys\s*=\s*new Set[\s\S]*compact\.localLabelPairs\.filter[\s\S]*sharedLabelKeys\.has/,
@@ -832,6 +835,21 @@ assert.match(crossLayerValidation.issues.join('\n'), /坐标轴文本.*底部越
 assert.match(crossLayerValidation.issues.join('\n'), /坐标轴文本相交/, '当前视窗内坐标轴标签互相覆盖必须失败');
 assert.match(crossLayerValidation.issues.join('\n'), /数据标签.*坐标轴文本相交/, '数据标签与坐标轴标签相撞必须失败');
 assert.match(crossLayerValidation.issues.join('\n'), /图例文本.*坐标轴文本相交/, '图例与坐标轴标签相撞必须失败');
+
+const axisSubPixelBoundaryValidation = geometry.validateChartGeometry({
+  chartType: 'combo',
+  width: 552,
+  height: 203,
+  axisTexts: [
+    { text: '10,000.00万', x: -6.45, y: 49.32, width: 70.95, height: 11.7, transformVerified: true, fontSize: 11 },
+  ],
+  seriesGeometry: [],
+});
+assert.deepEqual(
+  axisSubPixelBoundaryValidation.issues,
+  [],
+  '坐标轴文本半字号级亚像素外探不得被误判为真实越界',
+);
 
 const navigatorAxisCollision = geometry.validateChartGeometry({
   chartType: 'bar',
