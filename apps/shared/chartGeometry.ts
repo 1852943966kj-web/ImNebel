@@ -16,6 +16,7 @@ import { collectGraphemes } from 'unicode-segmenter/grapheme';
 
 export const CHART_FONT_FAMILY = 'SimSun, "宋体", STSong, serif';
 export const MINIMUM_CHART_FONT_SIZE = 11;
+const MINIMUM_BAR_WIDTH = 4;
 
 export type ChartAdaptiveMode = ChartViewportMode;
 export type ChartGeometryStrategy = ChartViewportGeometryStrategy;
@@ -146,6 +147,37 @@ function resolveMode(width: number, height: number): ChartAdaptiveMode {
   return 'regular';
 }
 
+function minimumBarGroupSlotSpan(input: NormalizedChartGeometryInput): number {
+  const barSeriesCount = Math.max(1, input.barSeriesCount);
+  const gapRatio = input.seriesGapPercent / 100;
+  const occupiedRatio = Math.max(0.01, 1 - input.categoryGapPercent / 100);
+  return (
+    MINIMUM_BAR_WIDTH * barSeriesCount
+    + MINIMUM_BAR_WIDTH * gapRatio * Math.max(0, barSeriesCount - 1)
+  ) / occupiedRatio;
+}
+
+function minimumWrappedColumnCategorySpan(
+  input: NormalizedChartGeometryInput,
+  categoryMetrics: CategoryMetrics,
+  visualAxisFontSize: number,
+  scale: number,
+): number {
+  const padding = Math.max(6, visualAxisFontSize * 0.55);
+  const readableFloor = visualAxisFontSize * 2.2;
+  const textBasis = Math.min(
+    visualAxisFontSize * 8,
+    Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth * scale),
+  );
+  const twoLineReadableSpan = textBasis / 2 + padding;
+  const textSlotSpan = clamp(
+    Math.ceil(Math.max(readableFloor, twoLineReadableSpan)),
+    Math.ceil(readableFloor),
+    96,
+  );
+  return Math.max(textSlotSpan, minimumBarGroupSlotSpan(input));
+}
+
 type NormalizedChartGeometryInput = ChartGeometry['normalizedInput'];
 
 function stableJson(value: unknown): string {
@@ -171,10 +203,19 @@ export function measureCategoryMetrics(
   measureText: (category: string, fontSize: number, fontFamily: string) => number = measureChartText,
   fontFamily = CHART_FONT_FAMILY,
 ): CategoryMetrics {
-  const widths = categories.map((value) => (
-    measureForcedLineWidth(String(value ?? ''), fontSize, measureText, fontFamily)
+  const labels = categories.map((value) => String(value ?? ''));
+  const widths = labels.map((label) => (
+    measureForcedLineWidth(label, fontSize, measureText, fontFamily)
   ));
-  const cappedWidths = widths.map((width) => Math.min(width, fontSize * 8));
+  const cappedWidths = labels.map((label, index) => {
+    const longestForcedLineLength = Math.max(
+      0,
+      ...splitForcedLines(label).map((line) => splitGraphemes(line).length),
+    );
+    return longestForcedLineLength <= 32
+      ? widths[index]
+      : Math.min(widths[index], fontSize * 8);
+  });
   return {
     widths,
     cappedWidths,
@@ -438,20 +479,14 @@ function resolveStrategy(
   const horizontalLabelLanesHeight = totalSeriesCount * horizontalLabelBlockHeight
     + Math.max(0, totalSeriesCount - 1) * horizontalLabelLaneGap;
   const minimumCategorySpan = categoryAxis === 'x'
-    ? clamp(
-        Math.ceil(Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth * scale)) + 8,
-        48,
-        96,
-      )
+    ? minimumWrappedColumnCategorySpan(input, categoryMetrics, visualAxisFontSize, scale)
     : Math.max(
         Math.ceil(MINIMUM_CHART_FONT_SIZE * 1.35),
         ...(explicitRightLabels ? [] : [
           Math.ceil(horizontalCategoryTextHeight),
           Math.ceil(horizontalLabelLanesHeight),
         ]),
-        (4 * barSeriesCount
-          + 4 * (input.seriesGapPercent / 100) * Math.max(0, barSeriesCount - 1))
-          / Math.max(0.01, 1 - input.categoryGapPercent / 100),
+        minimumBarGroupSlotSpan(input),
       );
   const legendVisible = input.legendRequested && totalSeriesCount > 1;
   return {
@@ -464,7 +499,7 @@ function resolveStrategy(
     },
     axis: { valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2, showNames: mode === 'regular', reserveOutsideLabels: mode !== 'micro' },
     legend: { visible: legendVisible, position: legendVisible ? 'bottom' : 'none', mode: legendVisible ? 'scroll' : 'plain' },
-    bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: 4 },
+    bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: MINIMUM_BAR_WIDTH },
     navigator: { categoryAxis, orientation: categoryAxis === 'x' ? 'horizontal' : 'vertical', minimumCategorySpan },
     minimumVisibleCategories: 1,
     preserveAllSeries: true,

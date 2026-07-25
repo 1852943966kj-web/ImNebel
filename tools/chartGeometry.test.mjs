@@ -149,7 +149,7 @@ try {
   });
   assert.equal(denseColumn.navigator.orientation, 'horizontal');
   assert.equal(denseColumn.navigator.visibleCount < denseCategories.length, true);
-  assert.equal(denseColumn.bar.minimumSlotSpan >= 48, true);
+  assert.equal(denseColumn.bar.minimumSlotSpan >= 25, true);
   assert.equal(denseColumn.bar.minimumSlotSpan <= 96, true);
   assert.deepEqual(denseColumn.legend, { visible: true, position: 'bottom', mode: 'scroll' });
 
@@ -184,6 +184,87 @@ try {
     logicalSize: { width: 880, height: 280 },
   });
   assert.equal(wideColumns.navigator.visibleCount > narrowColumns.navigator.visibleCount, true);
+
+  const shortTwentyOneCategories = Array.from({ length: 21 }, (_, index) => `C${index + 1}`);
+  const wideShortColumns = resolveChartGeometry({
+    chartType: 'bar',
+    logicalSize: { width: 800, height: 360 },
+    renderScale: 1,
+    categories: shortTwentyOneCategories,
+    totalSeriesCount: 2,
+    barSeriesCount: 2,
+    categoryGapPercent: 10,
+    seriesGapPercent: 0,
+    longestValueLabelWidth: 0,
+  });
+  assert.equal(wideShortColumns.normalizedInput.sourceCategoryCount, 21);
+  assert.equal(
+    wideShortColumns.navigator.visibleCount,
+    21,
+    '800x360 的 21 个短类目柱状图应使用可用绘图区完整展示，不应被 48px 固定槽位误判为需要 slider',
+  );
+  assert.equal(wideShortColumns.navigator.enabled, false);
+
+  const denseCapacity = resolveChartGeometry({
+    chartType: 'bar',
+    logicalSize: { width: 800, height: 360 },
+    renderScale: 1,
+    categories: Array.from({ length: 163 }, (_, index) => `C${index + 1}`),
+    totalSeriesCount: 3,
+    barSeriesCount: 3,
+    categoryGapPercent: 10,
+    seriesGapPercent: 0,
+    longestValueLabelWidth: 0,
+  });
+  const looseCapacity = resolveChartGeometry({
+    ...denseCapacity.normalizedInput,
+    categoryGapPercent: 60,
+    seriesGapPercent: 80,
+  });
+  assert.equal(denseCapacity.navigator.orientation, 'horizontal');
+  assert.equal(denseCapacity.normalizedInput.sourceCategoryCount, 163);
+  assert.equal(denseCapacity.navigator.visibleCount < 163, true, '163 个柱状图类目放不下时必须保留横向 slider');
+  assert.ok(
+    denseCapacity.bar.barWidth > looseCapacity.bar.barWidth
+      || denseCapacity.navigator.visibleCount > looseCapacity.navigator.visibleCount,
+    '更小类目/组内间距必须转换成更宽柱体或更大可见容量',
+  );
+  assert.notEqual(denseCapacity.bar.seriesGap, looseCapacity.bar.seriesGap);
+
+  const wideHorizontalCapacity = resolveChartGeometry({
+    chartType: 'horizontalBar',
+    logicalSize: { width: 800, height: 360 },
+    renderScale: 1,
+    categories: Array.from({ length: 163 }, (_, index) => `H${index + 1}`),
+    totalSeriesCount: 1,
+    barSeriesCount: 1,
+    longestValueLabelWidth: 0,
+  });
+  assert.equal(wideHorizontalCapacity.navigator.orientation, 'vertical');
+  assert.equal(wideHorizontalCapacity.normalizedInput.sourceCategoryCount, 163);
+  assert.equal(wideHorizontalCapacity.navigator.visibleCount < 163, true, '163 个条形图类目放不下时必须保留纵向 slider');
+
+  const highGapMultiSeriesColumn = resolveChartGeometry({
+    chartType: 'bar',
+    logicalSize: { width: 800, height: 360 },
+    renderScale: 1,
+    categories: Array.from({ length: 163 }, (_, index) => `C${index + 1}`),
+    totalSeriesCount: 9,
+    barSeriesCount: 9,
+    categoryGapPercent: 80,
+    seriesGapPercent: 100,
+    longestValueLabelWidth: 0,
+  });
+  assert.equal(
+    highGapMultiSeriesColumn.bar.minimumSlotSpan > 96,
+    true,
+    '多系列高间距柱状图的最小槽位不能被文本阅读上限压到 96px',
+  );
+  assert.equal(
+    highGapMultiSeriesColumn.bar.minimumWidthFeasible,
+    true,
+    '容量求解必须先收窄可见窗口，保证组内每根柱子仍达到最小可读宽度',
+  );
 
   const oneBar = resolveBarGroupGeometry({ categorySlotSpan: 72, barSeriesCount: 1 });
   assert.equal(oneBar.seriesGap, 0);
@@ -236,7 +317,8 @@ try {
     chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
     categories: twoLineCappedLabels, totalSeriesCount: 2, barSeriesCount: 2,
   });
-  assert.equal(twoLineGeometry.bar.minimumSlotSpan, 96, '两行阅读上限必须在 80 分位前逐标签应用');
+  assert.equal(twoLineGeometry.bar.minimumSlotSpan >= 48, true, '两行阅读槽位必须覆盖 80 分位标签的半宽和留白');
+  assert.equal(twoLineGeometry.bar.minimumSlotSpan < 96, true, '两行可读时不得退回 96px 单行保守槽位');
 
   const denseGap = resolveBarGroupGeometry({
     categorySlotSpan: 100,
@@ -302,13 +384,14 @@ try {
     categories: Array.from({ length: 163 }, () => '中文标签中文标签'),
     totalSeriesCount: 1, barSeriesCount: 1,
   });
-  assert.equal(eightChineseSlot.bar.minimumSlotSpan, 96, '8 个中文字符在 11px 下必须按 min(width, fontSize * 8) + 8 得到 96');
+  assert.equal(eightChineseSlot.bar.minimumSlotSpan >= 50, true, '8 个中文字符应按两行可读宽度预留槽位');
+  assert.equal(eightChineseSlot.bar.minimumSlotSpan < 96, true, '两行中文标签不应被 96px 单行槽位误判为更低容量');
   const robustSlot = resolveChartGeometry({
     chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
     categories: Array.from({ length: 163 }, (_, index) => index < 131 ? '短' : '异常超长标签'.repeat(80)),
     totalSeriesCount: 1, barSeriesCount: 1,
   });
-  assert.equal(robustSlot.bar.minimumSlotSpan, 48, '异常超长标签不得污染 80 分位的短标签槽位');
+  assert.equal(robustSlot.bar.minimumSlotSpan <= 30, true, '异常超长标签不得污染 80 分位的短标签槽位');
 
   for (const fixedWidth of [0, 1, 8, 96, 1000]) {
     const fixed = resolveBarGroupGeometry({

@@ -783,10 +783,16 @@ for (const labels of [
 ]) {
   const formatter = denseCategoryFormatter(labels);
   const formatted = labels.map((label, index) => formatter(label, index));
-  assert.deepEqual(
-    formatted.map((label) => label.replaceAll('\n', '')),
-    labels,
-    '共享前缀或后缀的 84 个类目必须逐项保留完整原文',
+  assert.equal(new Set(formatted).size, labels.length, '共享前缀或后缀的 84 个类目格式化后必须逐项可区分');
+  assert.equal(
+    formatted.every((label) => label.split('\n').length <= 2),
+    true,
+    '共享前缀或后缀的 84 个类目不得突破两行轴标签槽位',
+  );
+  assert.equal(
+    formatted.every((label, index) => label.includes(String(index + 1).padStart(2, '0'))),
+    true,
+    '共享前缀或后缀的 84 个类目应保留区分类目的编号信息',
   );
 }
 
@@ -800,9 +806,14 @@ for (const [count, size] of [[84, { width: 80, height: 60 }], [163, { width: 180
     `${size.width}x${size.height} 重复类目不得伪造编号`,
   );
   assert.equal(
-    formatted.every((label) => label.replaceAll('\n', '') === source),
+    formatted.every((label) => label.split('\n').length <= 2),
     true,
-    '极小容器的重复类目也必须完整保留原文',
+    '极小容器的重复类目不得突破两行轴标签槽位',
+  );
+  assert.equal(
+    formatted.every((label) => !/\d/.test(label)),
+    true,
+    '重复类目不得为了可区分性伪造编号',
   );
 }
 
@@ -826,6 +837,69 @@ assert.equal(expandedAdaptiveCombo.series.every((series) => series.data.length =
 assert.equal(expandedAdaptiveCombo.dataZoom, undefined, '宽容器实际容量覆盖 21 类目后必须自动关闭 slider');
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.fontSize >= denseAdaptiveCombo.xAxis.axisLabel.fontSize, true);
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 1), '类目-1');
+assert.deepEqual(expandedAdaptiveCombo.yAxis[0].__measureIds, ['sales'], '左轴归属必须可审计为柱形 measure');
+assert.deepEqual(expandedAdaptiveCombo.yAxis[1].__measureIds, ['rate'], '右轴归属必须可审计为折线 measure');
+assert.equal(
+  expandedAdaptiveCombo.series
+    .filter((series) => series.type === 'line')
+    .every((series) => series.yAxisIndex === 1),
+  true,
+  '组合图折线系列必须绑定右侧数值轴',
+);
+
+const wideTwentyOneColumnOption = buildAxisChartOption({
+  config: {
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [
+      { field: 'sales', displayName: '销售额', aggregation: 'SUM' },
+      { field: 'cost', displayName: '成本', aggregation: 'SUM' },
+    ],
+    barCategoryGap: '10%',
+    barGap: '0%',
+  },
+  rows: Array.from({ length: 21 }, (_, index) => ({
+    category: `C${index + 1}`,
+    sales: 100 + index,
+    cost: 80 + index,
+  })),
+  size: { width: 800, height: 360 },
+});
+assert.equal(wideTwentyOneColumnOption.xAxis.data.length, 21, '21 个短类目的源类目必须完整保留');
+assert.equal(wideTwentyOneColumnOption.series.every((series) => series.data.length === 21), true);
+assert.equal(
+  wideTwentyOneColumnOption.dataZoom,
+  undefined,
+  '800x360 可容纳 21 个短类目时不应生成横向 slider',
+);
+
+function wrappedCategoryOption(label) {
+  return buildAxisChartOption({
+    config: {
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: [{ field: 'sales', displayName: '销售额', aggregation: 'SUM' }],
+    },
+    rows: Array.from({ length: 10 }, (_, index) => ({
+      category: index === 0 ? label : `C${index + 1}`,
+      sales: 100 + index,
+    })),
+    size: { width: 800, height: 360 },
+  });
+}
+
+for (const label of ['中文标签中文标签', 'XXXXXXXXXXXX']) {
+  const wrapped = wrappedCategoryOption(label).xAxis.axisLabel.formatter(label, 0);
+  assert.match(wrapped, /\n/, `${label} 的两行几何决策必须落实为 formatter 换行`);
+  assert.equal(wrapped.replaceAll('\n', ''), label, `${label} 换行后不得丢失原始类目文本`);
+}
+const mediumOverflowLabel = '中等长度类目标签仍然不允许超过两行';
+const mediumOverflowWrapped = wrappedCategoryOption(mediumOverflowLabel).xAxis.axisLabel.formatter(mediumOverflowLabel, 0);
+assert.equal(
+  mediumOverflowWrapped.split('\n').length <= 2,
+  true,
+  '32 字以内但超过当前两行容量的标签也不得突破 viewport.maxLines',
+);
 
 const compactSuppressedLegend = buildAxisChartOption({
   config: {

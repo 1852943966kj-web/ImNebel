@@ -476,6 +476,14 @@ function measureLabel(measure: ChartMeasure): string {
   return String(measure.displayName || measure.field || '').trim();
 }
 
+function measureAuditId(measure: ChartMeasure): string {
+  return String(measure.id || measure.field || measureLabel(measure)).trim();
+}
+
+function measureAuditIds(measures: ChartMeasure[]): string[] {
+  return measures.map(measureAuditId).filter(Boolean);
+}
+
 function seriesIdPart(value: unknown): string {
   return encodeURIComponent(String(value ?? '').trim());
 }
@@ -1257,20 +1265,101 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       : undefined);
   const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
   const legendEdge = visuallyCompact ? 4 : 6;
-  const xCategoryCharactersPerLine = Math.max(
-    1,
-    Math.floor(viewport.axes.x.labelWidth / Math.max(1, axisFontSize)),
+  const measuredXCategoryWidth = (text: string) => estimateCartesianLabelTextWidth(
+    text,
+    axisFontSize,
+    CHART_FONT_FAMILY,
+    measureChartText,
   );
-  const formatXCategory = (value: unknown) => {
+  const categoryLabelCounts = new Map<string, number>();
+  categories.forEach((category) => {
+    categoryLabelCounts.set(category, (categoryLabelCounts.get(category) || 0) + 1);
+  });
+  const fitMeasuredPrefix = (characters: string[], maxWidth: number) => {
+    let text = '';
+    let consumed = 0;
+    for (const character of characters) {
+      const candidate = text + character;
+      if (text && measuredXCategoryWidth(candidate) > maxWidth) break;
+      text = candidate;
+      consumed += 1;
+    }
+    return {
+      text: text || characters[0] || '',
+      consumed: Math.max(1, consumed),
+    };
+  };
+  const firstNumericToken = (text: string) => {
+    const match = text.match(/\d+/);
+    return match?.[0] || '';
+  };
+  const fitMeasuredSuffixWithEllipsis = (characters: string[], maxWidth: number, requiredToken = '') => {
+    const ellipsis = '...';
+    let suffix = '';
+    for (let index = characters.length - 1; index >= 0; index -= 1) {
+      const candidate = `${characters[index]}${suffix}`;
+      if (measuredXCategoryWidth(`${ellipsis}${candidate}`) > maxWidth) {
+        if (suffix) break;
+        continue;
+      }
+      suffix = candidate;
+    }
+    const suffixLabel = suffix ? `${ellipsis}${suffix}` : ellipsis;
+    const suffixNumericTokens: string[] = suffixLabel.match(/\d+/g) ?? [];
+    if (requiredToken && !suffixNumericTokens.includes(requiredToken)) {
+      const tokenLabel = `${ellipsis}${requiredToken}`;
+      if (measuredXCategoryWidth(tokenLabel) <= maxWidth) return tokenLabel;
+      if (measuredXCategoryWidth(requiredToken) <= maxWidth) return requiredToken;
+      return fitMeasuredSuffixWithEllipsis([...requiredToken], maxWidth);
+    }
+    return suffixLabel;
+  };
+  const categoryDisambiguationToken = (text: string, index?: number) => {
+    const numericToken = firstNumericToken(text);
+    if (numericToken) return numericToken;
+    const uniqueCategory = categoryLabelCounts.get(text) === 1;
+    let resolvedIndex = -1;
+    if (typeof index === 'number' && Number.isInteger(index)) {
+      resolvedIndex = index;
+    } else if (uniqueCategory) {
+      resolvedIndex = categories.indexOf(text);
+    }
+    if (
+      Number.isInteger(resolvedIndex)
+      && resolvedIndex >= 0
+      && uniqueCategory
+    ) {
+      return String(resolvedIndex + 1);
+    }
+    return '';
+  };
+  const formatXCategory = (value: unknown, index?: number) => {
     const characters = [...String(value ?? '')];
-    const visibleLimit = xCategoryCharactersPerLine * Math.max(1, viewport.axes.x.maxLines);
-    if (characters.length <= Math.max(32, visibleLimit)) return characters.join('');
-    const firstLine = characters.slice(0, xCategoryCharactersPerLine).join('');
-    const secondLine = characters.slice(
-      xCategoryCharactersPerLine,
-      Math.max(xCategoryCharactersPerLine, visibleLimit - 3),
-    ).join('');
-    return `${firstLine}\n${secondLine}...`;
+    const maxLines = Math.max(1, Math.trunc(viewport.axes.x.maxLines) || 1);
+    const labelWidth = Math.max(1, viewport.axes.x.labelWidth);
+    const fullText = characters.join('');
+    const requiredToken = categoryDisambiguationToken(fullText, index);
+    if (measuredXCategoryWidth(fullText) <= labelWidth) return fullText;
+    if (maxLines > 1) {
+      const lines = [];
+      let remaining = characters;
+      for (let lineIndex = 0; lineIndex < maxLines; lineIndex += 1) {
+        const remainingText = remaining.join('');
+        if (measuredXCategoryWidth(remainingText) <= labelWidth) {
+          lines.push(remainingText);
+          return lines.join('\n');
+        }
+        if (lineIndex === maxLines - 1) {
+          lines.push(fitMeasuredSuffixWithEllipsis(remaining, labelWidth, requiredToken));
+          return lines.join('\n');
+        }
+        const prefix = fitMeasuredPrefix(remaining, labelWidth);
+        lines.push(prefix.text);
+        remaining = remaining.slice(prefix.consumed);
+      }
+      return lines.join('\n');
+    }
+    return fitMeasuredSuffixWithEllipsis(characters, labelWidth, requiredToken);
   };
   const formatCategory = (value: unknown) => String(value ?? '');
   return withUnifiedChartTypography({
@@ -1351,6 +1440,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       ? [
         {
           ...axisVisual,
+          __measureIds: measureAuditIds(leftAxisMeasures),
           show: showCartesianAxis,
           type: 'value',
           splitNumber: valueSplitNumber,
@@ -1370,6 +1460,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         },
         {
           ...axisVisual,
+          __measureIds: measureAuditIds(rightAxisMeasures),
           show: showCartesianAxis,
           type: 'value',
           splitNumber: valueSplitNumber,
