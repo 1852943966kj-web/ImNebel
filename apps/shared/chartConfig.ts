@@ -1380,7 +1380,7 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   const xField = config.xField[0] || '';
   const isBubble = config.chartType === 'bubble';
   const configuredSizeField = String(config.bubbleSizeField || '').trim();
-  const hasConfiguredSizeField = Boolean(configuredSizeField);
+  const hasConfiguredSizeField = Object.prototype.hasOwnProperty.call(config, 'bubbleSizeField');
   const configuredSizeIndex = configuredSizeField
     ? config.yFields.findIndex((measure) => measure.id === configuredSizeField || measure.field === configuredSizeField)
     : -1;

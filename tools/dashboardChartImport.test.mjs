@@ -127,6 +127,109 @@ assert.equal(accessorSafeSpec.interaction.external.values?.[0], 1,
   '数组中可读的索引必须保留，不能因另一个索引读取失败而丢弃整个数组');
 assert.equal(Object.hasOwn(accessorSafeSpec.interaction.external.values || [], '1'), false);
 
+const trapOutcomes = {};
+const throwingVisual = {
+  themeRole: 'hero',
+  label: { visible: true, position: 'inside' },
+};
+Object.defineProperty(throwingVisual, 'unreadable', {
+  enumerable: true,
+  get() { throw new Error('top-level visual getter failed'); },
+});
+try {
+  const clonedVisual = syncContract.chartVisualSpecForNewWrite(throwingVisual);
+  trapOutcomes.topLevelGetter = {
+    threw: false,
+    labelCopied: clonedVisual.label !== throwingVisual.label,
+    unreadableSkipped: !Object.hasOwn(clonedVisual, 'unreadable'),
+    themeRoleRemoved: !Object.hasOwn(clonedVisual, 'themeRole'),
+  };
+} catch (error) {
+  trapOutcomes.topLevelGetter = { threw: true, message: String(error?.message || error) };
+}
+
+const ownKeysTarget = {
+  ...legacyAsset.chartSpec,
+  visual: { ...legacyAsset.chartSpec.visual, themeRole: 'hero' },
+};
+const ownKeysProxy = new Proxy(ownKeysTarget, {
+  ownKeys() { throw new Error('root ownKeys failed'); },
+});
+try {
+  const clonedOwnKeys = syncContract.chartSpecForNewWrite(ownKeysProxy);
+  trapOutcomes.ownKeys = {
+    threw: false,
+    detached: clonedOwnKeys !== ownKeysProxy,
+    inputThemeRole: ownKeysTarget.visual.themeRole,
+  };
+} catch (error) {
+  trapOutcomes.ownKeys = { threw: true, message: String(error?.message || error) };
+}
+
+const getPrototypeTarget = {
+  ...legacyAsset.chartSpec,
+  visual: { ...legacyAsset.chartSpec.visual, themeRole: 'hero' },
+};
+const getPrototypeProxy = new Proxy(getPrototypeTarget, {
+  getPrototypeOf() { throw new Error('root getPrototypeOf failed'); },
+});
+try {
+  const clonedGetPrototype = syncContract.chartSpecForNewWrite(getPrototypeProxy);
+  trapOutcomes.getPrototype = {
+    threw: false,
+    detached: clonedGetPrototype !== getPrototypeProxy,
+    inputThemeRole: getPrototypeTarget.visual.themeRole,
+  };
+} catch (error) {
+  trapOutcomes.getPrototype = { threw: true, message: String(error?.message || error) };
+}
+
+const sharedCycleNode = { name: 'shared-cycle' };
+const cyclicSpec = {
+  ...legacyAsset.chartSpec,
+  visual: {
+    ...legacyAsset.chartSpec.visual,
+    themeRole: 'hero',
+    primary: sharedCycleNode,
+    secondary: sharedCycleNode,
+  },
+  interaction: { ...legacyAsset.chartSpec.interaction, shared: sharedCycleNode },
+  self: null,
+};
+cyclicSpec.self = cyclicSpec;
+cyclicSpec.visual.root = cyclicSpec;
+sharedCycleNode.visual = cyclicSpec.visual;
+const clonedCycle = syncContract.chartSpecForNewWrite(cyclicSpec);
+trapOutcomes.cycles = {
+  rootSelf: clonedCycle.self === clonedCycle,
+  visualRoot: clonedCycle.visual.root === clonedCycle,
+  visualAlias: clonedCycle.visual.primary === clonedCycle.visual.secondary,
+  crossAlias: clonedCycle.visual.primary === clonedCycle.interaction.shared,
+  nestedCycle: clonedCycle.visual.primary.visual === clonedCycle.visual,
+  inputUntouched: cyclicSpec.visual.themeRole === 'hero',
+  themeRoleRemoved: !Object.hasOwn(clonedCycle.visual, 'themeRole'),
+};
+
+assert.deepEqual(trapOutcomes, {
+  topLevelGetter: {
+    threw: false,
+    labelCopied: true,
+    unreadableSkipped: true,
+    themeRoleRemoved: true,
+  },
+  ownKeys: { threw: false, detached: true, inputThemeRole: 'hero' },
+  getPrototype: { threw: false, detached: true, inputThemeRole: 'hero' },
+  cycles: {
+    rootSelf: true,
+    visualRoot: true,
+    visualAlias: true,
+    crossAlias: true,
+    nestedCycle: true,
+    inputUntouched: true,
+    themeRoleRemoved: true,
+  },
+}, 'ChartSpec clone 必须对顶层 traps 容错、保持纯度，并在同一个 seen 图中保留 cycle/alias');
+
 const bubbleSizeSnapshot = syncContract.chartSpecForNewWrite(reactive({
   ...legacyAsset.chartSpec,
   id: 'bubble-size-dashboard-ref',

@@ -1584,6 +1584,82 @@ assert.deepEqual(migratedBubbleOption.series.map((series) => series.name), ['销
   '正式 size measure 必须端到端供所有 bubble series 使用但自身不成为 series');
 assert.equal(migratedBubbleOption.series.every((series) => series.data[0][2] === 30), true);
 
+const emptyBubbleSizeOutcomes = [];
+for (const [label, rawSize] of [['empty', ''], ['blank', '   ']]) {
+  const migrated = runtime.migrateLegacyChartConfigToSpec({
+    chartId: `bubble-size-${label}`,
+    viewConfig: {
+      chartType: 'bubble',
+      xField: ['投入'],
+      yFields: [
+        { id: 'sales', field: '销售额', aggregation: 'SUM', displayName: '销售额' },
+        { id: 'margin', field: '利润率', aggregation: 'AVG', displayName: '利润率' },
+      ],
+      bubbleSizeField: rawSize,
+    },
+    dataSource: { kind: 'analysis', analysisTableId: '20' },
+  });
+  const validation = runtime.validateChartSpec(migrated);
+  const diagnostic = validation.diagnostics.find((item) => (
+    item.code === 'ENCODING_MEASURE_MISSING' && item.field === 'encodings.size'
+  ));
+  const option = buildRuntimeChartOption({
+    spec: migrated,
+    result: runtime.buildChartDataResult(migrated, [
+      { 投入: 10, 销售额: 120, 利润率: 0.2 },
+      { 投入: 20, 销售额: 180, 利润率: 0.3 },
+    ]),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+  });
+  emptyBubbleSizeOutcomes.push({
+    label,
+    hasOwnSize: Object.hasOwn(migrated.encodings, 'size'),
+    size: migrated.encodings.size,
+    validation: validation.state,
+    diagnostic: diagnostic ? { code: diagnostic.code, field: diagnostic.field } : null,
+    series: option.series.map((series) => series.name),
+    numericSymbolSize: option.series.every((series) => typeof series.symbolSize === 'number'),
+  });
+}
+assert.deepEqual(emptyBubbleSizeOutcomes, [
+  {
+    label: 'empty', hasOwnSize: true, size: '', validation: 'invalid-config',
+    diagnostic: { code: 'ENCODING_MEASURE_MISSING', field: 'encodings.size' },
+    series: ['销售额', '利润率'], numericSymbolSize: true,
+  },
+  {
+    label: 'blank', hasOwnSize: true, size: '', validation: 'invalid-config',
+    diagnostic: { code: 'ENCODING_MEASURE_MISSING', field: 'encodings.size' },
+    series: ['销售额', '利润率'], numericSymbolSize: true,
+  },
+], '显式空/空白 size 必须保留 presence、输出一致诊断，并防御性保留全部 Y series');
+
+const absentBubbleSizeSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'bubble-size-absent',
+  viewConfig: {
+    chartType: 'bubble',
+    xField: ['投入'],
+    yFields: [
+      { id: 'sales', field: '销售额', aggregation: 'SUM', displayName: '销售额' },
+      { id: 'margin', field: '利润率', aggregation: 'AVG', displayName: '利润率' },
+    ],
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(Object.hasOwn(absentBubbleSizeSpec.encodings, 'size'), false);
+const absentBubbleSizeOption = buildRuntimeChartOption({
+  spec: absentBubbleSizeSpec,
+  result: runtime.buildChartDataResult(absentBubbleSizeSpec, [
+    { 投入: 10, 销售额: 120, 利润率: 0.2 },
+  ]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+assert.deepEqual(absentBubbleSizeOption.series.map((series) => series.name), ['销售额'],
+  '只有 size 属性完全缺失时才兼容使用第二个 Y 作为 legacy bubble size');
+assert.equal(absentBubbleSizeOption.series[0].data[0][2], 0.2);
+
 const explicitMissingSizeSpec = {
   ...migratedBubbleSizeSpec,
   id: 'bubble-size-missing',

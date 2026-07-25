@@ -163,6 +163,39 @@ const imageOnlyCanvas = normalizeDashboardCanvasStyleForLayout({
 assert.equal(imageOnlyCanvas.backgroundColor, '#F4FBFC',
   'same-layout 只有 image/fit 时仍必须输出目标主题必需 backgroundColor fallback');
 
+const backgroundImageTriState = [
+  { label: 'missing', source: {}, expected: '/dashboard-templates/backgrounds/business-mist-light.webp' },
+  { label: 'null', source: { backgroundImage: null }, expected: null },
+  { label: 'undefined', source: { backgroundImage: undefined }, expected: '/dashboard-templates/backgrounds/business-mist-light.webp' },
+].map(({ label, source, expected }) => {
+  const normalized = normalizeDashboardCanvasStyleForLayout({
+    layoutMode: 'business',
+    themeId: 'business-mist-light',
+    ...source,
+  });
+  return {
+    label,
+    backgroundImage: normalized.backgroundImage,
+    expected,
+    runtimeTypeValid: normalized.backgroundImage === null || typeof normalized.backgroundImage === 'string',
+  };
+});
+assert.deepEqual(backgroundImageTriState, [
+  {
+    label: 'missing',
+    backgroundImage: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    expected: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    runtimeTypeValid: true,
+  },
+  { label: 'null', backgroundImage: null, expected: null, runtimeTypeValid: true },
+  {
+    label: 'undefined',
+    backgroundImage: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    expected: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    runtimeTypeValid: true,
+  },
+], 'backgroundImage missing/null/undefined 必须保持 registry fallback、显式清空、无效值回填三态');
+
 for (const method of ['coerceConfig', 'normalizeConfig']) {
   assert.match(
     dashboardServiceSource,

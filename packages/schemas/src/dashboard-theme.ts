@@ -255,7 +255,7 @@ export function normalizeDashboardCanvasStyleForLayout<T extends object>(
   normalized.backgroundColor = String(normalized.backgroundColor || '').trim()
     || resolvedCanvas.backgroundColor
     || LAYOUT_THEME_CANVAS[layoutMode].backgroundColor;
-  if (!Object.prototype.hasOwnProperty.call(normalized, 'backgroundImage')) {
+  if (normalized.backgroundImage !== null && typeof normalized.backgroundImage !== 'string') {
     normalized.backgroundImage = resolvedCanvas.backgroundImage ?? null;
   }
   return normalized;

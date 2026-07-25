@@ -472,15 +472,45 @@ const DASHBOARD_CHART_QUERY_SHAPE_KEYS = new Set([
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  if (!value || typeof value !== "object") return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function cloneChartContractValue<T>(input: T, seen = new WeakMap<object, unknown>()): T {
+function cloneChartContractValue<T>(
+  input: T,
+  seen = new WeakMap<object, unknown>(),
+  forceCloneValues = new WeakSet<object>(),
+): T {
   if (input === null || typeof input !== "object") return input;
-  if (input instanceof Date) return new Date(input.getTime()) as T;
   if (seen.has(input)) return seen.get(input) as T;
 
-  if (Array.isArray(input)) {
+  let isDate = false;
+  try {
+    isDate = input instanceof Date;
+  } catch {
+    // Proxies may reject prototype inspection; fall through to guarded object cloning.
+  }
+  if (isDate) {
+    try {
+      const output = new Date(Date.prototype.getTime.call(input));
+      seen.set(input, output);
+      return output as T;
+    } catch {
+      // A Date proxy without a readable internal slot is handled as a generic object.
+    }
+  }
+
+  let isArray = false;
+  try {
+    isArray = Array.isArray(input);
+  } catch {
+    // Revoked proxies are handled as guarded generic objects.
+  }
+  if (isArray) {
     let length = 0;
     try {
       const inputLength = Number(Reflect.get(input, "length"));
@@ -503,6 +533,7 @@ function cloneChartContractValue<T>(input: T, seen = new WeakMap<object, unknown
         (output as unknown as Record<string, unknown>)[key] = cloneChartContractValue(
           Reflect.get(input, key),
           seen,
+          forceCloneValues,
         );
       } catch {
         // Skip only the array entry whose accessor rejects the read.
@@ -511,23 +542,36 @@ function cloneChartContractValue<T>(input: T, seen = new WeakMap<object, unknown
     return output as T;
   }
 
-  let prototype: object | null;
-  let keys: string[];
+  let prototype: object | null = Object.prototype;
+  let prototypeReadable = true;
   try {
     prototype = Object.getPrototypeOf(input);
+  } catch {
+    prototypeReadable = false;
+  }
+  let keys: string[] = [];
+  let keysReadable = true;
+  try {
     keys = Object.keys(input);
   } catch {
+    keysReadable = false;
+  }
+  const hasPlainPrototype = prototype === Object.prototype || prototype === null;
+  if (prototypeReadable && keysReadable && !hasPlainPrototype && !forceCloneValues.has(input)) {
     return input;
   }
-  if (prototype !== Object.prototype && prototype !== null) return input;
 
-  const output = Object.create(prototype) as Record<string, unknown>;
+  const output = Object.create(
+    prototypeReadable && hasPlainPrototype ? prototype : Object.prototype,
+  ) as Record<string, unknown>;
   seen.set(input, output);
+  if (!keysReadable) return output as T;
   for (const key of keys) {
     try {
       output[key] = cloneChartContractValue(
         Reflect.get(input as object, key),
         seen,
+        forceCloneValues,
       );
     } catch {
       // Contract-external accessors that throw are omitted deterministically.
@@ -537,17 +581,31 @@ function cloneChartContractValue<T>(input: T, seen = new WeakMap<object, unknown
 }
 
 export function chartVisualSpecForNewWrite(input: unknown): Partial<ChartVisualSpec> {
-  if (!isPlainRecord(input)) return {};
-  return Object.fromEntries(
-    Object.entries(input)
-      .filter(([key]) => key !== "themeRole")
-      .map(([key, value]) => [key, cloneChartContractValue(value)]),
-  ) as Partial<ChartVisualSpec>;
+  if (!input || typeof input !== "object") return {};
+  const forceCloneValues = new WeakSet<object>([input]);
+  const output = cloneChartContractValue(input, new WeakMap(), forceCloneValues);
+  if (!isPlainRecord(output)) return {};
+  Reflect.deleteProperty(output, "themeRole");
+  return output as Partial<ChartVisualSpec>;
 }
 
 export function chartSpecForNewWrite<T extends ChartSpec>(input: T): T {
-  const output = cloneChartContractValue(input);
-  output.visual = chartVisualSpecForNewWrite(output.visual) as ChartVisualSpec;
+  const forceCloneValues = new WeakSet<object>();
+  if (input && typeof input === "object") forceCloneValues.add(input);
+  try {
+    const visual = Reflect.get(input as object, "visual");
+    if (visual && typeof visual === "object") forceCloneValues.add(visual);
+  } catch {
+    // The clone will omit an unreadable root visual property.
+  }
+  const output = cloneChartContractValue(input, new WeakMap(), forceCloneValues);
+  if (!isPlainRecord(output)) return output;
+  const visual = Reflect.get(output, "visual");
+  if (isPlainRecord(visual)) {
+    Reflect.deleteProperty(visual, "themeRole");
+  } else {
+    Reflect.set(output, "visual", {});
+  }
   return output;
 }
 
@@ -561,7 +619,14 @@ function containsDashboardQueryShape(value: unknown): boolean {
 
 export function normalizeStoredDashboardChartOverrides(input: unknown): unknown {
   if (!isPlainRecord(input)) return input;
-  const output = cloneChartContractValue(input);
+  const forceCloneValues = new WeakSet<object>([input]);
+  try {
+    const visual = Reflect.get(input, "visual");
+    if (visual && typeof visual === "object") forceCloneValues.add(visual);
+  } catch {
+    // The clone will omit an unreadable root visual property.
+  }
+  const output = cloneChartContractValue(input, new WeakMap(), forceCloneValues);
   if (!isPlainRecord(output.visual)) return output;
 
   output.visual = Object.fromEntries(

@@ -582,8 +582,8 @@ export function migrateLegacyChartConfigToSpec(input: {
           : undefined,
       target: chartType === 'gauge' || chartType === 'gaugeFull' ? gaugeTargetId : undefined,
       metrics: chartType === 'metricCard' ? allMeasureIds : undefined,
-      ...(chartType === 'bubble' && hasLegacyBubbleSize && bubbleSizeId
-        ? { size: bubbleSizeId }
+      ...(chartType === 'bubble' && hasLegacyBubbleSize
+        ? { size: bubbleSizeId || '' }
         : {}),
     },
     visual: normalizeChartVisualSpec(viewConfig),
@@ -631,6 +631,18 @@ export function validateChartSpec(spec: ChartSpec): ChartValidationResult {
         measure.id,
       ));
     }
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(spec.encodings, 'size')
+    && !cleanText(spec.encodings.size)
+  ) {
+    diagnostics.push(diagnostic(
+      spec,
+      'ENCODING_MEASURE_MISSING',
+      '图表大小编码必须引用有效指标',
+      'encodings.size',
+    ));
   }
 
   const encodedMeasureIds = uniqueText([

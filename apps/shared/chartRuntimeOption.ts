@@ -215,7 +215,7 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     yFields,
     barMeasures: measuresForIds(spec.encodings.bar, legacyMeasures),
     lineMeasures: measuresForIds(spec.encodings.line, legacyMeasures),
-    bubbleSizeField: hasExplicitSizeEncoding ? explicitSizeId : undefined,
+    ...(hasExplicitSizeEncoding ? { bubbleSizeField: explicitSizeId } : {}),
     showLabel,
     labelPosition,
     barGap: percentString(visual.bar?.seriesGapPercent ?? visual.bar?.gapPercent, 100),
