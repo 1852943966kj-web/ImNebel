@@ -483,7 +483,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function cloneChartContractValue<T>(
   input: T,
   seen = new WeakMap<object, unknown>(),
-  forceCloneValues = new WeakSet<object>(),
+  forceCloneCurrent = false,
+  forceVisualChild = false,
 ): T {
   if (input === null || typeof input !== "object") return input;
   if (seen.has(input)) return seen.get(input) as T;
@@ -494,7 +495,7 @@ function cloneChartContractValue<T>(
   } catch {
     // Proxies may reject prototype inspection; fall through to guarded object cloning.
   }
-  if (isDate) {
+  if (isDate && !forceCloneCurrent) {
     try {
       const output = new Date(Date.prototype.getTime.call(input));
       seen.set(input, output);
@@ -533,7 +534,6 @@ function cloneChartContractValue<T>(
         (output as unknown as Record<string, unknown>)[key] = cloneChartContractValue(
           Reflect.get(input, key),
           seen,
-          forceCloneValues,
         );
       } catch {
         // Skip only the array entry whose accessor rejects the read.
@@ -557,7 +557,7 @@ function cloneChartContractValue<T>(
     keysReadable = false;
   }
   const hasPlainPrototype = prototype === Object.prototype || prototype === null;
-  if (prototypeReadable && keysReadable && !hasPlainPrototype && !forceCloneValues.has(input)) {
+  if (prototypeReadable && keysReadable && !hasPlainPrototype && !forceCloneCurrent) {
     return input;
   }
 
@@ -566,12 +566,15 @@ function cloneChartContractValue<T>(
   ) as Record<string, unknown>;
   seen.set(input, output);
   if (!keysReadable) return output as T;
-  for (const key of keys) {
+  const orderedKeys = forceVisualChild && keys.includes("visual")
+    ? ["visual", ...keys.filter((key) => key !== "visual")]
+    : keys;
+  for (const key of orderedKeys) {
     try {
       output[key] = cloneChartContractValue(
         Reflect.get(input as object, key),
         seen,
-        forceCloneValues,
+        forceVisualChild && key === "visual",
       );
     } catch {
       // Contract-external accessors that throw are omitted deterministically.
@@ -582,23 +585,14 @@ function cloneChartContractValue<T>(
 
 export function chartVisualSpecForNewWrite(input: unknown): Partial<ChartVisualSpec> {
   if (!input || typeof input !== "object") return {};
-  const forceCloneValues = new WeakSet<object>([input]);
-  const output = cloneChartContractValue(input, new WeakMap(), forceCloneValues);
+  const output = cloneChartContractValue(input, new WeakMap(), true);
   if (!isPlainRecord(output)) return {};
   Reflect.deleteProperty(output, "themeRole");
   return output as Partial<ChartVisualSpec>;
 }
 
 export function chartSpecForNewWrite<T extends ChartSpec>(input: T): T {
-  const forceCloneValues = new WeakSet<object>();
-  if (input && typeof input === "object") forceCloneValues.add(input);
-  try {
-    const visual = Reflect.get(input as object, "visual");
-    if (visual && typeof visual === "object") forceCloneValues.add(visual);
-  } catch {
-    // The clone will omit an unreadable root visual property.
-  }
-  const output = cloneChartContractValue(input, new WeakMap(), forceCloneValues);
+  const output = cloneChartContractValue(input, new WeakMap(), true, true);
   if (!isPlainRecord(output)) return output;
   const visual = Reflect.get(output, "visual");
   if (isPlainRecord(visual)) {
@@ -619,14 +613,7 @@ function containsDashboardQueryShape(value: unknown): boolean {
 
 export function normalizeStoredDashboardChartOverrides(input: unknown): unknown {
   if (!isPlainRecord(input)) return input;
-  const forceCloneValues = new WeakSet<object>([input]);
-  try {
-    const visual = Reflect.get(input, "visual");
-    if (visual && typeof visual === "object") forceCloneValues.add(visual);
-  } catch {
-    // The clone will omit an unreadable root visual property.
-  }
-  const output = cloneChartContractValue(input, new WeakMap(), forceCloneValues);
+  const output = cloneChartContractValue(input, new WeakMap(), true, true);
   if (!isPlainRecord(output.visual)) return output;
 
   output.visual = Object.fromEntries(

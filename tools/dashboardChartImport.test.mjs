@@ -230,6 +230,87 @@ assert.deepEqual(trapOutcomes, {
   },
 }, 'ChartSpec clone 必须对顶层 traps 容错、保持纯度，并在同一个 seen 图中保留 cycle/alias');
 
+class ExternalVisualState {
+  constructor() {
+    this.themeRole = 'hero';
+    this.label = { visible: true, position: 'inside' };
+  }
+}
+const statefulVisualSource = new ExternalVisualState();
+const statefulVisualSpec = { ...legacyAsset.chartSpec };
+let statefulVisualReads = 0;
+Object.defineProperty(statefulVisualSpec, 'visual', {
+  enumerable: true,
+  get() {
+    statefulVisualReads += 1;
+    if (statefulVisualReads === 1) throw new Error('first visual read rejected');
+    return statefulVisualSource;
+  },
+});
+const statefulVisualOutput = syncContract.chartSpecForNewWrite(statefulVisualSpec);
+const directDateVisualSource = new Date('2026-07-25T01:02:03.000Z');
+const directDateVisualOutput = syncContract.chartVisualSpecForNewWrite(directDateVisualSource);
+const directClassVisualSource = new ExternalVisualState();
+const directClassVisualOutput = syncContract.chartVisualSpecForNewWrite(directClassVisualSource);
+const nestedVisualDate = new Date('2026-07-25T04:05:06.000Z');
+const nestedDateVisualOutput = syncContract.chartVisualSpecForNewWrite({
+  themeRole: 'hero',
+  refreshedAt: nestedVisualDate,
+});
+const isPlainOutput = (value) => (
+  Boolean(value)
+  && typeof value === 'object'
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+);
+assert.deepEqual({
+  stateful: {
+    reads: statefulVisualReads,
+    outputPlain: isPlainOutput(statefulVisualOutput.visual),
+    outputDetached: statefulVisualOutput.visual !== statefulVisualSource,
+    inputThemeRole: statefulVisualSource.themeRole,
+    outputThemeRoleRemoved: !Object.hasOwn(statefulVisualOutput.visual, 'themeRole'),
+  },
+  directDate: {
+    outputPlain: isPlainOutput(directDateVisualOutput),
+    outputIsDate: directDateVisualOutput instanceof Date,
+  },
+  directClass: {
+    outputPlain: isPlainOutput(directClassVisualOutput),
+    outputDetached: directClassVisualOutput !== directClassVisualSource,
+    labelCopied: directClassVisualOutput.label !== directClassVisualSource.label,
+    inputThemeRole: directClassVisualSource.themeRole,
+    outputThemeRoleRemoved: !Object.hasOwn(directClassVisualOutput, 'themeRole'),
+  },
+  nestedDate: {
+    outputPlain: isPlainOutput(nestedDateVisualOutput),
+    datePreserved: nestedDateVisualOutput.refreshedAt instanceof Date,
+    dateDetached: nestedDateVisualOutput.refreshedAt !== nestedVisualDate,
+    timestamp: nestedDateVisualOutput.refreshedAt?.toISOString(),
+  },
+}, {
+  stateful: {
+    reads: 1,
+    outputPlain: true,
+    outputDetached: true,
+    inputThemeRole: 'hero',
+    outputThemeRoleRemoved: true,
+  },
+  directDate: { outputPlain: true, outputIsDate: false },
+  directClass: {
+    outputPlain: true,
+    outputDetached: true,
+    labelCopied: true,
+    inputThemeRole: 'hero',
+    outputThemeRoleRemoved: true,
+  },
+  nestedDate: {
+    outputPlain: true,
+    datePreserved: true,
+    dateDetached: true,
+    timestamp: '2026-07-25T04:05:06.000Z',
+  },
+}, 'visual 根属性必须只读一次并输出新的 plain record，嵌套 Date 仍按值复制');
+
 const bubbleSizeSnapshot = syncContract.chartSpecForNewWrite(reactive({
   ...legacyAsset.chartSpec,
   id: 'bubble-size-dashboard-ref',

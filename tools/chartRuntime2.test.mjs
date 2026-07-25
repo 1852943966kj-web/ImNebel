@@ -1584,6 +1584,56 @@ assert.deepEqual(migratedBubbleOption.series.map((series) => series.name), ['销
   '正式 size measure 必须端到端供所有 bubble series 使用但自身不成为 series');
 assert.equal(migratedBubbleOption.series.every((series) => series.data[0][2] === 30), true);
 
+const orthogonalBubbleSpec = {
+  ...migratedBubbleSizeSpec,
+  id: 'bubble-orthogonal-channel-precedence',
+  measures: [
+    { id: 'a', kind: 'value', field: '指标A', aggregation: 'SUM', displayName: 'A' },
+    { id: 'b', kind: 'value', field: '指标B', aggregation: 'SUM', displayName: 'B' },
+    { id: 's', kind: 'value', field: '气泡大小', aggregation: 'SUM', displayName: 'S' },
+  ],
+  encodings: { x: ['投入'], y: ['a', 'b'], bar: ['a', 'b'], size: 's' },
+};
+const bubbleChannelRows = [
+  { 投入: 10, 指标A: 120, 指标B: 45, 气泡大小: 30 },
+  { 投入: 20, 指标A: 180, 指标B: 62, 气泡大小: 50 },
+];
+function bubbleChannelOutcome(spec) {
+  const validation = runtime.validateChartSpec(spec);
+  const option = buildRuntimeChartOption({
+    spec,
+    result: runtime.buildChartDataResult(spec, bubbleChannelRows),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+  });
+  return {
+    validation: validation.state,
+    series: option.series.map((series) => series.name),
+    symbolSizeTypes: option.series.map((series) => typeof series.symbolSize),
+    sizeValues: option.series.map((series) => series.data.map((item) => item[2])),
+  };
+}
+const orthogonalBubbleOutcome = bubbleChannelOutcome(orthogonalBubbleSpec);
+const sizeAlsoInChannelsOutcome = bubbleChannelOutcome({
+  ...orthogonalBubbleSpec,
+  id: 'bubble-size-also-in-y-bar',
+  encodings: { x: ['投入'], y: ['a', 'b', 's'], bar: ['a', 'b', 's'], size: 's' },
+});
+assert.deepEqual({ orthogonalBubbleOutcome, sizeAlsoInChannelsOutcome }, {
+  orthogonalBubbleOutcome: {
+    validation: 'valid',
+    series: ['A', 'B'],
+    symbolSizeTypes: ['function', 'function'],
+    sizeValues: [[30, 50], [30, 50]],
+  },
+  sizeAlsoInChannelsOutcome: {
+    validation: 'valid',
+    series: ['A', 'B'],
+    symbolSizeTypes: ['function', 'function'],
+    sizeValues: [[30, 50], [30, 50]],
+  },
+}, 'bubble 必须以 y 为业务 series universe，并把 size 作为独立正交 encoding');
+
 const emptyBubbleSizeOutcomes = [];
 for (const [label, rawSize] of [['empty', ''], ['blank', '   ']]) {
   const migrated = runtime.migrateLegacyChartConfigToSpec({

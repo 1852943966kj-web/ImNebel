@@ -333,7 +333,9 @@ export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): Normali
     if (barMeasures.length === 0) barMeasures = legacyMeasures;
   }
 
-  const yFields = chartType === 'combo'
+  const yFields = chartType === 'bubble'
+    ? legacyMeasures
+    : chartType === 'combo'
     ? [...barMeasures, ...lineMeasures]
     : isLineLikeChartType(chartType)
       ? lineMeasures
