@@ -2327,7 +2327,7 @@ interface StepConfig {
   computedField: { fieldName: string; expression: string };
   timeCompare: { dateField: string; granularity: Exclude<GroupFieldGranularity, 'none'>; measureFields: TimeCompareMeasure[]; partitionFields: string[]; compareTypes: string[]; resultName?: string };
   dataMerge: { relations: MergeRelation[]; resultName?: string };
-  chart: { chartType: string; title: string; roles: ChartRoles; metricItems: ChartMeasure[]; metricCardLayout: MetricCardLayout; metricCardSchemaVersion?: 2; sortOrder: string; sortField?: string; lineSmooth: boolean; showLabel: boolean; showXAxisLabels?: boolean; showGridLines: boolean; labelPosition?: string; maxValue?: number | null; gaugeDisplayMode?: 'value' | 'percent' | 'both'; gaugePercentLabel?: string; filters?: ChartFilter[]; visual: ChartVisualSpec };
+  chart: { chartType: string; title: string; roles: ChartRoles; metricItems: ChartMeasure[]; metricCardLayout: MetricCardLayout; metricCardSchemaVersion?: 2; bubbleSizeField?: string; sortOrder: string; sortField?: string; lineSmooth: boolean; showLabel: boolean; showXAxisLabels?: boolean; showGridLines: boolean; labelPosition?: string; maxValue?: number | null; gaugeDisplayMode?: 'value' | 'percent' | 'both'; gaugePercentLabel?: string; filters?: ChartFilter[]; visual: ChartVisualSpec };
 }
 
 interface ProcessingStep {
@@ -2725,6 +2725,7 @@ function normalizeChartConfig(raw: any = {}) {
     roles: normalizedRoles,
     metricItems: chartType === 'metricCard' ? normalizedMetricItems : [],
     metricCardLayout: normalizedMetricCard.metricCardLayout,
+    bubbleSizeField: String(raw.bubbleSizeField || '').trim() || undefined,
     ...(normalizedMetricCard.schemaVersion === 2 ? { metricCardSchemaVersion: 2 as const } : {}),
     sortOrder: raw.sortOrder || 'none',
     sortField: raw.sortField || '',

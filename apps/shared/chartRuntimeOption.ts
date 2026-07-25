@@ -41,11 +41,19 @@ function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
 
 function measuresForIds(
   ids: string[] | undefined,
-  measuresById: Map<string, LegacyChartMeasure>,
+  measures: LegacyChartMeasure[],
 ): LegacyChartMeasure[] {
   if (!ids) return [];
+  const measuresById = new Map<string, LegacyChartMeasure[]>();
+  for (const measure of measures) {
+    const id = String(measure.id || '').trim();
+    if (!id) continue;
+    const queue = measuresById.get(id) || [];
+    queue.push(measure);
+    measuresById.set(id, queue);
+  }
   return ids
-    .map((id) => measuresById.get(id))
+    .map((id) => measuresById.get(id)?.shift())
     .filter((measure): measure is LegacyChartMeasure => Boolean(measure));
 }
 
@@ -145,9 +153,7 @@ function withPersistentSelection(
 }
 
 export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfigLike {
-  const measuresById = new Map(
-    spec.measures.map((measure) => [measure.id, legacyMeasure(measure)] as const),
-  );
+  const legacyMeasures = spec.measures.map(legacyMeasure);
   const allMeasureIds = spec.measures.map((measure) => measure.id);
   const encodedYIds = spec.encodings.y?.length ? spec.encodings.y : allMeasureIds;
   let yIds = encodedYIds;
@@ -161,6 +167,13 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     yIds = [spec.encodings.value];
   }
   const visual = spec.visual || {};
+  const hasExplicitSizeEncoding = Object.prototype.hasOwnProperty.call(spec.encodings, 'size');
+  const explicitSizeId = hasExplicitSizeEncoding ? String(spec.encodings.size || '').trim() : '';
+  const yFields = measuresForIds(yIds, legacyMeasures);
+  const explicitSizeMeasure = explicitSizeId
+    ? measuresForIds([explicitSizeId], legacyMeasures)[0]
+    : undefined;
+  if (explicitSizeMeasure && !yFields.includes(explicitSizeMeasure)) yFields.push(explicitSizeMeasure);
   const visualCustomStyle: Record<string, unknown> = {};
   const barRadius = clampedFiniteNumber(visual.bar?.radius, 0, Number.MAX_SAFE_INTEGER);
   if (barRadius !== undefined) visualCustomStyle.barRadius = barRadius;
@@ -199,9 +212,10 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     chartType: spec.chartType,
     title: spec.title,
     xField: spec.dimensions.map((dimension) => dimension.field),
-    yFields: measuresForIds(yIds, measuresById),
-    barMeasures: measuresForIds(spec.encodings.bar, measuresById),
-    lineMeasures: measuresForIds(spec.encodings.line, measuresById),
+    yFields,
+    barMeasures: measuresForIds(spec.encodings.bar, legacyMeasures),
+    lineMeasures: measuresForIds(spec.encodings.line, legacyMeasures),
+    bubbleSizeField: hasExplicitSizeEncoding ? explicitSizeId : undefined,
     showLabel,
     labelPosition,
     barGap: percentString(visual.bar?.seriesGapPercent ?? visual.bar?.gapPercent, 100),

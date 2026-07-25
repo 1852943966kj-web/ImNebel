@@ -1549,3 +1549,111 @@ const invalidGauge = runtime.migrateLegacyChartConfigToSpec({
 const invalidGaugeValidation = runtime.validateChartSpec(invalidGauge);
 assert.equal(invalidGaugeValidation.state, 'invalid-config');
 assert.match(invalidGaugeValidation.diagnostics[0].message, /当前值|value/i);
+
+const migratedBubbleSizeSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'bubble-size-migration',
+  viewConfig: {
+    chartType: 'bubble',
+    xField: ['投入'],
+    yFields: [
+      { id: 'sales', field: '销售额', aggregation: 'SUM', displayName: '销售额' },
+      { id: 'margin', field: '利润率', aggregation: 'AVG', displayName: '利润率' },
+      { id: 'orders', field: '订单量', aggregation: 'SUM', displayName: '订单量' },
+    ],
+    bubbleSizeField: '订单量',
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(migratedBubbleSizeSpec.encodings.size, '订单量',
+  'legacy bubbleSizeField 必须映射到正式规范 measure id');
+const migratedBubbleLegacy = runtimeSpecToLegacyChartConfig(migratedBubbleSizeSpec);
+assert.equal(migratedBubbleLegacy.bubbleSizeField, '订单量',
+  '正式 encodings.size 必须投影回共享 runtime adapter');
+assert.deepEqual(migratedBubbleLegacy.yFields.map((measure) => measure.field), ['销售额', '利润率', '订单量'],
+  'runtime adapter 必须携带显式 size measure，供图表层解析但不丢失 Y series');
+const migratedBubbleOption = buildRuntimeChartOption({
+  spec: migratedBubbleSizeSpec,
+  result: runtime.buildChartDataResult(migratedBubbleSizeSpec, [
+    { 投入: 10, 销售额: 120, 利润率: 0.2, 订单量: 30 },
+    { 投入: 20, 销售额: 180, 利润率: 0.3, 订单量: 50 },
+  ]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+assert.deepEqual(migratedBubbleOption.series.map((series) => series.name), ['销售额', '利润率'],
+  '正式 size measure 必须端到端供所有 bubble series 使用但自身不成为 series');
+assert.equal(migratedBubbleOption.series.every((series) => series.data[0][2] === 30), true);
+
+const explicitMissingSizeSpec = {
+  ...migratedBubbleSizeSpec,
+  id: 'bubble-size-missing',
+  measures: migratedBubbleSizeSpec.measures.slice(0, 2),
+  encodings: {
+    ...migratedBubbleSizeSpec.encodings,
+    y: migratedBubbleSizeSpec.measures.slice(0, 2).map((measure) => measure.id),
+    size: 'missing-size',
+  },
+};
+const explicitMissingSizeValidation = runtime.validateChartSpec(explicitMissingSizeSpec);
+assert.equal(explicitMissingSizeValidation.state, 'invalid-config');
+assert.equal(
+  explicitMissingSizeValidation.diagnostics.some((item) => item.code === 'ENCODING_MEASURE_MISSING' && item.field === 'missing-size'),
+  true,
+  '显式 size 引用不存在时必须诊断 invalid-config',
+);
+const explicitMissingSizeOption = buildRuntimeChartOption({
+  spec: explicitMissingSizeSpec,
+  result: runtime.buildChartDataResult(explicitMissingSizeSpec, [
+    { 投入: 10, 销售额: 120, 利润率: 0.2 },
+    { 投入: 20, 销售额: 180, 利润率: 0.3 },
+  ]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+assert.deepEqual(explicitMissingSizeOption.series.map((series) => series.name), ['销售额', '利润率'],
+  '显式 missing size 不得 fallback 吞掉第二个 Y，所有 Y 必须继续成为 series');
+assert.equal(explicitMissingSizeOption.series.every((series) => typeof series.symbolSize === 'number'), true,
+  '显式 missing size 必须使用确定的默认 symbolSize');
+
+const duplicateMeasureSpec = {
+  ...migratedBubbleSizeSpec,
+  id: 'duplicate-measure-id',
+  chartType: 'scatter',
+  dimensions: [{ id: 'x', field: '投入' }],
+  measures: [
+    { id: 'same', kind: 'value', field: '销售额', aggregation: 'SUM', displayName: 'A' },
+    { id: 'same', kind: 'value', field: '利润率', aggregation: 'AVG', displayName: 'B' },
+  ],
+  encodings: { x: ['x'], y: ['same', 'same'] },
+};
+const duplicateValidation = runtime.validateChartSpec(duplicateMeasureSpec);
+assert.equal(duplicateValidation.state, 'invalid-config');
+assert.equal(duplicateValidation.diagnostics.some((item) => item.code === 'MEASURE_ID_DUPLICATE'), true,
+  '重复 measure id 必须有明确诊断，同时兼容旧快照继续投影');
+const duplicateLegacy = runtimeSpecToLegacyChartConfig(duplicateMeasureSpec);
+assert.deepEqual(duplicateLegacy.yFields.map((measure) => measure.field), ['销售额', '利润率'],
+  "encodings ['same','same'] 必须从同 id 队列依次消费 A/B，不能被 Map 静默覆盖");
+const duplicateRows = [
+  { 投入: 10, 销售额: 120, 利润率: 0.2 },
+  { 投入: 20, 销售额: 180, 利润率: 0.3 },
+];
+const duplicateOption = buildRuntimeChartOption({
+  spec: duplicateMeasureSpec,
+  result: runtime.buildChartDataResult(duplicateMeasureSpec, duplicateRows),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+const reorderedDuplicateSpec = {
+  ...duplicateMeasureSpec,
+  id: 'duplicate-measure-id-reordered',
+  measures: [...duplicateMeasureSpec.measures].reverse(),
+};
+const reorderedDuplicateOption = buildRuntimeChartOption({
+  spec: reorderedDuplicateSpec,
+  result: runtime.buildChartDataResult(reorderedDuplicateSpec, duplicateRows),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+const idsByName = (option) => Object.fromEntries(option.series.map((series) => [series.name, series.id]));
+assert.deepEqual(idsByName(reorderedDuplicateOption), idsByName(duplicateOption),
+  '重复 business id 的 series fallback 必须结合 field/occurrence，measure 重排后仍绑定同一业务字段');

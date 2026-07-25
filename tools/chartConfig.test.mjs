@@ -84,8 +84,8 @@ assert.deepEqual(
   deterministicSeriesIdOption.series.map((series) => series.id),
   [
     'measure:business-unique',
-    'measure:duplicate:business-duplicate',
-    'measure:duplicate:business-duplicate:2',
+    'measure:duplicate:business-duplicate:cost:SUM:value',
+    'measure:duplicate:business-duplicate:margin:SUM:value',
     'measure:fallback:profit:SUM:value',
     'measure:fallback:profit:SUM:value:2',
   ],
@@ -2650,5 +2650,117 @@ assert.equal(
   0,
   `显式 right 标签的视觉距离和右侧 gutter 必须与 renderScale 无关:\n${explicitRightScaleFailures.join('\n')}\n${JSON.stringify({ explicitRightScaleMatrix, mixedSeriesDistanceMatrix }, null, 2)}`,
 );
+
+const duplicateRadialRows = [
+  { category: '华东', value: 30 },
+  { category: '华南', value: 20 },
+  { category: '华东', value: 12 },
+  { category: '华北', value: 8 },
+];
+for (const chartType of ['pie', 'funnel']) {
+  const option = buildDashboardChartOption({
+    config: { chartType, xField: ['category'], yFields: [{ field: 'value', displayName: '销售额' }] },
+    rows: duplicateRadialRows,
+    renderTokens: unifiedTokens,
+    size: { width: 420, height: 220 },
+  });
+  assert.deepEqual(option.legend.data, ['华东', '华南', '华北'],
+    `${chartType} legend 必须按唯一 category name 保留首次出现顺序`);
+  assert.deepEqual(option.series[0].data.map((item) => [item.name, item.value]), [
+    ['华东', 42], ['华南', 20], ['华北', 8],
+  ], `${chartType} 同名 category 必须合并数值，不能重复 slice 或丢失源数据总量`);
+  assert.match(String(option.__dashboardAccessibleSummary || ''), /华东.*华南.*华北/,
+    `${chartType} 正常显示视觉 legend 时仍必须提供相同 category 的可访问摘要`);
+  assert.deepEqual(
+    String(option.__dashboardAccessibleSummary).replace(/^类别:\s*/, '').split(/,\s*/),
+    option.legend.data,
+    `${chartType} 可访问 category 摘要必须与视觉 legend 数据一致`,
+  );
+
+  const oneCategoryOption = buildDashboardChartOption({
+    config: { chartType, xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: duplicateRadialRows.filter((row) => row.category === '华东'),
+    renderTokens: unifiedTokens,
+    size: { width: 420, height: 220 },
+  });
+  assert.equal(oneCategoryOption.legend.show, false,
+    `${chartType} legend 判定必须基于唯一 category 数量，重复同名项不得预留 band`);
+  assert.equal(oneCategoryOption.series[0].data.length, 1);
+  assert.equal(oneCategoryOption.series[0].data[0].value, 42);
+}
+
+function transformedGroupRect(group) {
+  const rect = group.getBoundingRect().clone();
+  const transform = group.getComputedTransform();
+  if (transform) rect.applyTransform(transform);
+  return rect;
+}
+
+function radialDataBounds(seriesModel, chartType) {
+  const data = seriesModel.getData();
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (let index = 0; index < data.count(); index += 1) {
+    const layout = data.getItemLayout(index);
+    if (chartType === 'pie') {
+      top = Math.min(top, Number(layout.cy) - Number(layout.r));
+      bottom = Math.max(bottom, Number(layout.cy) + Number(layout.r));
+      continue;
+    }
+    for (const point of layout?.points || []) {
+      top = Math.min(top, Number(point[1]));
+      bottom = Math.max(bottom, Number(point[1]));
+    }
+  }
+  return { top, bottom };
+}
+
+const longRadialRows = Array.from({ length: 8 }, (_, index) => ({
+  category: `第${index + 1}个很长的业务分类名称`,
+  value: 80 - index * 6,
+}));
+for (const chartType of ['pie', 'funnel']) {
+  for (const [width, height] of [[420, 160], [520, 220]]) {
+    const option = buildDashboardChartOption({
+      config: { chartType, xField: ['category'], yFields: [{ field: 'value', displayName: '销售额' }] },
+      rows: longRadialRows,
+      renderTokens: unifiedTokens,
+      size: { width, height },
+    });
+    option.animation = false;
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height });
+    try {
+      chart.setOption(option, true);
+      const legendModel = chart.getModel().getComponent('legend');
+      const legendView = chart.getViewOfComponentModel(legendModel);
+      const legendRect = transformedGroupRect(legendView.group);
+      const dataBounds = radialDataBounds(chart.getModel().getSeries()[0], chartType);
+      assert.equal(dataBounds.bottom <= legendRect.y - 2, true,
+        `${chartType} ${width}x${height} data bbox bottom=${dataBounds.bottom} 必须位于真实 legend bbox top=${legendRect.y} 上方`);
+      assert.equal(dataBounds.top >= 0, true, `${chartType} resize 后 data bbox 不得越过容器顶部`);
+    } finally {
+      chart.dispose();
+    }
+  }
+
+  const tinyOption = buildDashboardChartOption({
+    config: { chartType, xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: longRadialRows,
+    renderTokens: unifiedTokens,
+    size: { width: 180, height: 120 },
+  });
+  assert.equal(tinyOption.legend.show, false, `${chartType} tiny 必须隐藏视觉 legend`);
+  assert.match(String(tinyOption.__dashboardAccessibleSummary || ''), /第1个.*第8个/,
+    `${chartType} tiny 仍须保留完整 category 摘要`);
+
+  const emptyOption = buildDashboardChartOption({
+    config: { chartType, xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: [],
+    renderTokens: unifiedTokens,
+    size: { width: 420, height: 160 },
+  });
+  assert.equal(emptyOption.legend.show, false);
+  assert.deepEqual(emptyOption.series[0].data, []);
+}
 
 console.log('chartConfig tests passed');

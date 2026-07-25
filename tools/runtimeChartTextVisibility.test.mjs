@@ -299,6 +299,34 @@ await writeFile(resolve(browserProbeDir, 'main.ts'), `
     result.value = { ...result.value, sourceFingerprint: 'series-b-c' };
     await settle();
   };
+  window.__runtimeProbePieAccessibility = async () => {
+    const pieRows = [
+      { category: '华东', value: 42 },
+      { category: '华南', value: 20 },
+      { category: '华北', value: 8 },
+    ];
+    state.value = { width: 420, height: 220 };
+    spec.value = {
+      id: 'pie-accessibility-probe', version: 2, chartType: 'pie', title: '区域占比',
+      dataSource: { kind: 'analysis', analysisTableId: '1' },
+      dimensions: [{ id: 'category', field: 'category', displayName: '区域' }],
+      measures: [{ id: 'value', kind: 'value', field: 'value', displayName: '销售额', aggregation: 'SUM' }],
+      encodings: { x: ['category'], y: ['value'], value: 'value' },
+      visual: { label: { visible: true } },
+      interaction: { tooltip: true, legend: true },
+    };
+    result.value = {
+      state: 'ready', rows: pieRows, categories: pieRows.map((row) => row.category),
+      series: [], diagnostics: [], sourceFingerprint: 'pie-accessibility-probe',
+    };
+    await settle();
+    const option = chartInstance().getOption();
+    const legend = Array.isArray(option.legend) ? option.legend[0] : option.legend;
+    return {
+      legend: { show: legend?.show, data: legend?.data || [] },
+      summary: document.querySelector('.runtime-chart-series-summary')?.textContent?.trim() || '',
+    };
+  };
   window.__runtimeProbeChartState = () => {
     const option = chartInstance().getOption();
     const legend = Array.isArray(option.legend) ? option.legend[0] : option.legend;
@@ -451,6 +479,16 @@ try {
     [replacedState.dataZoom?.startValue, replacedState.dataZoom?.endValue],
     resizedDataZoom,
     'series 更新后 navigator 窗口必须保持',
+  );
+  const pieAccessibility = await page.evaluate(() => window.__runtimeProbePieAccessibility());
+  assert.notEqual(pieAccessibility.legend.show, false, '正常 pie 必须显示视觉 category legend');
+  assert.deepEqual(pieAccessibility.legend.data, ['华东', '华南', '华北']);
+  assert.equal(pieAccessibility.summary, '类别: 华东, 华南, 华北',
+    'RuntimeChartRenderer sr-only DOM 必须在正常 legend 下读出相同 category 摘要');
+  assert.deepEqual(
+    pieAccessibility.summary.replace(/^类别:\s*/, '').split(/,\s*/),
+    pieAccessibility.legend.data,
+    '真实 DOM 可访问文本必须与真实 ECharts legend data 一致',
   );
   assert.deepEqual(vueWarnings, [], `runtime Vue warning count 必须为 0: ${JSON.stringify(vueWarnings)}`);
 } finally {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { reactive, ref } from 'vue';
 
 const outdir = new URL('../.tmp-dashboard-chart-import-test/', import.meta.url);
 await rm(outdir, { recursive: true, force: true });
@@ -64,12 +65,90 @@ assert.deepEqual(newWriteSpec, {
 }, 'whole-spec 清洗只能删除 visual.themeRole，必须保留 id/title/dataSource/encoding/interaction 和其它 visual');
 assert.deepEqual(legacyAsset, untouchedLegacyAsset, 'whole-spec 清洗不得修改 legacy asset 输入');
 
+const interactionFormatter = () => 'preserved formatter';
+const interactionDate = new Date('2026-07-25T00:00:00.000Z');
+const dashboardAssetRef = ref({
+  chartSpec: reactive({
+    ...legacyAsset.chartSpec,
+    visual: reactive({
+      ...legacyAsset.chartSpec.visual,
+      label: reactive({ visible: true, position: 'inside' }),
+    }),
+    interaction: reactive({
+      ...legacyAsset.chartSpec.interaction,
+      formatter: interactionFormatter,
+      refreshedAt: interactionDate,
+    }),
+  }),
+});
+const reactiveInput = dashboardAssetRef.value.chartSpec;
+const reactiveNewWriteSpec = syncContract.chartSpecForNewWrite(reactiveInput);
+assert.notEqual(reactiveNewWriteSpec, reactiveInput,
+  'Dashboard ref 中的真实 Vue reactive ChartSpec 必须被复制而不是原样复用');
+assert.notEqual(reactiveNewWriteSpec.visual, reactiveInput.visual,
+  'nested Vue reactive visual 必须通过可枚举属性递归复制');
+assert.notEqual(reactiveNewWriteSpec.visual.label, reactiveInput.visual.label,
+  'nested Vue reactive label 必须通过可枚举属性递归复制');
+assert.equal(reactiveNewWriteSpec.interaction.formatter, interactionFormatter,
+  'ChartSpec 合同外的函数值必须确定性保留引用且不得导致 DataCloneError');
+assert.notEqual(reactiveNewWriteSpec.interaction.refreshedAt, interactionDate,
+  'Date 必须生成独立值，不能泄漏输入对象引用');
+assert.equal(reactiveNewWriteSpec.interaction.refreshedAt.toISOString(), interactionDate.toISOString());
+assert.equal(Object.hasOwn(reactiveNewWriteSpec.visual, 'themeRole'), false);
+assert.equal(Object.hasOwn(reactiveInput.visual, 'themeRole'), true,
+  '清洗 reactive 输入不得修改 Dashboard ref 中的原始资产');
+assert.doesNotThrow(() => syncContract.chartSpecForNewWrite(reactiveNewWriteSpec),
+  'Analysis/Dashboard 重复 normalize 必须幂等且不得因前一次复制结果崩溃');
+
+const normalizedReactiveVisual = syncContract.chartVisualSpecForNewWrite(reactiveInput.visual);
+assert.doesNotThrow(() => syncContract.chartVisualSpecForNewWrite(normalizedReactiveVisual),
+  'Analysis visual 重复 normalize 必须支持 reactive nested 值');
+
+const throwingArray = [1];
+Object.defineProperty(throwingArray, '1', {
+  enumerable: true,
+  get() { throw new Error('array accessor failed'); },
+});
+const throwingObject = { stable: 'kept', values: throwingArray };
+Object.defineProperty(throwingObject, 'unreadable', {
+  enumerable: true,
+  get() { throw new Error('object accessor failed'); },
+});
+let accessorSafeSpec;
+assert.doesNotThrow(() => {
+  accessorSafeSpec = syncContract.chartSpecForNewWrite({
+    ...legacyAsset.chartSpec,
+    interaction: { ...legacyAsset.chartSpec.interaction, external: throwingObject },
+  });
+}, '合同外对象或数组的 getter 读取失败必须确定性跳过，不能中断 ChartSpec 写入');
+assert.equal(accessorSafeSpec.interaction.external.stable, 'kept');
+assert.equal(Object.hasOwn(accessorSafeSpec.interaction.external, 'unreadable'), false);
+assert.equal(accessorSafeSpec.interaction.external.values?.[0], 1,
+  '数组中可读的索引必须保留，不能因另一个索引读取失败而丢弃整个数组');
+assert.equal(Object.hasOwn(accessorSafeSpec.interaction.external.values || [], '1'), false);
+
+const bubbleSizeSnapshot = syncContract.chartSpecForNewWrite(reactive({
+  ...legacyAsset.chartSpec,
+  id: 'bubble-size-dashboard-ref',
+  chartType: 'bubble',
+  measures: [
+    { id: '销售额', kind: 'value', field: '销售额', aggregation: 'SUM' },
+    { id: '利润率', kind: 'value', field: '利润率', aggregation: 'AVG' },
+    { id: '订单量', kind: 'value', field: '订单量', aggregation: 'SUM' },
+  ],
+  encodings: { x: ['x'], y: ['销售额', '利润率'], size: '订单量' },
+}));
+assert.equal(bubbleSizeSnapshot.encodings.size, '订单量',
+  'Dashboard ref 导入的新写入快照必须保留正式 size encoding');
+
 const editorSource = await readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8');
 const registrySource = await readFile('apps/admin/src/editor-components/registry.ts', 'utf8');
 const chartComponentSource = await readFile('apps/admin/src/editor-components/chart/Component.vue', 'utf8');
 const chartAttrSource = await readFile('apps/admin/src/editor-components/chart/Attr.vue', 'utf8');
 const layoutSource = await readFile('apps/shared/dashboardLayout.ts', 'utf8');
 const dashboardResolutionSource = await readFile('apps/backend/src/modules/dashboard-resolution/dashboard-resolution.service.ts', 'utf8');
+const analysisSource = await readFile('apps/admin/src/views/analysis/AnalysisTableEditorView.vue', 'utf8');
+const portalSource = await readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8');
 
 assert.equal(
   editorSource.includes('sourceTableName: cfg.sourceTableName || selectedTable || undefined'),
@@ -82,6 +161,12 @@ assert.match(
   /chartInputNodeId:\s*step\.inputNodeId|inputNodeId:\s*step\.inputNodeId/,
   '导入分析表图表时必须把图表节点 inputNodeId 保存到看板 viewConfig',
 );
+assert.match(editorSource, /bubbleSizeField:\s*spec\.encodings\?\.size/,
+  'Dashboard 真实资产导入路径必须把正式 size encoding 投影到兼容 viewConfig');
+assert.match(analysisSource, /encodings:\s*\{[\s\S]*\.\.\.migrated\.encodings/,
+  'Analysis runtime spec 必须从 migrate 结果扩展 encodings，保留正式 size');
+assert.match(portalSource, /encodings:\s*\{\s*\.\.\.existing\.encodings,\s*x:/,
+  'Portal 必须从冻结 existing snapshot 扩展 encodings，不能重建并丢失 size');
 
 assert.match(
   editorSource,

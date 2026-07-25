@@ -118,8 +118,10 @@ test('旧看板配置必须按布局推断原型主题，保证编辑器、预�
     grid: 10,
   });
   assert.equal(commandCanvas.themeId, 'commerce-command-dark');
-  assert.equal(commandCanvas.backgroundColor, '#031B31');
-  assert.equal(commandCanvas.backgroundImage, '/dashboard-templates/backgrounds/tmall-command-screen.webp');
+  assert.equal(commandCanvas.backgroundColor, '#f0f2f5',
+    'registry 外的 legacy theme 必须保留显式背景色，不能被目标布局默认值覆盖');
+  assert.equal(commandCanvas.backgroundImage, null,
+    'registry 外的 legacy theme 必须保留显式空背景图，不能恢复目标布局图片');
   assert.equal(commandCanvas.layoutMode, 'commandScreen');
 
   const commandCanvasWithBusinessTheme = normalizeDashboardCanvasStyleForLayout({
@@ -145,7 +147,9 @@ test('旧看板配置必须按布局推断原型主题，保证编辑器、预�
     grid: 10,
   });
   assert.equal(businessCanvas.themeId, 'business-management-light');
-  assert.equal(businessCanvas.backgroundColor, '#FFFFFF');
-  assert.equal(businessCanvas.backgroundImage, null);
+  assert.equal(businessCanvas.backgroundColor, '#f2f6fd',
+    '已知且兼容目标布局的源 theme 必须保留显式背景色');
+  assert.equal(businessCanvas.backgroundImage, null,
+    '已知且兼容目标布局的源 theme 必须保留显式空背景图');
   assert.equal(businessCanvas.layoutMode, 'business');
 });

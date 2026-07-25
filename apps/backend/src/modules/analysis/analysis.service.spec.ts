@@ -597,6 +597,48 @@ describe('AnalysisService', () => {
     });
   });
 
+  it('preserves explicit bubble size encoding in analysis chart assets and query plans', async () => {
+    const service = createService({
+      id: 'analysis_bubble',
+      datasetId: 'dataset_bubble',
+      selectedTable: 'bubble_source',
+      updatedAt: new Date('2026-07-25T00:00:00.000Z'),
+      flowConfig: {
+        flowVersion: 2,
+        nodes: [
+          {
+            nodeId: 'source_bubble',
+            nodeType: 'source',
+            outputNodeId: 'bubble_out',
+            config: { datasetId: 'dataset_bubble', fields: ['投入', '销售额', '利润率', '订单量'] },
+          },
+          {
+            nodeId: 'chart_bubble',
+            nodeType: 'chart',
+            inputNodeId: 'bubble_out',
+            config: {
+              chartType: 'bubble',
+              xField: ['投入'],
+              yFields: [
+                { field: '销售额', aggregation: 'SUM' },
+                { field: '利润率', aggregation: 'AVG' },
+                { field: '订单量', aggregation: 'SUM' },
+              ],
+              bubbleSizeField: '订单量',
+            },
+          },
+        ],
+      },
+    });
+
+    const [asset] = await service.getAnalysisChartAssets('analysis_bubble');
+
+    expect(asset.chartSpec.encodings.size).toBe('订单量');
+    expect(asset.chartSpec.encodings.y).toEqual(['销售额', '利润率', '订单量']);
+    expect(asset.queryPlan.requiredFields).toEqual(expect.arrayContaining(['投入', '销售额', '利润率', '订单量']));
+    expect(asset.diagnostics).toEqual([]);
+  });
+
   it('counts dashboard components that reference analysis chart assets', async () => {
     const updatedAt = new Date('2026-07-18T08:00:00.000Z');
     const dashboardVersionRepository = {

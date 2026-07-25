@@ -115,6 +115,7 @@ export type AnalysisChartDefinition = {
   tableFields: string[];
   metricItems: AnalysisMeasure[];
   metricCardLayout: string;
+  bubbleSizeField: string;
   sortField: string;
   sortDirection: string;
   analysisFilters: AnalysisFilter[];
@@ -178,6 +179,7 @@ export const ANALYSIS_OWNED_KEYS = [
   "tableFields",
   "metricItems",
   "metricCardLayout",
+  "bubbleSizeField",
   "sortField",
   "sortDirection",
   "analysisFilters",
@@ -473,17 +475,78 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function cloneChartContractValue<T>(input: T, seen = new WeakMap<object, unknown>()): T {
+  if (input === null || typeof input !== "object") return input;
+  if (input instanceof Date) return new Date(input.getTime()) as T;
+  if (seen.has(input)) return seen.get(input) as T;
+
+  if (Array.isArray(input)) {
+    let length = 0;
+    try {
+      const inputLength = Number(Reflect.get(input, "length"));
+      if (Number.isInteger(inputLength) && inputLength >= 0 && inputLength <= 0xFFFFFFFF) {
+        length = inputLength;
+      }
+    } catch {
+      // A proxy may reject length reads; enumerable entries can still be copied.
+    }
+    const output: unknown[] = new Array(length);
+    seen.set(input, output);
+    let keys: string[];
+    try {
+      keys = Object.keys(input);
+    } catch {
+      return output as T;
+    }
+    for (const key of keys) {
+      try {
+        (output as unknown as Record<string, unknown>)[key] = cloneChartContractValue(
+          Reflect.get(input, key),
+          seen,
+        );
+      } catch {
+        // Skip only the array entry whose accessor rejects the read.
+      }
+    }
+    return output as T;
+  }
+
+  let prototype: object | null;
+  let keys: string[];
+  try {
+    prototype = Object.getPrototypeOf(input);
+    keys = Object.keys(input);
+  } catch {
+    return input;
+  }
+  if (prototype !== Object.prototype && prototype !== null) return input;
+
+  const output = Object.create(prototype) as Record<string, unknown>;
+  seen.set(input, output);
+  for (const key of keys) {
+    try {
+      output[key] = cloneChartContractValue(
+        Reflect.get(input as object, key),
+        seen,
+      );
+    } catch {
+      // Contract-external accessors that throw are omitted deterministically.
+    }
+  }
+  return output as T;
+}
+
 export function chartVisualSpecForNewWrite(input: unknown): Partial<ChartVisualSpec> {
   if (!isPlainRecord(input)) return {};
   return Object.fromEntries(
     Object.entries(input)
       .filter(([key]) => key !== "themeRole")
-      .map(([key, value]) => [key, structuredClone(value)]),
+      .map(([key, value]) => [key, cloneChartContractValue(value)]),
   ) as Partial<ChartVisualSpec>;
 }
 
 export function chartSpecForNewWrite<T extends ChartSpec>(input: T): T {
-  const output = structuredClone(input) as T;
+  const output = cloneChartContractValue(input);
   output.visual = chartVisualSpecForNewWrite(output.visual) as ChartVisualSpec;
   return output;
 }
@@ -498,7 +561,7 @@ function containsDashboardQueryShape(value: unknown): boolean {
 
 export function normalizeStoredDashboardChartOverrides(input: unknown): unknown {
   if (!isPlainRecord(input)) return input;
-  const output = structuredClone(input);
+  const output = cloneChartContractValue(input);
   if (!isPlainRecord(output.visual)) return output;
 
   output.visual = Object.fromEntries(
@@ -884,6 +947,7 @@ export function normalizeAnalysisChartDefinition(
     tableFields: asStringArray(config.tableFields ?? roles.fields),
     metricItems,
     metricCardLayout: asString(config.metricCardLayout, "hero-support-1"),
+    bubbleSizeField: asString(config.bubbleSizeField),
     sortField: asString(config.sortField),
     sortDirection: asString(config.sortDirection),
     analysisFilters: asFilters(config.filters ?? config.analysisFilters),

@@ -220,8 +220,14 @@ export function normalizeDashboardCanvasStyleForLayout<T extends object>(
   const themeId = resolveDashboardLayoutThemeId(source);
   const layoutCanvas = Object.values(LAYOUT_THEME_CANVAS).find((item) => item.themeId === themeId);
   const sourceThemeId = String(source.themeId || '').trim();
+  const sourceTheme = DASHBOARD_THEME_REGISTRY.find((theme) => theme.id === sourceThemeId);
+  const resolvedTheme = DASHBOARD_THEME_REGISTRY.find((theme) => theme.id === themeId);
+  const resolvedCanvas = layoutCanvas || resolvedTheme?.canvas || LAYOUT_THEME_CANVAS[layoutMode];
   const sourceForLayout = { ...source } as Record<string, unknown>;
-  if (sourceThemeId !== themeId) {
+  const sourceThemeBelongsToDifferentLayout = Boolean(
+    sourceTheme && !sourceTheme.compatibleLayoutModes.includes(layoutMode),
+  );
+  if (sourceThemeBelongsToDifferentLayout) {
     for (const key of [
       'backgroundColor',
       'backgroundImage',
@@ -231,21 +237,28 @@ export function normalizeDashboardCanvasStyleForLayout<T extends object>(
       'backgroundOverlay',
     ]) delete sourceForLayout[key];
   }
-  return {
-    ...(layoutCanvas || {}),
+  const normalized = {
+    ...resolvedCanvas,
     ...sourceForLayout,
     layoutMode,
     themeId,
     themeVersion: sourceThemeId === themeId && Number(source.themeVersion) > 0
       ? Number(source.themeVersion)
       : Number(layoutCanvas?.themeVersion || 1),
-  } as T & {
+  } as unknown as T & Record<string, unknown> & {
     layoutMode: DashboardLayoutMode;
     themeId: string;
     themeVersion: number;
     backgroundColor: string;
     backgroundImage: string | null;
   };
+  normalized.backgroundColor = String(normalized.backgroundColor || '').trim()
+    || resolvedCanvas.backgroundColor
+    || LAYOUT_THEME_CANVAS[layoutMode].backgroundColor;
+  if (!Object.prototype.hasOwnProperty.call(normalized, 'backgroundImage')) {
+    normalized.backgroundImage = resolvedCanvas.backgroundImage ?? null;
+  }
+  return normalized;
 }
 
 const FONT_FAMILY = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';

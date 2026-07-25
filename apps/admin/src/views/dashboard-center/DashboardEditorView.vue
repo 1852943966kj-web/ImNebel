@@ -1160,6 +1160,7 @@ function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: s
       visual: clonePlain(visualDefaults),
     },
     chartType: asset.chartType || spec.chartType || 'bar',
+    bubbleSizeField: spec.encodings?.size,
     title: assetTitle,
     xField: dimensions,
     yFields,

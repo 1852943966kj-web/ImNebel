@@ -86,6 +86,7 @@ export type ChartEncodings = {
   value?: string;
   target?: string;
   metrics?: string[];
+  size?: string;
 };
 
 export type ChartThemeRole = 'hero' | 'panel' | 'compact' | 'table' | 'metric';
@@ -548,6 +549,14 @@ export function migrateLegacyChartConfigToSpec(input: {
     : allMeasureIds.filter((id) => !comboLineIds.includes(id));
   const gaugeValueId = normalizeMeasure(roles.currentValue ?? roles.value, 0)?.id ?? allMeasureIds[0];
   const gaugeTargetId = normalizeMeasure(roles.targetValue, 1)?.id ?? allMeasureIds[1];
+  const hasLegacyBubbleSize = Object.prototype.hasOwnProperty.call(viewConfig, 'bubbleSizeField');
+  const legacyBubbleSize = cleanText(viewConfig.bubbleSizeField);
+  const bubbleSizeId = legacyBubbleSize
+    ? measures.find((measure) => (
+        measure.id === legacyBubbleSize
+        || (measure.kind === 'value' && measure.field === legacyBubbleSize)
+      ))?.id || legacyBubbleSize
+    : undefined;
 
   return {
     id: input.chartId,
@@ -573,6 +582,9 @@ export function migrateLegacyChartConfigToSpec(input: {
           : undefined,
       target: chartType === 'gauge' || chartType === 'gaugeFull' ? gaugeTargetId : undefined,
       metrics: chartType === 'metricCard' ? allMeasureIds : undefined,
+      ...(chartType === 'bubble' && hasLegacyBubbleSize && bubbleSizeId
+        ? { size: bubbleSizeId }
+        : {}),
     },
     visual: normalizeChartVisualSpec(viewConfig),
     interaction: {
@@ -595,6 +607,19 @@ function diagnostic(
 export function validateChartSpec(spec: ChartSpec): ChartValidationResult {
   const diagnostics: ChartDiagnostic[] = [];
   const measureIds = new Set(spec.measures.map((measure) => measure.id));
+  const seenMeasureIds = new Set<string>();
+
+  for (const measure of spec.measures) {
+    if (seenMeasureIds.has(measure.id)) {
+      diagnostics.push(diagnostic(
+        spec,
+        'MEASURE_ID_DUPLICATE',
+        `图表指标 ID“${measure.id}”重复`,
+        measure.id,
+      ));
+    }
+    seenMeasureIds.add(measure.id);
+  }
 
   for (const measure of spec.measures) {
     if (measure.kind !== 'ratio') continue;
@@ -615,6 +640,7 @@ export function validateChartSpec(spec: ChartSpec): ChartValidationResult {
     ...(spec.encodings.metrics || []),
     spec.encodings.value,
     spec.encodings.target,
+    spec.encodings.size,
   ]);
   for (const id of encodedMeasureIds) {
     if (!measureIds.has(id)) {

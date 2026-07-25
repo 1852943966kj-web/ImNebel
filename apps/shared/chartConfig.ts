@@ -418,6 +418,54 @@ function categoryLabel(row: Record<string, unknown>, fields: string[]): string {
   return fields.map((field) => String(row[field] ?? '')).join(' / ');
 }
 
+function radialCategoryData(
+  rows: Array<Record<string, unknown>>,
+  categoryFields: string[],
+  measure: ChartMeasure,
+  fallbackPrefix: string,
+): Array<{ name: string; value: number | null }> {
+  const data: Array<{ name: string; value: number | null }> = [];
+  const indexByName = new Map<string, number>();
+  rows.forEach((row, index) => {
+    const name = categoryLabel(row, categoryFields) || `${fallbackPrefix}${index + 1}`;
+    const value = readValue(row, measure);
+    const existingIndex = indexByName.get(name);
+    if (existingIndex === undefined) {
+      indexByName.set(name, data.length);
+      data.push({ name, value });
+      return;
+    }
+    const existing = data[existingIndex];
+    existing.value = existing.value === null
+      ? value
+      : value === null
+        ? existing.value
+        : existing.value + value;
+  });
+  return data;
+}
+
+function radialChartLayout(size: ReturnType<typeof axisOptionSize>, showLegend: boolean) {
+  const legendHeight = size.compact ? 20 : 24;
+  const legendBandHeight = showLegend ? legendHeight + 5 : 0;
+  const plotTop = size.compact ? 6 : 12;
+  const plotBottom = showLegend
+    ? legendBandHeight + (size.compact ? 8 : 10)
+    : size.compact ? 6 : 12;
+  const plotHeight = Math.max(16, size.height - plotTop - plotBottom);
+  const centerY = plotTop + plotHeight / 2;
+  const outerRadius = Math.max(8, Math.floor(Math.min(size.width * 0.34, plotHeight * 0.46)));
+  return {
+    legendHeight,
+    legendBandHeight,
+    plotTop,
+    plotBottom,
+    plotHeight,
+    centerY,
+    outerRadius,
+  };
+}
+
 function measureLabel(measure: ChartMeasure): string {
   return String(measure.displayName || measure.field || '').trim();
 }
@@ -438,7 +486,13 @@ function measureSeriesIds(measures: ChartMeasure[]): string[] {
     const base = businessId && businessIdCounts.get(businessId) === 1
       ? `measure:${seriesIdPart(businessId)}`
       : businessId
-        ? `measure:duplicate:${seriesIdPart(businessId)}`
+        ? [
+            'measure:duplicate',
+            seriesIdPart(businessId),
+            seriesIdPart(measure.field),
+            seriesIdPart(measure.aggregation || 'SUM'),
+            seriesIdPart(measure.metricKind || 'value'),
+          ].join(':')
         : [
             'measure:fallback',
             seriesIdPart(measure.field),
@@ -1252,15 +1306,13 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
   const size = axisOptionSize(input.size);
   const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
   const measure = config.yFields[0] || { field: '' };
-  const data = rows.map((row, index) => ({
-    name: categoryLabel(row, config.xField) || `阶段${index + 1}`,
-    value: readValue(row, measure),
-  }));
+  const data = radialCategoryData(rows, config.xField, measure, '阶段');
   const showLegend = data.length > 1 && !size.tiny;
+  const radialLayout = radialChartLayout(size, showLegend);
   const funnelDataLabelsVisible = true;
   return {
-    __dashboardAccessibleSummary: data.length > 1 && !showLegend
-      ? `系列: ${data.map((item) => item.name).join(', ')}`
+    __dashboardAccessibleSummary: data.length
+      ? `类别: ${data.map((item) => item.name).join(', ')}`
       : undefined,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
@@ -1280,7 +1332,7 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
           right: size.compact ? 8 : 12,
           orient: 'horizontal',
           type: 'scroll',
-          height: size.compact ? 20 : 24,
+          height: radialLayout.legendHeight,
           data: data.map((item) => item.name),
           pageFormatter: () => '',
           itemWidth: input.renderTokens?.chart.legend?.itemWidth,
@@ -1293,10 +1345,10 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
       {
         name: measureLabel(measure),
         type: 'funnel',
-        top: size.compact ? 10 : 28,
+        top: radialLayout.plotTop,
         left: size.compact ? 8 : 18,
         right: size.compact ? 8 : 18,
-        bottom: showLegend ? 28 : 10,
+        bottom: radialLayout.plotBottom,
         minSize: '28%',
         maxSize: '92%',
         sort: config.funnelSort || 'descending',
@@ -1328,11 +1380,14 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   const xField = config.xField[0] || '';
   const isBubble = config.chartType === 'bubble';
   const configuredSizeField = String(config.bubbleSizeField || '').trim();
+  const hasConfiguredSizeField = Boolean(configuredSizeField);
   const configuredSizeIndex = configuredSizeField
     ? config.yFields.findIndex((measure) => measure.id === configuredSizeField || measure.field === configuredSizeField)
     : -1;
-  const sizeMeasureIndex = isBubble && config.yFields.length > 1
-    ? configuredSizeIndex >= 0 ? configuredSizeIndex : 1
+  const sizeMeasureIndex = isBubble && hasConfiguredSizeField
+    ? configuredSizeIndex
+    : isBubble && config.yFields.length > 1
+      ? 1
     : -1;
   const sizeMeasure = sizeMeasureIndex >= 0 ? config.yFields[sizeMeasureIndex] : null;
   const seriesMeasures = config.yFields.filter((_, index) => index !== sizeMeasureIndex);
@@ -1436,7 +1491,7 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
       bubbleValues[index],
       categoryLabel(row, config.xField.slice(1)) || String(row.name ?? row.shop ?? row.category ?? `项${index + 1}`),
     ]),
-    symbolSize: isBubble ? bubbleSize : (size.compact ? 7 : 10),
+    symbolSize: isBubble && sizeMeasure ? bubbleSize : (size.compact ? 7 : 10),
     itemStyle: {
       color: colors[seriesIndex % colors.length],
       opacity: isBubble ? 0.76 : 0.84,
@@ -1527,15 +1582,13 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
     const rows = input.rows || [];
     const size = axisOptionSize(input.size);
     const measure = config.yFields[0] || { field: '' };
-    const showLegend = rows.length > 1 && !size.tiny;
-    const data = rows.map((row, index) => ({
-      name: categoryLabel(row, config.xField) || `项${index + 1}`,
-      value: readValue(row, measure),
-    }));
+    const data = radialCategoryData(rows, config.xField, measure, '项');
+    const showLegend = data.length > 1 && !size.tiny;
+    const radialLayout = radialChartLayout(size, showLegend);
     const pieDataLabelsVisible = true;
     return withUnifiedChartTypography({
-      __dashboardAccessibleSummary: rows.length > 1 && !showLegend
-        ? `系列: ${data.map((item) => item.name).join(', ')}`
+      __dashboardAccessibleSummary: data.length
+        ? `类别: ${data.map((item) => item.name).join(', ')}`
         : undefined,
       backgroundColor: input.renderTokens?.surface?.plot,
       title: { show: false },
@@ -1554,7 +1607,7 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
             right: size.compact ? 8 : 12,
             orient: 'horizontal',
             type: 'scroll',
-            height: size.compact ? 20 : 24,
+            height: radialLayout.legendHeight,
             data: data.map((item) => item.name),
             pageFormatter: () => '',
             itemWidth: input.renderTokens?.chart.legend?.itemWidth ?? 10,
@@ -1569,8 +1622,8 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
           name: measureLabel(measure),
           type: 'pie',
           data,
-          radius: size.compact || size.dashboardTight ? ['34%', '82%'] : ['34%', '72%'],
-          center: ['50%', size.compact || size.dashboardTight ? '50%' : '52%'],
+          radius: [Math.round(radialLayout.outerRadius * 0.34), radialLayout.outerRadius],
+          center: [Math.round(size.width / 2), Math.round(radialLayout.centerY)],
           itemStyle: {
             borderColor: input.renderTokens?.border.subtle,
             borderWidth: input.renderTokens ? 1 : 0,
