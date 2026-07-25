@@ -339,7 +339,12 @@ await writeFile(resolve(browserProbeDir, 'main.ts'), `
         startValue: dataZoom.startValue,
         endValue: dataZoom.endValue,
       } : null,
-      series: (Array.isArray(option.series) ? option.series : []).map((item) => ({ id: item.id, name: item.name })),
+      series: (Array.isArray(option.series) ? option.series : []).map((item) => ({
+        id: item.id,
+        name: item.name,
+        labelShow: item.label?.show,
+        sharedHorizontalLabels: item.__dashboardSharedHorizontalBarLabels,
+      })),
     };
   };
 `, 'utf8');
@@ -365,6 +370,7 @@ try {
   });
   await page.goto(`http://127.0.0.1:${address.port}/.tmp-runtime-chart-text-visibility-test/browser-probe/index.html`);
   await page.waitForSelector('.runtime-chart-echarts canvas, .runtime-chart-echarts svg');
+  await page.waitForSelector('[data-horizontal-bar-label]');
   const initial = await page.evaluate(() => {
     const chart = document.querySelector('.runtime-chart-echarts');
     const renderRoot = chart?.querySelector('canvas, svg');
@@ -384,6 +390,28 @@ try {
   assert.equal(initial.titleTextShadow, 'none', '运行时 DOM 标题不得使用文字阴影');
 
   const initialRuntimeState = await page.evaluate(() => window.__runtimeProbeChartState());
+  assert.equal(
+    initialRuntimeState.series.every((item) => item.labelShow === false && item.sharedHorizontalLabels === true),
+    true,
+    `横向 auto 必须关闭 native label 并启用共享标签层: ${JSON.stringify(initialRuntimeState.series)}`,
+  );
+  const initialSharedLabels = await page.evaluate(() => {
+    const labels = [...document.querySelectorAll('[data-horizontal-bar-label]')];
+    const keys = labels.map((item) => item.getAttribute('data-horizontal-bar-label'));
+    const firstStyle = labels[0] ? getComputedStyle(labels[0]) : null;
+    return {
+      count: labels.length,
+      uniqueCount: new Set(keys).size,
+      backgroundColor: firstStyle?.backgroundColor,
+      textShadow: firstStyle?.textShadow,
+      webkitTextStrokeWidth: firstStyle?.webkitTextStrokeWidth,
+    };
+  });
+  assert.equal(initialSharedLabels.count > 0, true, '共享横条标签层必须产生真实 DOM 标签');
+  assert.equal(initialSharedLabels.count, initialSharedLabels.uniqueCount, '共享横条标签不得重复绘制同一 datum');
+  assert.equal(initialSharedLabels.backgroundColor, 'rgba(0, 0, 0, 0)');
+  assert.equal(initialSharedLabels.textShadow, 'none');
+  assert.equal(initialSharedLabels.webkitTextStrokeWidth, '0px');
   await page.evaluate(() => window.__runtimeProbeInteract());
   const interactedState = await page.evaluate(() => window.__runtimeProbeChartState());
   assert.equal(

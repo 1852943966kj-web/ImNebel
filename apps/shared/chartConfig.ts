@@ -3,9 +3,8 @@ import { CHART_FONT_FAMILY, MINIMUM_CHART_FONT_SIZE, resolveChartGeometry } from
 import { CARTESIAN_LABEL_VISUAL_DISTANCE } from './chartViewport';
 import {
   createCartesianLabelLayoutSolver,
-  createHorizontalBarDatumPlacementContract,
   estimateCartesianLabelTextWidth,
-  type HorizontalBarDatumPlacement,
+  type HorizontalBarLabelPlacement,
 } from './cartesianLabelLayout';
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
@@ -828,7 +827,7 @@ function buildLabelLayout(input: {
   solver: ReturnType<typeof createCartesianLabelLayoutSolver>;
   values: unknown[];
   distance: number;
-  horizontalPlacement?: (dataIndex: number) => HorizontalBarDatumPlacement;
+  horizontalPlacement?: (dataIndex: number) => HorizontalBarLabelPlacement;
 }) {
   if (!input.visible) return { hideOverlap: false };
   return input.solver.layoutForSeries({
@@ -1047,32 +1046,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const inlineHorizontalLabelFontSize = dataLabelFontSize;
   const plotLabelWidth = Math.max(1, size.width - viewport.grid.left - viewport.grid.right);
   const horizontalValuesBySeries = seriesRoles.map((role) => rows.map((row) => readValue(row, role.measure)));
-  const horizontalLabelWidthsBySeries = seriesRoles.map((role) => rows.map((row) => (
-    estimateCartesianLabelTextWidth(
-      formatOptionalMeasureValue(readValue(row, role.measure), role.measure, formatValue),
-      inlineHorizontalLabelFontSize,
-      CHART_FONT_FAMILY,
-      measureChartText,
-    )
-  )));
-  const horizontalLabelHeightsBySeries = horizontalLabelWidthsBySeries.map((widths) => widths.map((width) => {
-    if (width <= plotLabelWidth) return estimatedLabelHeight;
-    const wrappedLineCount = Math.ceil(width / plotLabelWidth) + 1;
-    return Math.max(estimatedLabelHeight, wrappedLineCount * inlineHorizontalLabelFontSize);
-  }));
-  const maximumHorizontalLabelHeight = Math.max(
-    estimatedLabelHeight,
-    ...horizontalLabelHeightsBySeries.flat(),
-  );
-  const reclaimHorizontalVerticalGutters = isHorizontal
-    && resolvedLabelPosition === 'auto'
-    && (
-      maximumHorizontalLabelHeight > size.height - viewport.grid.top - viewport.grid.bottom
-      || seriesRoles.length * (estimatedLabelHeight + 1) > size.height - viewport.grid.top - viewport.grid.bottom
-    );
-  const effectiveGrid = reclaimHorizontalVerticalGutters
-    ? { ...viewport.grid, top: 0, bottom: 0 }
-    : viewport.grid;
+  const effectiveGrid = viewport.grid;
   const horizontalFiniteValues = horizontalValuesBySeries.flatMap((values) => (
     values.map(Number).filter(Number.isFinite)
   ));
@@ -1082,42 +1056,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     horizontalValueMinimum = -1;
     horizontalValueMaximum = 1;
   }
-  const horizontalPlacementContract = isHorizontal && resolvedLabelPosition === 'auto'
-    ? createHorizontalBarDatumPlacementContract({
-        plot: {
-          left: effectiveGrid.left,
-          right: size.width - effectiveGrid.right,
-          top: effectiveGrid.top,
-          bottom: size.height - effectiveGrid.bottom,
-        },
-        extent: { min: horizontalValueMinimum, max: horizontalValueMaximum },
-        valuesBySeries: horizontalValuesBySeries,
-        labelWidthsBySeries: horizontalLabelWidthsBySeries,
-        labelHeightsBySeries: horizontalLabelHeightsBySeries,
-        distance: logicalCartesianLabelDistance('bar', renderScale),
-      })
-    : undefined;
-  const horizontalCategorySlotHeight = Math.max(
-    1,
-    (size.height - effectiveGrid.top - effectiveGrid.bottom) / visibleCategoryCount,
-  );
-  const horizontalSafeLaneRows = Math.ceil(
-    (horizontalPlacementContract?.maximumSafeLabelsPerCategory || 0) / 2,
-  );
-  const horizontalSafeLaneHeight = horizontalSafeLaneRows
-    * ((horizontalPlacementContract?.maximumSafeLabelHeight || estimatedLabelHeight) + 1)
-    * 2;
-  const horizontalSafeCategoryGapPercent = horizontalSafeLaneHeight > 0
-    ? horizontalSafeLaneHeight >= horizontalCategorySlotHeight
-      ? 400
-      : Math.ceil(
-          (horizontalSafeLaneHeight / (horizontalCategorySlotHeight - horizontalSafeLaneHeight)) * 100,
-        )
-    : 0;
-  const effectiveBarCategoryGapPercent = Math.max(
-    geometry.bar.categoryGapPercent,
-    horizontalSafeCategoryGapPercent,
-  );
+  const effectiveBarCategoryGapPercent = geometry.bar.categoryGapPercent;
   const constrainedPlotLabelWidth = estimatedLabelWidth > plotLabelWidth
     && (!isHorizontal || seriesRoles.length === 1)
     ? plotLabelWidth
@@ -1159,6 +1098,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     const explicitRightLaneOffset = explicitRightLaneOffsets[index] || 0;
     const explicitRightLaneColumnOffset = explicitRightLaneColumnOffsets[index] || 0;
     const seriesData = rows.map((row) => readValue(row, measure));
+    const labelTexts = seriesData.map((value) => (
+      formatOptionalMeasureValue(value, measure, formatValue)
+    ));
+    const usesSharedHorizontalLabels = isHorizontal
+      && type === 'bar'
+      && labelPosition === 'auto'
+      && labelVisible;
+    const nativeLabelVisible = labelVisible && !usesSharedHorizontalLabels;
     const labelFormatter = (params: any) => {
       return formatOptionalMeasureValue(params?.value, measure, formatValue);
     };
@@ -1176,35 +1123,15 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       id: seriesId,
       name: measureLabel(measure),
       type,
-      __dashboardCartesianLabelsRequired: labelVisible,
+      __dashboardCartesianLabelsRequired: nativeLabelVisible,
       __dashboardHorizontalBarLabelLayout: isHorizontal,
+      __dashboardSharedHorizontalBarLabels: usesSharedHorizontalLabels,
+      __dashboardHorizontalBarLabelTexts: usesSharedHorizontalLabels ? labelTexts : undefined,
+      __dashboardHorizontalBarLabelFontSize: usesSharedHorizontalLabels ? inlineHorizontalLabelFontSize : undefined,
+      __dashboardHorizontalBarLabelFontFamily: usesSharedHorizontalLabels ? CHART_FONT_FAMILY : undefined,
       __dashboardEstimatedLabelWidth: estimatedLabelWidth,
       __dashboardEstimatedLabelHeight: estimatedLabelHeight,
-      data: isHorizontal && labelPosition === 'auto' && horizontalPlacementContract
-        ? seriesData.map((value, dataIndex) => {
-            const placement = horizontalPlacementContract.resolve(index, dataIndex);
-            const preferredColor = input.renderTokens?.text.primary ?? '#172433';
-            const itemLabelColor = placement.host === 'bar'
-              ? readableLabelColor(
-                  preferredColor,
-                  fillContrastBackgrounds(themedSeriesColor, colors[index % colors.length]),
-                  input.renderTokens?.mode,
-                )
-              : readableLabelColor(
-                  preferredColor,
-                  [input.renderTokens?.surface?.component ?? (input.renderTokens?.mode === 'dark' ? '#000000' : '#FFFFFF')],
-                  input.renderTokens?.mode,
-                );
-            return {
-              value,
-              label: {
-                color: itemLabelColor,
-                textBorderWidth: 0,
-                textShadowBlur: 0,
-              },
-            };
-          })
-        : seriesData,
+      data: seriesData,
       smooth: type === 'line' ? (config.line?.smooth ?? config.lineSmooth !== false) : undefined,
       yAxisIndex,
       barGap: type === 'bar' ? `${geometry.bar.seriesGapPercent}%` : undefined,
@@ -1224,7 +1151,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       ) ? {
         opacity: lineToken?.areaOpacity ?? 0.14,
       } : undefined,
-      showSymbol: type === 'line' ? labelVisible : undefined,
+      showSymbol: type === 'line' ? nativeLabelVisible : undefined,
       symbolSize: type === 'line' ? (lineToken?.symbolSize ?? 5) : undefined,
       emphasis: {
         focus: 'series',
@@ -1242,7 +1169,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           ? (isHorizontal ? [0, barRadius, barRadius, 0] : [barRadius, barRadius, 0, 0])
           : 0,
       },
-      labelLine: !isHorizontal && labelVisible
+      labelLine: !isHorizontal && nativeLabelVisible
         ? {
             show: true,
             lineStyle: {
@@ -1252,7 +1179,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             },
           }
         : undefined,
-      labelLayout: labelVisible && isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
+      labelLayout: nativeLabelVisible && isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
         ? (params: any) => ({
             x: size.width - viewport.grid.right + labelDistance + explicitRightLaneColumnOffset,
             y: viewport.grid.top
@@ -1267,19 +1194,16 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           && !(labelPosition === 'inside' && seriesRoles.length > 1)
           ? { hideOverlap: false }
         : buildLabelLayout({
-            visible: labelVisible,
+            visible: nativeLabelVisible,
             seriesIndex: index,
             type,
             orientation: isHorizontal ? 'horizontal' : 'vertical',
             solver: labelLayoutSolver,
             values: seriesData,
             distance: labelDistance,
-            horizontalPlacement: isHorizontal && labelPosition === 'auto' && horizontalPlacementContract
-              ? (dataIndex: number) => horizontalPlacementContract.resolve(index, dataIndex)
-              : undefined,
           }),
       label: {
-        show: labelVisible,
+        show: nativeLabelVisible,
         position: labelPosition,
         distance: labelDistance,
         formatter: labelFormatter,

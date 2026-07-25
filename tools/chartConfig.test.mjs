@@ -1821,32 +1821,16 @@ const adaptiveHorizontalPlot = {
   top: adaptiveHorizontalLabelOption.grid.top,
   bottom: 240 - adaptiveHorizontalLabelOption.grid.bottom,
 };
-const adaptiveShortLayout = adaptiveHorizontalLabelOption.series[0].labelLayout({
-  dataIndex: 0,
-  seriesIndex: 0,
-  rect: { x: adaptiveHorizontalPlot.left, y: adaptiveHorizontalPlot.top + 20, width: 32, height: 18 },
-  labelRect: { width: 48, height: 12 },
-});
-const adaptiveLongLayout = adaptiveHorizontalLabelOption.series[0].labelLayout({
-  dataIndex: 1,
-  seriesIndex: 0,
-  rect: {
-    x: adaptiveHorizontalPlot.left,
-    y: adaptiveHorizontalPlot.top + 52,
-    width: adaptiveHorizontalPlot.right - adaptiveHorizontalPlot.left - 8,
-    height: 18,
-  },
-  labelRect: { width: 48, height: 12 },
-});
 
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.position, 'auto', '横条 auto 必须保留逐 datum 自适应语义');
+assert.equal(adaptiveHorizontalLabelOption.series[0].label.show, false, '横条 auto native label 必须关闭，避免与共享标签层重影');
+assert.deepEqual(adaptiveHorizontalLabelOption.series[0].labelLayout, { hideOverlap: false }, '关闭 native label 后仍不得启用 ECharts hideOverlap');
+assert.equal(adaptiveHorizontalLabelOption.series[0].__dashboardSharedHorizontalBarLabels, true, '横条 auto 必须交给共享实测标签层');
+assert.deepEqual(adaptiveHorizontalLabelOption.series[0].__dashboardHorizontalBarLabelTexts, ['12.00', '98.00']);
+assert.equal(adaptiveHorizontalPlot.right > adaptiveHorizontalPlot.left, true, '横条 auto 仍必须保留有效绘图区');
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.color, unifiedTokens.text.primary, '横条标签必须使用稳定主文字色');
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.textBorderWidth, 0, '横条标签不得使用会形成重影的文字描边');
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.textShadowBlur, 0, '横条标签不得使用会形成重影的文字阴影');
-assert.equal(adaptiveShortLayout.placement, 'outside-end', '短条应逐 datum 使用末端外侧空间');
-assert.equal(adaptiveShortLayout.align, 'left');
-assert.equal(adaptiveLongLayout.placement, 'inside-end', '长条在外侧空间不足时应逐 datum 回到末端内侧');
-assert.equal(adaptiveLongLayout.align, 'right');
 assert.equal(adaptiveHorizontalLabelOption.series[0].label.formatter({ value: 98, dataIndex: 1 }), '98.00', '逐 datum 布局不得改写完整原文');
 
 const explicitRightHorizontalOption = buildAxisChartOption({
@@ -1974,7 +1958,9 @@ assert.equal(horizontalRankOption.yAxis.axisLabel.interval, 0, '真实排行类�
 assert.equal(horizontalRankOption.yAxis.axisLabel.color, '#D9B8C5');
 assert.equal(horizontalRankOption.xAxis.axisLabel.show, true, '真实排行数值轴标签必须显式可见');
 assert.equal(horizontalRankOption.grid.left < 250, true, '横向排行左侧标签栏不能继续吞掉主要绘图区');
-assert.equal(horizontalRankOption.series[0].label.show, true, '真实排行右侧数据标签必须可见');
+assert.equal(horizontalRankOption.series[0].label.show, false, '真实排行 auto 数据标签必须关闭 native 绘制，避免共享层重影');
+assert.equal(horizontalRankOption.series[0].__dashboardSharedHorizontalBarLabels, true, '真实排行数据标签必须交给共享实测标签层');
+assert.equal(horizontalRankOption.series[0].__dashboardHorizontalBarLabelTexts.length, 84, '真实排行共享标签层必须保留全部源标签文本');
 assert.equal(horizontalRankOption.series[0].itemStyle.color.type, 'linear', '真实排行柱体必须使用主题渐变而不是默认蓝色');
 assert.equal(horizontalRankOption.series[0].itemStyle.color.x2, 1, '横向条形图柱体渐变方向必须沿条形横向展开');
 assert.equal(horizontalRankOption.series[0].itemStyle.color.y2, 0, '横向条形图柱体渐变不应沿纵向柱状图方向渲染');
@@ -2307,10 +2293,11 @@ for (const [mode, size] of [
   assertVisualFontSize(option.xAxis.axisLabel.fontSize, 1, `horizontalBar ${mode} xAxis`);
   assertVisualFontSize(option.yAxis.axisLabel.fontSize, 1, `horizontalBar ${mode} yAxis`);
   assertVisualFontSize(option.series[0].label.fontSize, 1, `horizontalBar ${mode} series label`);
+  assert.deepEqual(option.series[0].labelLayout, { hideOverlap: false }, `horizontalBar ${mode} native labelLayout must stay inert`);
   assertVisualFontSize(
-    option.series[0].labelLayout({ dataIndex: 0, rect: { x: 0, y: 0, width: 24, height: 12 } }).fontSize,
+    option.series[0].__dashboardHorizontalBarLabelFontSize,
     1,
-    `horizontalBar ${mode} labelLayout`,
+    `horizontalBar ${mode} shared label layer font`,
   );
   assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
   assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);

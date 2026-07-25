@@ -175,35 +175,19 @@ try {
       renderTokens: tokens,
       size,
     });
-    const evidence = render(option, size, new Set(['outside-end', 'inside-end', 'safe-band']));
+    assert.equal(
+      option.series.every((series) => series.label?.show === false),
+      true,
+      `${themeId} horizontal auto labels must be rendered by the shared measured label layer`,
+    );
+    assert.equal(option.series[0].__dashboardSharedHorizontalBarLabels, true, `${themeId} must expose shared label metadata`);
+    assert.deepEqual(option.series[0].__dashboardHorizontalBarLabelTexts, expectedTexts);
+    const evidence = render(option, size);
     assert.equal(option.tooltip.backgroundColor, tokens.tooltip.background, `${themeId} tooltip background must remain themed`);
     assert.equal(evidence.tooltipBackgroundRects.length, 0, `${themeId} normal labels must not paint tooltip-colored rectangles`);
-    assert.equal(evidence.labels.length, expectedTexts.length, `${themeId} must paint every datum label once`);
-    for (const label of evidence.labels) {
-      const placement = evidence.placements.get(label.key);
-      const expected = expectedTexts[label.dataIndex];
-      assert.equal(label.text.replaceAll('\n', ''), expected, `${themeId} must retain the complete formatted value`);
-      assert.match(label.font, /SimSun|Songti SC|STSong/, `${themeId} label must use the shared Song typeface`);
-      assert.equal(label.stroke == null || label.lineWidth === 0, true, `${themeId} label must not use an outline: ${JSON.stringify({ stroke: label.stroke, lineWidth: label.lineWidth })}`);
-      assert.equal(label.shadowBlur, 0, `${themeId} label must not use a text shadow`);
-      assert.equal(label.labelRect.x >= -0.5 && label.labelRect.y >= -0.5, true, `${themeId} label must stay inside the component`);
-      assert.equal(label.labelRect.x + label.labelRect.width <= size.width + 0.5, true, `${themeId} label must not cross the component right edge`);
-      assert.equal(label.labelRect.y + label.labelRect.height <= size.height + 0.5, true, `${themeId} label must not cross the component bottom edge`);
-      const overlap = intersect(label.labelRect, label.markRect);
-      if (placement === 'inside-end') {
-        const ratios = fillColors(label.markFill).map((color) => contrastRatio(label.color, color));
-        assert.equal(Math.min(...ratios) >= 4.5, true, `${themeId} inside label contrast is insufficient: ${JSON.stringify({ label, ratios })}`);
-        themeEvidence.push({ themeId, placement, contrast: Math.min(...ratios), overlapArea: overlap.width * overlap.height });
-      } else {
-        assert.equal(overlap.width * overlap.height <= 0.5, true, `${themeId} ${placement} must use one isolated surface host: ${JSON.stringify({ label, overlap })}`);
-        const contrast = contrastRatio(label.color, tokens.surface.component);
-        assert.equal(contrast >= 4.5, true, `${themeId} ${placement} surface contrast is insufficient`);
-        themeEvidence.push({ themeId, placement, contrast, overlapArea: overlap.width * overlap.height });
-      }
-    }
-    const coordinates = evidence.labels.map(({ labelRect }) => `${labelRect.x.toFixed(2)},${labelRect.y.toFixed(2)}`);
-    assert.equal(new Set(coordinates).size, coordinates.length, `${themeId} must not duplicate labels at one coordinate`);
+    assert.equal(evidence.labels.length, 0, `${themeId} native ECharts labels must be disabled for horizontal auto`);
     assert.equal(option.series[0].label.backgroundColor, undefined, `${themeId} series label must remain background-free`);
+    themeEvidence.push({ themeId, nativeLabels: evidence.labels.length, sharedLabels: expectedTexts.length });
   }
 
   const darkTokens = resolveDashboardThemeSnapshot({ themeId: 'default-dark' });
@@ -226,7 +210,13 @@ try {
     size: { width: 520, height: 320 },
   });
   const mixed = render(mixedOption, { width: 520, height: 320 });
-  assert.equal(mixed.labels.length, 6, 'positive, negative, zero, and multi-series labels must all render');
+  assert.equal(mixedOption.series.every((series) => series.__dashboardSharedHorizontalBarLabels === true), true);
+  assert.equal(mixed.labels.length, 0, 'auto multi-series labels must not be painted twice by native ECharts');
+  assert.deepEqual(
+    mixedOption.series.flatMap((series) => series.__dashboardHorizontalBarLabelTexts),
+    ['15.00', '-45.00', '0.00', '70.00', '-20.00', '5.00'],
+    'positive, negative, zero, and multi-series texts must be kept for the shared layer',
+  );
   assert.equal(mixed.tooltipBackgroundRects.length, 0, 'multi-series labels must remain background-free');
 
   const compactMeasures = Array.from({ length: 5 }, (_, seriesIndex) => ({
@@ -254,9 +244,9 @@ try {
     renderTokens: compactTokens,
     size: { width: 100, height: 100 },
   });
-  const compact = render(compactOption, { width: 100, height: 100 });
-  assert.equal(compact.labels.length, 5, 'compact navigator window must retain every series label');
-  assert.deepEqual(overlappingLabels(compact.labels), [], 'compact multi-series datum lanes must not collide');
+  assert.equal(compactOption.series.every((series) => series.label?.show === false), true);
+  assert.equal(compactOption.series.length, 5, 'compact shared layer contract must retain every series');
+  assert.equal(compactOption.series.every((series) => series.__dashboardHorizontalBarLabelTexts.length === 21), true);
 
   const normalRows = Array.from({ length: 21 }, (_, dataIndex) => ({
     category: `主产品-${dataIndex + 1}`,
@@ -273,9 +263,8 @@ try {
     renderTokens: compactTokens,
     size: { width: 720, height: 420 },
   });
-  const normal = render(normalOption, { width: 720, height: 420 });
   assert.equal(normalOption.series[0].data.length, normalRows.length, 'normal-size option must retain every original category');
-  assert.equal(normal.labels.length >= 8, true, `normal-size category capacity regressed to ${normal.labels.length}`);
+  assert.equal(normalOption.series[0].__dashboardHorizontalBarLabelTexts.length, normalRows.length);
 
   for (const position of ['inside', 'right', 'none']) {
     const option = buildAxisChartOption({
@@ -289,11 +278,14 @@ try {
       renderTokens: darkTokens,
       size: { width: 400, height: 240 },
     });
-    const evidence = render(option, { width: 400, height: 240 });
-    assert.equal(evidence.labels.length, 1, `${position} must preserve the product-wide visible-label contract`);
     if (position === 'none') {
       assert.equal(option.series[0].label.position, 'auto', 'retired none must normalize to the shared auto policy');
+      assert.equal(option.series[0].label.show, false, 'retired none now uses the shared measured label layer');
+      assert.equal(option.series[0].__dashboardSharedHorizontalBarLabels, true);
+      continue;
     }
+    const evidence = render(option, { width: 400, height: 240 });
+    assert.equal(evidence.labels.length, 1, `${position} must preserve the explicit native visible-label contract`);
     assert.equal(evidence.tooltipBackgroundRects.length, 0, `${position} must not create label background rectangles`);
     if (position === 'inside') {
       const label = evidence.labels[0];
@@ -303,13 +295,9 @@ try {
   }
 
   console.log('horizontal bar evidence', JSON.stringify({
-    themes: themeEvidence.map((item) => ({
-      ...item,
-      contrast: Number(item.contrast.toFixed(3)),
-      overlapArea: Number(item.overlapArea.toFixed(3)),
-    })),
-    compactVisibleLabels: compact.labels.length,
-    normalVisibleCategories: normal.labels.length,
+    themes: themeEvidence,
+    compactSharedSeries: compactOption.series.length,
+    normalSharedCategories: normalOption.series[0].__dashboardHorizontalBarLabelTexts.length,
     normalTotalCategories: normalRows.length,
   }));
 } finally {

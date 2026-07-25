@@ -10,6 +10,7 @@
           v-for="item in railItems"
           :key="item.key"
           class="horizontal-bar-label-layer__text"
+          :data-horizontal-bar-label="item.key"
           :style="itemStyle(item)"
         >
           {{ item.text }}
@@ -20,6 +21,7 @@
       v-for="item in directItems"
       :key="item.key"
       class="horizontal-bar-label-layer__text"
+      :data-horizontal-bar-label="item.key"
       :style="itemStyle(item)"
     >
       {{ item.text }}
@@ -29,6 +31,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { CSSProperties } from 'vue';
 import type { HorizontalBarLabelDecision } from '../horizontalBarLabelGeometry';
 
 const props = defineProps<{
@@ -43,7 +46,7 @@ const directItems = computed(() =>
   props.decision.items.filter((item) => item.placement !== 'safe-rail'),
 );
 
-const railStyle = computed(() => {
+const railStyle = computed<CSSProperties>(() => {
   const rect = props.decision.rail.rect;
   return {
     left: `${rect.x}px`,
@@ -55,12 +58,12 @@ const railStyle = computed(() => {
   };
 });
 
-const railContentStyle = computed(() => ({
+const railContentStyle = computed<CSSProperties>(() => ({
   width: `${Math.max(props.decision.rail.rect.width, props.decision.rail.contentWidth)}px`,
   height: `${Math.max(props.decision.rail.rect.height, props.decision.rail.contentHeight)}px`,
 }));
 
-function itemStyle(item: HorizontalBarLabelDecision['items'][number]) {
+function itemStyle(item: HorizontalBarLabelDecision['items'][number]): CSSProperties {
   return {
     left: `${item.rect.x}px`,
     top: `${item.rect.y}px`,

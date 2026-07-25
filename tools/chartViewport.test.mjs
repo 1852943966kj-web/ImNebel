@@ -254,6 +254,7 @@ async function renderRuntimeRendererTemplate({
         tableScroll: {},
         hasChartData,
         chartSeriesAccessibilitySummary: summary,
+        sharedHorizontalLabels: null,
         chartUpdateOptions: {
           notMerge: false,
           lazyUpdate: false,
@@ -264,6 +265,7 @@ async function renderRuntimeRendererTemplate({
           : { series: [{ data: [12] }] },
         handleChartClick() {},
         handleCategoryDataZoom() {},
+        handleChartFinished() {},
       };
     },
   });
@@ -291,6 +293,11 @@ async function renderRuntimeRendererTemplate({
   runtimeRendererApp.component('MetricCardRenderer', {
     setup() {
       return () => h('div', { 'data-metric-card-stub': 'mounted' });
+    },
+  });
+  runtimeRendererApp.component('HorizontalBarLabelLayer', {
+    setup() {
+      return () => h('div', { 'data-horizontal-label-layer-stub': 'mounted' });
     },
   });
   runtimeRendererApp.component('a-table', {

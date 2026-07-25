@@ -58,6 +58,12 @@
               :update-options="chartUpdateOptions"
               @click="handleChartClick"
               @datazoom="handleCategoryDataZoom"
+              @finished="handleChartFinished"
+            />
+
+            <HorizontalBarLabelLayer
+              v-if="sharedHorizontalLabels"
+              :decision="sharedHorizontalLabels"
             />
 
             <slot v-else name="empty">
@@ -73,7 +79,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
 import { use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
@@ -110,9 +116,11 @@ import {
 } from '../metricCard';
 import type { RenderMetrics } from '../renderMetrics';
 import { createRenderMetrics } from '../renderMetrics';
-import { CHART_FONT_FAMILY } from '../chartGeometry';
+import { CHART_FONT_FAMILY, resolveChartGeometry, type ChartGeometry, type ChartGeometrySessionState } from '../chartGeometry';
+import { collectChartRenderedMeasurement, type ChartRenderedLabelRequest } from '../chartRenderedMeasurement';
 import MetricCardRenderer from './MetricCardRenderer.vue';
 import DashboardComponentState from './DashboardComponentState.vue';
+import HorizontalBarLabelLayer from './HorizontalBarLabelLayer.vue';
 
 use([
   CanvasRenderer,
@@ -196,6 +204,9 @@ const plotRef = ref<HTMLElement | null>(null);
 const chartRef = ref<InstanceType<typeof VChart> | null>(null);
 const observedPlotSize = ref<{ width: number; height: number } | null>(null);
 const categoryWindowState = ref<CategoryWindowState | null>(null);
+const finalGeometry = ref<ChartGeometry | null>(null);
+const activeGeometryGeneration = ref('');
+const geometrySession = ref<ChartGeometrySessionState>({ generation: 'initial', railRemeasureCount: 0 });
 const chartUpdateOptions = {
   notMerge: false,
   lazyUpdate: false,
@@ -205,11 +216,25 @@ let plotResizeObserver: ResizeObserver | null = null;
 let plotResizeFrame = 0;
 let pendingPlotSize: { width: number; height: number } | null = null;
 let plotResizeGeneration = 0;
+let renderedGeometryFrame = 0;
+let geometryGenerationCounter = 0;
 
 function cancelPendingPlotResize() {
   if (plotResizeFrame) cancelAnimationFrame(plotResizeFrame);
   plotResizeFrame = 0;
   pendingPlotSize = null;
+}
+
+function cancelPendingRenderedGeometry() {
+  if (renderedGeometryFrame) cancelAnimationFrame(renderedGeometryFrame);
+  renderedGeometryFrame = 0;
+}
+
+function beginRenderedGeometryGeneration() {
+  cancelPendingRenderedGeometry();
+  finalGeometry.value = null;
+  activeGeometryGeneration.value = `g-${++geometryGenerationCounter}`;
+  scheduleRenderedGeometryFinalize();
 }
 
 function schedulePlotResize(width: number, height: number) {
@@ -230,6 +255,7 @@ function schedulePlotResize(width: number, height: number) {
     if (measured?.width === next.width && measured.height === next.height) return;
     observedPlotSize.value = next;
     chartRef.value?.resize({ width: next.width, height: next.height });
+    beginRenderedGeometryGeneration();
   });
 }
 
@@ -258,6 +284,7 @@ onBeforeUnmount(() => {
   plotResizeObserver?.disconnect();
   plotResizeObserver = null;
   cancelPendingPlotResize();
+  cancelPendingRenderedGeometry();
 });
 
 const isMetricChart = computed(() => props.spec.chartType === 'metricCard');
@@ -567,12 +594,112 @@ const chartSeriesAccessibilitySummary = computed(() => {
   return names.length ? `图表系列：${names.join('、')}` : '';
 });
 
+function optionItems(value: unknown): any[] {
+  return Array.isArray(value) ? value : value ? [value] : [];
+}
+
+function runtimeCategories() {
+  if (props.result.categories?.length) return props.result.categories;
+  const dimension = props.spec.dimensions?.[0]?.field;
+  return props.result.rows.map((row, index) => (
+    dimension
+      ? String((row as Record<string, unknown>)[dimension] ?? `项${index + 1}`)
+      : `项${index + 1}`
+  ));
+}
+
+function collectHorizontalBarLabelRequests(chart: any): ChartRenderedLabelRequest[] {
+  if (props.spec.chartType !== 'horizontalBar') return [];
+  const requests: ChartRenderedLabelRequest[] = [];
+  const seriesModels = chart?.getModel?.()?.getSeries?.() || [];
+  for (const seriesModel of seriesModels) {
+    const option = seriesModel?.option || {};
+    if (option.__dashboardSharedHorizontalBarLabels !== true) continue;
+    const data = seriesModel.getData?.();
+    const count = Math.max(0, Number(data?.count?.()) || 0);
+    const texts = Array.isArray(option.__dashboardHorizontalBarLabelTexts)
+      ? option.__dashboardHorizontalBarLabelTexts
+      : [];
+    const seriesId = String(seriesModel.id || option.id || '');
+    for (let renderIndex = 0; renderIndex < count; renderIndex += 1) {
+      const rawIndex = Math.max(0, Math.trunc(Number(data.getRawIndex?.(renderIndex)) || renderIndex));
+      const text = String(texts[rawIndex] ?? texts[renderIndex] ?? '');
+      if (!text) continue;
+      requests.push({
+        seriesId,
+        renderIndex,
+        text,
+        fontSize: Math.max(11, Number(option.__dashboardHorizontalBarLabelFontSize) || 11),
+        fontFamily: String(option.__dashboardHorizontalBarLabelFontFamily || CHART_FONT_FAMILY),
+      });
+    }
+  }
+  return requests;
+}
+
+function resolveRenderedGeometry(generation: string) {
+  if (generation !== activeGeometryGeneration.value || props.spec.chartType !== 'horizontalBar') return;
+  const chart = (chartRef.value as any)?.chart;
+  if (!chart) return;
+  const labelRequests = collectHorizontalBarLabelRequests(chart);
+  if (labelRequests.length === 0) {
+    finalGeometry.value = null;
+    return;
+  }
+  const measured = collectChartRenderedMeasurement({ chart, generation, labelRequests });
+  const rawSeries = optionItems(chartOption.value.series);
+  const decision = resolveChartGeometry({
+    chartType: props.spec.chartType,
+    fontFamily: CHART_FONT_FAMILY,
+    logicalSize: chartPlotContainer.value,
+    renderScale: normalizedContainer.value.renderScale,
+    categories: runtimeCategories(),
+    totalSeriesCount: rawSeries.length,
+    barSeriesCount: rawSeries.filter((series) => series?.type === 'bar').length,
+    legendRequested: rawSeries.length > 1,
+    rendered: measured,
+    session: geometrySession.value,
+    themeTextCandidates: [
+      tokens.value.text.primary,
+      '#ffffff',
+      '#000000',
+    ],
+  });
+  if (generation !== activeGeometryGeneration.value) return;
+  geometrySession.value = decision.session;
+  finalGeometry.value = decision;
+}
+
+function scheduleRenderedGeometryFinalize() {
+  if (props.spec.chartType !== 'horizontalBar') return;
+  const generation = activeGeometryGeneration.value || `g-${++geometryGenerationCounter}`;
+  activeGeometryGeneration.value = generation;
+  cancelPendingRenderedGeometry();
+  renderedGeometryFrame = requestAnimationFrame(() => {
+    renderedGeometryFrame = 0;
+    resolveRenderedGeometry(generation);
+  });
+}
+
+function handleChartFinished() {
+  scheduleRenderedGeometryFinalize();
+}
+
+const sharedHorizontalLabels = computed(() => {
+  if (props.spec.chartType !== 'horizontalBar') return null;
+  const decision = finalGeometry.value?.labels;
+  return decision && decision.items.length > 0 ? decision : null;
+});
+
 function handleCategoryDataZoom(event: any) {
   const nextWindow = selectCategoryNavigatorWindowEvent({
     option: chartOption.value,
     event,
   });
-  if (nextWindow) categoryWindowState.value = nextWindow;
+  if (nextWindow) {
+    categoryWindowState.value = nextWindow;
+    scheduleRenderedGeometryFinalize();
+  }
 }
 
 function serializableChartOption(value: unknown): unknown {
@@ -598,6 +725,14 @@ const serializedChartOption = computed(() => {
     return '{}';
   }
 });
+
+watch(serializedChartOption, () => {
+  if (props.spec.chartType !== 'horizontalBar') {
+    finalGeometry.value = null;
+    return;
+  }
+  nextTick(() => beginRenderedGeometryGeneration());
+}, { immediate: true, flush: 'post' });
 
 const rootStyle = computed(() => ({
   color: tokens.value.text.primary,
