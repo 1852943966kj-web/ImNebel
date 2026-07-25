@@ -6,6 +6,11 @@ import {
   type ChartViewportMode,
   type ChartViewportTextMeasurements,
 } from './chartViewport';
+import type { ChartRenderedMeasurement, Rect } from './chartRenderedMeasurement';
+import {
+  resolveHorizontalBarRenderedLabels,
+  type HorizontalBarLabelDecision,
+} from './horizontalBarLabelGeometry';
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 import { collectGraphemes } from 'unicode-segmenter/grapheme';
 
@@ -34,6 +39,14 @@ export type ResolveChartGeometryInput = {
   widthMode?: 'auto' | 'fixed';
   fixedWidth?: unknown;
   viewportInput?: Partial<Omit<ChartViewportInput, 'chartType' | 'logicalSize' | 'renderScale' | 'seriesCount' | 'geometryStrategy'>>;
+  rendered?: ChartRenderedMeasurement;
+  session?: ChartGeometrySessionState;
+  themeTextCandidates?: string[];
+};
+
+export type ChartGeometrySessionState = {
+  generation: string;
+  railRemeasureCount: number;
 };
 
 export type BarGroupGeometry = {
@@ -74,6 +87,12 @@ export type ChartGeometry = {
   navigator: ChartViewport['navigator'];
   legend: ChartGeometryStrategy['legend'];
   bar: BarGroupGeometry;
+  signature: string;
+  phase: 'initial' | 'final';
+  plot: Rect;
+  labels: HorizontalBarLabelDecision;
+  requiresRemeasure: boolean;
+  session: ChartGeometrySessionState;
 };
 
 const MAX_LOGICAL_SIZE = 100_000;
@@ -128,6 +147,16 @@ function resolveMode(width: number, height: number): ChartAdaptiveMode {
 }
 
 type NormalizedChartGeometryInput = ChartGeometry['normalizedInput'];
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (!value || typeof value !== 'object') return JSON.stringify(value);
+  return `{${Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => typeof item !== 'function')
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+    .join(',')}}`;
+}
 
 export type CategoryMetrics = {
   widths: number[];
@@ -286,6 +315,29 @@ function measureViewportText(
     maximumLabelWidth,
     measuredLabelCount: normalizedLabels.length,
     samples,
+  };
+}
+
+function emptyLabelDecision(plotRect: Rect): HorizontalBarLabelDecision {
+  return {
+    items: [],
+    rail: {
+      visible: false,
+      rect: plotRect,
+      scrollX: false,
+      scrollY: false,
+      contentWidth: 0,
+      contentHeight: 0,
+    },
+  };
+}
+
+function plotRectFromViewport(viewport: ChartViewport): Rect {
+  return {
+    x: viewport.safePlot.left,
+    y: viewport.safePlot.top,
+    width: viewport.safePlot.width,
+    height: viewport.safePlot.height,
   };
 }
 
@@ -593,6 +645,43 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || normalizedInput.sourceCategoryCount);
   const categorySlotSpan = (normalizedInput.chartType === 'horizontalBar' ? viewport.safePlot.height : viewport.safePlot.width)
     / visibleCategoryCount;
+  const plot = input.rendered?.plotRect ? input.rendered.plotRect : plotRectFromViewport(viewport);
+  const labels = input.rendered && normalizedInput.chartType === 'horizontalBar'
+    ? resolveHorizontalBarRenderedLabels({
+        plotRect: input.rendered.plotRect,
+        marks: input.rendered.marks,
+        labels: input.rendered.labels,
+        surfaceHostSamples: input.rendered.surfaceHostSamples,
+        themeTextCandidates: input.themeTextCandidates,
+        minimumFontSize: MINIMUM_CHART_FONT_SIZE,
+      })
+    : emptyLabelDecision(plot);
+  const phase = input.rendered ? 'final' : 'initial';
+  const generation = input.rendered?.generation || input.session?.generation || 'initial';
+  const railRemeasureCount = phase === 'final' && labels.rail.visible
+    ? Math.min(
+        1,
+        input.session?.generation === generation
+          ? Math.max(0, nonNegativeInteger(input.session.railRemeasureCount, 0))
+          : 1,
+      )
+    : 0;
+  const session: ChartGeometrySessionState = { generation, railRemeasureCount };
+  const signature = stableJson({
+    normalizedInput,
+    phase,
+    plot,
+    rendered: input.rendered
+      ? {
+          generation: input.rendered.generation,
+          visibleWindow: input.rendered.visibleWindow,
+          marks: input.rendered.marks,
+          labels: input.rendered.labels,
+          surfaceHostSamples: input.rendered.surfaceHostSamples,
+        }
+      : null,
+    labels,
+  });
   return {
     normalizedInput,
     strategy,
@@ -609,5 +698,11 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
       minimumWidth: strategy.bar.minimumWidth,
       minimumSlotSpan: strategy.navigator.minimumCategorySpan,
     }),
+    signature,
+    phase,
+    plot,
+    labels,
+    requiresRemeasure: phase === 'initial' && normalizedInput.chartType === 'horizontalBar',
+    session,
   };
 }

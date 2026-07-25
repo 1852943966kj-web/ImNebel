@@ -15,7 +15,7 @@
     "build:apps": "npm --workspace @sanqingqi/backend run build && npm --workspace @sanqingqi/admin run build && npm --workspace @sanqingqi/portal run build",
     "build": "npm run build:schemas && npm run build:apps",
     "lint": "npm run lint --workspaces --if-present",
-    "test:chart-geometry": "node tools/chartGeometry.test.mjs && node tools/chartViewport.test.mjs && node tools/chartViewportRightLabelPolicy.test.mjs && node tools/chartConfig.test.mjs && node tools/horizontalBarLabelBackground.test.mjs",
+    "test:chart-geometry": "node tools/chartGeometryOwnership.test.mjs && node tools/chartGeometry.test.mjs && node tools/chartRenderedMeasurement.test.mjs && node tools/horizontalBarRenderedGeometry.test.mjs && node tools/chartViewport.test.mjs && node tools/chartViewportRightLabelPolicy.test.mjs && node tools/chartConfig.test.mjs && node tools/horizontalBarLabelBackground.test.mjs",
     "test": "npm run test:chart-geometry && npm run test --workspaces --if-present",
     "check:encoding": "node tools/check-encoding.cjs",
     "check:product-ui-accessibility": "node scripts/product_ui_accessibility_check.mjs"

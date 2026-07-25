@@ -28,6 +28,51 @@ try {
     resolveChartGeometry,
   } = geometryModule;
 
+  const twoPhaseFixture = {
+    chartType: 'horizontalBar',
+    logicalSize: { width: 360, height: 220 },
+    renderScale: 1,
+    categories: ['首窗', '尾窗'],
+    totalSeriesCount: 1,
+    barSeriesCount: 1,
+    longestValueLabelWidth: 66,
+  };
+  const measuredFixture = {
+    generation: 'g-tail',
+    plotRect: { x: 20, y: 8, width: 120, height: 80 },
+    visibleWindow: { startRawIndex: 150, endRawIndex: 151 },
+    marks: [{
+      seriesId: 'sales',
+      rawIndex: 150,
+      categoryIndex: 150,
+      barRect: { x: 20, y: 20, width: 18, height: 10 },
+      barHostSamples: [{ status: 'sampled', r: 64, g: 64, b: 64, a: 1 }],
+    }],
+    labels: [{
+      seriesId: 'sales',
+      rawIndex: 150,
+      text: '123456789',
+      fontFamily: 'SimSun',
+      fontSize: 11,
+      measuredWidth: 66,
+      measuredHeight: 12,
+    }],
+    surfaceHostSamples: [{ status: 'sampled', r: 255, g: 255, b: 255, a: 1 }],
+  };
+  const initial = resolveChartGeometry({ ...twoPhaseFixture, rendered: undefined });
+  assert.equal(initial.phase, 'initial');
+  assert.equal(initial.requiresRemeasure, true);
+  assert.equal(initial.labels.items.length, 0);
+
+  const final = resolveChartGeometry({ ...twoPhaseFixture, rendered: measuredFixture });
+  const finalAgain = resolveChartGeometry({ ...twoPhaseFixture, rendered: measuredFixture });
+  assert.equal(final.phase, 'final');
+  assert.equal(final.requiresRemeasure, false);
+  assert.equal(final.signature, finalAgain.signature);
+  assert.equal(final.session.generation, 'g-tail');
+  assert.equal(final.session.railRemeasureCount <= 1, true);
+  assert.equal(final.labels.items.every((item) => Number.isInteger(item.rawIndex)), true);
+
   const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter');
   Object.defineProperty(Intl, 'Segmenter', {
     configurable: true,
