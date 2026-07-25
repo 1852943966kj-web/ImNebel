@@ -42,6 +42,11 @@ assert.match(sources.renderer, /const tokens = computed\(\(\) => props\.theme\.t
 assert.match(sources.renderer, /class="runtime-chart-title"/, 'shared renderer must own the single visible title');
 assert.match(sources.renderer, /axisFontSize\s*=\s*Math\.max\(12,\s*Math\.min\(16,/, 'presentation axis labels must be capped to avoid crowding small business charts');
 assert.match(sources.renderer, /labelFontSize\s*=\s*Math\.max\(12,\s*Math\.min\(14,/, 'presentation data labels must be capped to avoid crowding small business charts');
+assert.match(
+  sources.renderer,
+  /<template\s+v-if="hasChartData">[\s\S]*<HorizontalBarLabelLayer[\s\S]*<\/template>\s*<slot\s+v-else\s+name="empty"/,
+  'empty state must be keyed to hasChartData, not to stale shared horizontal labels',
+);
 
 assert.match(sources.editorPage, /:theme-runtime="editorThemeRuntime"/, 'editor page must pass one page runtime into canvas components');
 assert.match(sources.editorCanvas, /themeRuntime:\s*DashboardThemeRuntime/, 'editor canvas wrapper must receive the page runtime');

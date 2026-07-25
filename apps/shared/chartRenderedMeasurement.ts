@@ -12,6 +12,7 @@ export type ChartRenderedMeasurement = {
     seriesId: string;
     rawIndex: number;
     categoryIndex: number;
+    value?: number | null;
     barRect: Rect;
     barHostSamples: RgbaSample[];
   }>;
@@ -23,6 +24,7 @@ export type ChartRenderedMeasurement = {
     fontSize: number;
     measuredWidth: number;
     measuredHeight: number;
+    value?: number | null;
   }>;
   surfaceHostSamples: RgbaSample[];
 };
@@ -33,6 +35,7 @@ export type ChartRenderedLabelRequest = {
   text: string;
   fontSize: number;
   fontFamily: string;
+  value?: number | null;
 };
 
 export type CollectChartRenderedMeasurementInput = {
@@ -175,10 +178,13 @@ export function collectChartRenderedMeasurement(
     const fontSize = Math.max(1, finite(request.fontSize, 12));
     const fontFamily = String(request.fontFamily || 'sans-serif');
     const text = String(request.text ?? '');
+    const numericValue = finite(request.value, Number.NaN);
+    const value = Number.isFinite(numericValue) ? numericValue : null;
     marks.push({
       seriesId: String(request.seriesId || ''),
       rawIndex,
       categoryIndex: rawIndex,
+      value,
       barRect,
       barHostSamples: sampleRect(context, barRect),
     });
@@ -190,6 +196,7 @@ export function collectChartRenderedMeasurement(
       fontSize,
       measuredWidth: textWidth(context, text, fontSize, fontFamily),
       measuredHeight: fontSize,
+      value,
     });
   }
 

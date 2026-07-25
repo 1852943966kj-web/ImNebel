@@ -328,6 +328,7 @@ function emptyLabelDecision(plotRect: Rect): HorizontalBarLabelDecision {
       scrollY: false,
       contentWidth: 0,
       contentHeight: 0,
+      backgroundColor: 'transparent',
     },
   };
 }

@@ -87,7 +87,7 @@ try {
     chart: chartStub({ canvasContext: sampledCanvasContext }),
     generation: 'g-tail',
     labelRequests: [
-      { seriesId: 'sales', renderIndex: 0, text: '尾窗值', fontSize: 12, fontFamily: 'SimSun' },
+      { seriesId: 'sales', renderIndex: 0, text: '尾窗值', fontSize: 12, fontFamily: 'SimSun', value: -42 },
       { seriesId: 'sales', renderIndex: 1, text: '隐藏值', fontSize: 12, fontFamily: 'SimSun' },
     ],
   });
@@ -105,6 +105,8 @@ try {
   assert.equal(measured.labels[0].rawIndex, 150);
   assert.equal(measured.labels[0].measuredWidth, 21);
   assert.equal(measured.labels[0].measuredHeight, 12);
+  assert.equal(measured.marks[0].value, -42, 'measurement must preserve signed values for rendered label geometry');
+  assert.equal(measured.labels[0].value, -42, 'labels must preserve signed values for end-point decisions');
 
   const unknown = measurement.collectChartRenderedMeasurement({
     chart: chartStub({

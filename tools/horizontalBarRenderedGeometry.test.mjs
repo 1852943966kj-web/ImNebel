@@ -97,6 +97,95 @@ try {
     themeTextCandidates: ['#1f2329', '#ffffff', '#000000'],
   });
   assert.equal(unknownHost.items[0].placement, 'safe-rail', 'unknown pixels must use the isolated rail');
+  assert.equal(
+    unknownHost.items[0].minimumContrast >= 4.5,
+    true,
+    `unknown pixels must get an owned readable rail background: ${JSON.stringify(unknownHost.items[0])}`,
+  );
+  assert.notEqual(
+    unknownHost.rail.backgroundColor,
+    'transparent',
+    'unknown pixels must not rely on transparent rail text over an unmeasured surface',
+  );
+
+  const negative = labels.resolveHorizontalBarRenderedLabels({
+    plotRect: { x: 0, y: 0, width: 160, height: 80 },
+    marks: [{
+      seriesId: 'loss',
+      rawIndex: 4,
+      categoryIndex: 4,
+      value: -42,
+      barRect: { x: 48, y: 24, width: 64, height: 14 },
+      barHostSamples: [sampled(30, 88, 170)],
+    }],
+    labels: [{
+      seriesId: 'loss',
+      rawIndex: 4,
+      text: '-42',
+      fontFamily: 'SimSun',
+      fontSize: 11,
+      measuredWidth: 24,
+      measuredHeight: 12,
+    }],
+    surfaceHostSamples: [sampled(255, 255, 255)],
+    themeTextCandidates: ['#1f2329', '#ffffff', '#000000'],
+  });
+  assert.equal(negative.items[0].placement, 'outside-end');
+  assert.equal(
+    negative.items[0].rect.x + negative.items[0].rect.width <= 44,
+    true,
+    `negative bars must place outside labels at the signed negative end: ${JSON.stringify(negative.items[0])}`,
+  );
+
+  const closeBars = labels.resolveHorizontalBarRenderedLabels({
+    plotRect: { x: 0, y: 0, width: 240, height: 80 },
+    marks: [
+      {
+        seriesId: 'a',
+        rawIndex: 1,
+        categoryIndex: 1,
+        value: 20,
+        barRect: { x: 20, y: 20, width: 50, height: 10 },
+        barHostSamples: [sampled(20, 120, 220)],
+      },
+      {
+        seriesId: 'b',
+        rawIndex: 2,
+        categoryIndex: 2,
+        value: 22,
+        barRect: { x: 20, y: 25, width: 52, height: 10 },
+        barHostSamples: [sampled(20, 120, 220)],
+      },
+    ],
+    labels: [
+      {
+        seriesId: 'a',
+        rawIndex: 1,
+        text: '10000000',
+        fontFamily: 'SimSun',
+        fontSize: 11,
+        measuredWidth: 76,
+        measuredHeight: 12,
+      },
+      {
+        seriesId: 'b',
+        rawIndex: 2,
+        text: '10000001',
+        fontFamily: 'SimSun',
+        fontSize: 11,
+        measuredWidth: 76,
+        measuredHeight: 12,
+      },
+    ],
+    surfaceHostSamples: [sampled(255, 255, 255)],
+    themeTextCandidates: ['#1f2329', '#ffffff', '#000000'],
+  });
+  assertNoOverlap(closeBars.items.filter((item) => item.placement !== 'safe-rail').map((item) => item.rect));
+  assert.equal(
+    closeBars.items.some((item) => item.placement === 'safe-rail'),
+    true,
+    `overlapping direct labels must degrade to safe rail instead of painting on top of each other: ${JSON.stringify(closeBars.items)}`,
+  );
 
   const dense = labels.resolveHorizontalBarRenderedLabels({
     plotRect: { x: 0, y: 0, width: 100, height: 100 },

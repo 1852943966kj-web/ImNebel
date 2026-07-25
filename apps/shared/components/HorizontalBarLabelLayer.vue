@@ -11,7 +11,7 @@
           :key="item.key"
           class="horizontal-bar-label-layer__text"
           :data-horizontal-bar-label="item.key"
-          :style="itemStyle(item)"
+          :style="itemStyle(item, decision.rail.rect)"
         >
           {{ item.text }}
         </span>
@@ -55,6 +55,7 @@ const railStyle = computed<CSSProperties>(() => {
     height: `${rect.height}px`,
     overflowX: props.decision.rail.scrollX ? 'auto' : 'hidden',
     overflowY: props.decision.rail.scrollY ? 'auto' : 'hidden',
+    backgroundColor: props.decision.rail.backgroundColor || 'transparent',
   };
 });
 
@@ -63,10 +64,13 @@ const railContentStyle = computed<CSSProperties>(() => ({
   height: `${Math.max(props.decision.rail.rect.height, props.decision.rail.contentHeight)}px`,
 }));
 
-function itemStyle(item: HorizontalBarLabelDecision['items'][number]): CSSProperties {
+function itemStyle(
+  item: HorizontalBarLabelDecision['items'][number],
+  coordinateOffset?: { x: number; y: number },
+): CSSProperties {
   return {
-    left: `${item.rect.x}px`,
-    top: `${item.rect.y}px`,
+    left: `${item.rect.x - (coordinateOffset?.x || 0)}px`,
+    top: `${item.rect.y - (coordinateOffset?.y || 0)}px`,
     width: `${item.rect.width}px`,
     height: `${item.rect.height}px`,
     color: item.color,

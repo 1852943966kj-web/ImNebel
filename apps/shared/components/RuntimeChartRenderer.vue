@@ -43,28 +43,29 @@
           />
 
           <template v-else>
-            <div
-              v-if="hasChartData && chartSeriesAccessibilitySummary"
-              class="runtime-chart-series-summary"
-            >
-              {{ chartSeriesAccessibilitySummary }}
-            </div>
+            <template v-if="hasChartData">
+              <div
+                v-if="chartSeriesAccessibilitySummary"
+                class="runtime-chart-series-summary"
+              >
+                {{ chartSeriesAccessibilitySummary }}
+              </div>
 
-            <v-chart
-              v-if="hasChartData"
-              ref="chartRef"
-              class="runtime-chart-echarts"
-              :option="chartOption"
-              :update-options="chartUpdateOptions"
-              @click="handleChartClick"
-              @datazoom="handleCategoryDataZoom"
-              @finished="handleChartFinished"
-            />
+              <v-chart
+                ref="chartRef"
+                class="runtime-chart-echarts"
+                :option="chartOption"
+                :update-options="chartUpdateOptions"
+                @click="handleChartClick"
+                @datazoom="handleCategoryDataZoom"
+                @finished="handleChartFinished"
+              />
 
-            <HorizontalBarLabelLayer
-              v-if="sharedHorizontalLabels"
-              :decision="sharedHorizontalLabels"
-            />
+              <HorizontalBarLabelLayer
+                v-if="sharedHorizontalLabels"
+                :decision="sharedHorizontalLabels"
+              />
+            </template>
 
             <slot v-else name="empty">
               <div class="runtime-chart-empty">当前条件下暂无数据</div>
@@ -608,6 +609,21 @@ function runtimeCategories() {
   ));
 }
 
+function numericDatumValue(source: unknown): number | null {
+  const raw = Array.isArray(source)
+    ? source[0]
+    : source && typeof source === 'object' && 'value' in source
+      ? (source as { value?: unknown }).value
+      : source;
+  const numeric = Number(raw);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function rawSeriesValue(option: Record<string, any>, rawIndex: number, renderIndex: number): number | null {
+  const data = Array.isArray(option.data) ? option.data : [];
+  return numericDatumValue(data[rawIndex] ?? data[renderIndex]);
+}
+
 function collectHorizontalBarLabelRequests(chart: any): ChartRenderedLabelRequest[] {
   if (props.spec.chartType !== 'horizontalBar') return [];
   const requests: ChartRenderedLabelRequest[] = [];
@@ -631,6 +647,7 @@ function collectHorizontalBarLabelRequests(chart: any): ChartRenderedLabelReques
         text,
         fontSize: Math.max(11, Number(option.__dashboardHorizontalBarLabelFontSize) || 11),
         fontFamily: String(option.__dashboardHorizontalBarLabelFontFamily || CHART_FONT_FAMILY),
+        value: rawSeriesValue(option, rawIndex, renderIndex),
       });
     }
   }
@@ -686,6 +703,7 @@ function handleChartFinished() {
 }
 
 const sharedHorizontalLabels = computed(() => {
+  if (!hasChartData.value) return null;
   if (props.spec.chartType !== 'horizontalBar') return null;
   const decision = finalGeometry.value?.labels;
   return decision && decision.items.length > 0 ? decision : null;

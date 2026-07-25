@@ -20,6 +20,7 @@ export type HorizontalBarLabelDecision = {
     scrollY: boolean;
     contentWidth: number;
     contentHeight: number;
+    backgroundColor: string;
   };
 };
 
@@ -35,6 +36,8 @@ const DEFAULT_TEXT_CANDIDATES = ['#1f2329', '#ffffff', '#000000'];
 const MINIMUM_CHART_FONT_SIZE = 11;
 const MINIMUM_CONTRAST = 4.5;
 const DEFAULT_DISTANCE = 4;
+const TRANSPARENT_RAIL_BACKGROUND = 'transparent';
+const OWNED_RAIL_BACKGROUNDS = ['#ffffff', '#1f2329'];
 
 function finite(value: unknown, fallback = 0): number {
   const numeric = Number(value);
@@ -120,6 +123,27 @@ function chooseTextColor(samples: RgbaSample[], candidates: string[]): { color: 
   return { color: best, minimumContrast: Math.max(0, bestMinimum), known: true };
 }
 
+function chooseOwnedRailTextColor(candidates: string[]): { color: string; backgroundColor: string; minimumContrast: number } {
+  let best = {
+    color: '#1f2329',
+    backgroundColor: '#ffffff',
+    minimumContrast: contrastRatio({ r: 31, g: 35, b: 41 }, { r: 255, g: 255, b: 255 }),
+  };
+  for (const backgroundCandidate of OWNED_RAIL_BACKGROUNDS) {
+    const background = parseHex(backgroundCandidate);
+    if (!background) continue;
+    for (const candidate of candidates) {
+      const foreground = parseHex(candidate);
+      if (!foreground) continue;
+      const contrast = contrastRatio(foreground, background);
+      if (contrast > best.minimumContrast) {
+        best = { color: candidate, backgroundColor: backgroundCandidate, minimumContrast: contrast };
+      }
+    }
+  }
+  return best;
+}
+
 function labelSize(label: HorizontalBarRenderedLabelInput['labels'][number], minimumFontSize: number): { width: number; height: number } {
   const fontSize = Math.max(minimumFontSize, finite(label.fontSize, minimumFontSize));
   return {
@@ -132,6 +156,41 @@ function centeredY(mark: Rect, height: number): number {
   return mark.y + mark.height / 2 - height / 2;
 }
 
+function markValue(mark: HorizontalBarRenderedLabelInput['marks'][number]): number | null {
+  const numeric = finite((mark as { value?: unknown }).value, Number.NaN);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function isNegativeBar(mark: HorizontalBarRenderedLabelInput['marks'][number]): boolean {
+  const value = markValue(mark);
+  return value !== null && value < 0;
+}
+
+function outsideEndRect(barRect: Rect, size: { width: number; height: number }, negative: boolean): Rect {
+  return {
+    x: negative ? barRect.x - DEFAULT_DISTANCE - size.width : rectRight(barRect) + DEFAULT_DISTANCE,
+    y: centeredY(barRect, size.height),
+    width: size.width,
+    height: size.height,
+  };
+}
+
+function insideEndRect(barRect: Rect, size: { width: number; height: number }, negative: boolean): Rect {
+  return {
+    x: negative ? barRect.x + DEFAULT_DISTANCE : rectRight(barRect) - DEFAULT_DISTANCE - size.width,
+    y: centeredY(barRect, size.height),
+    width: size.width,
+    height: size.height,
+  };
+}
+
+function collidesWithAcceptedLabels(
+  rect: Rect,
+  items: HorizontalBarLabelDecision['items'],
+): boolean {
+  return items.some((item) => item.placement !== 'safe-rail' && intersects(rect, item.rect));
+}
+
 function emptyDecision(plotRect: Rect): HorizontalBarLabelDecision {
   return {
     items: [],
@@ -142,6 +201,7 @@ function emptyDecision(plotRect: Rect): HorizontalBarLabelDecision {
       scrollY: false,
       contentWidth: 0,
       contentHeight: 0,
+      backgroundColor: TRANSPARENT_RAIL_BACKGROUND,
     },
   };
 }
@@ -166,7 +226,14 @@ export function resolveHorizontalBarRenderedLabels(
     width: railWidth,
     height: plot.height,
   };
-  const railColor = chooseTextColor(input.surfaceHostSamples, candidates);
+  const measuredRailColor = chooseTextColor(input.surfaceHostSamples, candidates);
+  const railColor = measuredRailColor.known && measuredRailColor.minimumContrast >= MINIMUM_CONTRAST
+    ? {
+        color: measuredRailColor.color,
+        backgroundColor: TRANSPARENT_RAIL_BACKGROUND,
+        minimumContrast: measuredRailColor.minimumContrast,
+      }
+    : chooseOwnedRailTextColor(candidates);
   const railItems: Array<{
     label: HorizontalBarRenderedLabelInput['labels'][number];
     mark: HorizontalBarRenderedLabelInput['marks'][number];
@@ -180,18 +247,15 @@ export function resolveHorizontalBarRenderedLabels(
     if (!mark) continue;
     const barRect = normalizedRect(mark.barRect);
     const size = labelSize(label, minimumFontSize);
-    const outsideRect = {
-      x: rectRight(barRect) + DEFAULT_DISTANCE,
-      y: centeredY(barRect, size.height),
-      width: size.width,
-      height: size.height,
-    };
+    const negative = isNegativeBar(mark);
+    const outsideRect = outsideEndRect(barRect, size, negative);
     const outsideColor = chooseTextColor(input.surfaceHostSamples, candidates);
     if (
       rectFits(outsideRect, plot)
       && outsideColor.known
       && outsideColor.minimumContrast >= MINIMUM_CONTRAST
       && !input.marks.some((candidate) => intersects(outsideRect, normalizedRect(candidate.barRect)))
+      && !collidesWithAcceptedLabels(outsideRect, items)
     ) {
       items.push({
         key,
@@ -206,17 +270,13 @@ export function resolveHorizontalBarRenderedLabels(
       continue;
     }
 
-    const insideRect = {
-      x: rectRight(barRect) - DEFAULT_DISTANCE - size.width,
-      y: centeredY(barRect, size.height),
-      width: size.width,
-      height: size.height,
-    };
+    const insideRect = insideEndRect(barRect, size, negative);
     const insideColor = chooseTextColor(mark.barHostSamples, candidates);
     if (
       rectFits(insideRect, barRect)
       && insideColor.known
       && insideColor.minimumContrast >= MINIMUM_CONTRAST
+      && !collidesWithAcceptedLabels(insideRect, items)
     ) {
       items.push({
         key,
@@ -267,6 +327,7 @@ export function resolveHorizontalBarRenderedLabels(
       scrollY: railContentHeight > railRect.height + 0.5,
       contentWidth: railContentWidth,
       contentHeight: railContentHeight,
+      backgroundColor: railColor.backgroundColor,
     },
   };
 }
