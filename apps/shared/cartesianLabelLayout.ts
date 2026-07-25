@@ -15,6 +15,14 @@ export type HorizontalBarLabelPlacement = {
   verticalAlign: 'middle';
 };
 
+export type HorizontalBarLabelHost = 'bar' | 'surface';
+
+export type HorizontalBarDatumPlacement = HorizontalBarLabelPlacement & {
+  host: HorizontalBarLabelHost;
+  labelWidth: number;
+  labelHeight: number;
+};
+
 export type HorizontalBarLabelInput = {
   rect: { x: number; y: number; width: number; height: number };
   labelRect: { width: number; height: number };
@@ -44,6 +52,7 @@ type LayoutSeries = {
   orientation?: 'horizontal' | 'vertical';
   values?: unknown[];
   labelDistance?: number;
+  horizontalPlacement?: (dataIndex: number) => HorizontalBarDatumPlacement;
 };
 
 const MINIMUM_CARTESIAN_LABEL_FONT_SIZE = 9;
@@ -123,6 +132,85 @@ export function resolveHorizontalBarLabelPlacement(
     y,
     align: positive ? 'right' : 'left',
     verticalAlign: 'middle',
+  };
+}
+
+export function createHorizontalBarDatumPlacementContract(input: {
+  plot: { left: number; right: number; top: number; bottom: number };
+  extent: { min: number; max: number };
+  valuesBySeries: unknown[][];
+  labelWidthsBySeries: number[][];
+  labelHeightsBySeries: number[][];
+  distance: number;
+}) {
+  const plotLeft = Math.min(finite(input.plot.left), finite(input.plot.right));
+  const plotRight = Math.max(finite(input.plot.left), finite(input.plot.right));
+  const plotTop = Math.min(finite(input.plot.top), finite(input.plot.bottom));
+  const plotBottom = Math.max(finite(input.plot.top), finite(input.plot.bottom));
+  const rawMinimum = finite(input.extent.min);
+  const rawMaximum = finite(input.extent.max);
+  const extentMinimum = Math.min(rawMinimum, rawMaximum);
+  const extentMaximum = Math.max(rawMinimum, rawMaximum);
+  const extentSpan = Math.max(Number.EPSILON, extentMaximum - extentMinimum);
+  const coordinate = (value: unknown) => {
+    const numeric = Number(value);
+    const resolved = Number.isFinite(numeric) ? numeric : 0;
+    return plotLeft + ((resolved - extentMinimum) / extentSpan) * (plotRight - plotLeft);
+  };
+  const zero = coordinate(0);
+  const decisions = input.valuesBySeries.map((values, seriesIndex) => values.map((value, dataIndex) => {
+    const end = coordinate(value);
+    const placement = resolveHorizontalBarLabelPlacement({
+      rect: {
+        x: Math.min(zero, end),
+        y: plotTop,
+        width: Math.abs(end - zero),
+        height: Math.max(1, plotBottom - plotTop),
+      },
+      labelRect: {
+        width: Math.max(1, finite(input.labelWidthsBySeries[seriesIndex]?.[dataIndex])),
+        height: Math.max(1, finite(input.labelHeightsBySeries[seriesIndex]?.[dataIndex])),
+      },
+      plot: { left: plotLeft, right: plotRight, top: plotTop, bottom: plotBottom },
+      distance: Math.max(0, finite(input.distance)),
+      value,
+    });
+    return {
+      ...placement,
+      host: placement.placement === 'inside-end' ? 'bar' : 'surface',
+      labelWidth: Math.max(1, finite(input.labelWidthsBySeries[seriesIndex]?.[dataIndex])),
+      labelHeight: Math.max(1, finite(input.labelHeightsBySeries[seriesIndex]?.[dataIndex])),
+    } satisfies HorizontalBarDatumPlacement;
+  }));
+
+  return {
+    resolve(seriesIndex: number, dataIndex: number): HorizontalBarDatumPlacement {
+      const series = decisions[Math.max(0, Math.trunc(finite(seriesIndex)))] || decisions[0] || [];
+      return series[Math.max(0, Math.trunc(finite(dataIndex)))] || {
+        placement: 'safe-band',
+        host: 'surface',
+        labelWidth: 1,
+        labelHeight: 1,
+        x: plotRight,
+        y: (plotTop + plotBottom) / 2,
+        align: 'right',
+        verticalAlign: 'middle',
+      };
+    },
+    maximumSafeLabelsPerCategory: Math.max(
+      0,
+      ...Array.from({ length: Math.max(0, ...decisions.map((series) => series.length)) }, (_, dataIndex) => (
+        decisions.reduce((count, series) => (
+          count + (series[dataIndex]?.placement === 'safe-band' ? 1 : 0)
+        ), 0)
+      )),
+    ),
+    maximumSafeLabelHeight: Math.max(
+      0,
+      ...decisions.flatMap((series) => series
+        .filter((decision) => decision.placement === 'safe-band')
+        .map((decision) => decision.labelHeight)),
+    ),
   };
 }
 
@@ -241,7 +329,7 @@ export function createCartesianLabelLayoutSolver(input: {
           categoryCount - 1,
         );
         const categoryCenterY = originY + (categorySlotIndex + 0.5) * categorySlotHeight;
-        const placement = resolveHorizontalBarLabelPlacement({
+        const placement = series.horizontalPlacement?.(rawDataIndex) ?? resolveHorizontalBarLabelPlacement({
           rect: {
             x: finite(rect.x, originX),
             y: finite(rect.y, originY),
@@ -258,15 +346,48 @@ export function createCartesianLabelLayoutSolver(input: {
           distance: Math.max(0, finite(series.labelDistance, 4)),
           value: series.values?.[rawDataIndex],
         });
+        const contractLabelWidth = 'labelWidth' in placement
+          ? finite(placement.labelWidth, placedWidth)
+          : placedWidth;
+        const contractLabelHeight = 'labelHeight' in placement
+          ? finite(placement.labelHeight, placedHeight)
+          : placedHeight;
+        const scaledSourceWidth = Math.max(
+          placedWidth,
+          contractLabelWidth * (fontSize / Math.max(1, baseFontSize)),
+        );
+        const safeWrappedLineCount = scaledSourceWidth > placedWidth + 0.5
+          ? Math.ceil(scaledSourceWidth / Math.max(1, placedWidth)) + 1
+          : 1;
+        const safeLabelHeight = Math.max(
+          placedHeight,
+          safeWrappedLineCount * fontSize,
+          contractLabelHeight * (fontSize / Math.max(1, baseFontSize)),
+        );
+        const safeLaneIndex = Math.floor(seriesIndex / 2);
+        const safeLaneAtTop = seriesIndex % 2 === 0;
+        const safeLaneY = seriesCount > 1
+          ? categoryCenterY + laneOffset * laneStep
+          : safeLabelHeight > categorySlotHeight
+          ? categoryCenterY
+          : safeLaneAtTop
+            ? originY + categorySlotIndex * categorySlotHeight + (safeLaneIndex + 0.5) * safeLabelHeight
+            : originY + (categorySlotIndex + 1) * categorySlotHeight - (safeLaneIndex + 0.5) * safeLabelHeight;
+        const boundedHeight = placement.placement === 'safe-band' ? safeLabelHeight : placedHeight;
+        const minimumLabelCenterY = originY + boundedHeight / 2;
+        const maximumLabelCenterY = originY + containerHeight - boundedHeight / 2;
+        const boundedLabelY = (value: number) => minimumLabelCenterY <= maximumLabelCenterY
+          ? clamp(value, minimumLabelCenterY, maximumLabelCenterY)
+          : originY + containerHeight / 2;
         return {
           ...placement,
-          y: clamp(
-            categoryCenterY + laneOffset * laneStep,
-            originY + placedHeight / 2,
-            originY + containerHeight - placedHeight / 2,
-          ),
+          y: placement.placement === 'safe-band'
+            ? boundedLabelY(safeLaneY)
+            : boundedLabelY(
+              categoryCenterY + laneOffset * laneStep,
+            ),
           width: placedWidth,
-          height: placedHeight,
+          height: boundedHeight,
           fontSize,
           dx: 0,
           dy: 0,
