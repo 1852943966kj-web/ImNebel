@@ -244,6 +244,7 @@ async function renderRuntimeRendererTemplate({
         rootStyle: {},
         spec: { chartType: isTableChart ? 'table' : 'bar' },
         hasCategoryNavigator: false,
+        runtimeGeometrySignature: undefined,
         serializedChartOption: '{}',
         runtimeTitleText: '',
         plotRef: null,

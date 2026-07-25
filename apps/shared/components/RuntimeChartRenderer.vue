@@ -22,6 +22,7 @@
         class="runtime-chart-renderer"
         :data-chart-type="spec.chartType"
         :data-chart-has-category-navigator="hasCategoryNavigator ? 'true' : undefined"
+        :data-geometry-signature="runtimeGeometrySignature"
         :data-runtime-chart-option="serializedChartOption"
       >
         <div v-if="runtimeTitleText" class="runtime-chart-title" :title="runtimeTitleText">
@@ -708,6 +709,10 @@ const sharedHorizontalLabels = computed(() => {
   const decision = finalGeometry.value?.labels;
   return decision && decision.items.length > 0 ? decision : null;
 });
+
+const runtimeGeometrySignature = computed(() =>
+  finalGeometry.value?.signature || undefined,
+);
 
 function handleCategoryDataZoom(event: any) {
   const nextWindow = selectCategoryNavigatorWindowEvent({
