@@ -165,6 +165,7 @@ async function portalEvidence(browser, token) {
           const option = JSON.parse(raw);
           return [{
             chartType: node.getAttribute('data-chart-type'),
+            geometrySignature: node.getAttribute('data-geometry-signature') || '',
             title: option?.title?.text || '',
             backgroundColor: option?.backgroundColor,
             xAxis: option?.xAxis,
@@ -214,6 +215,7 @@ async function portalEvidence(browser, token) {
     const horizontal = evidence.options.find((option) => option.chartType === 'horizontalBar')
       || evidence.options.find((option) => option.yAxis?.type === 'category');
     assert.ok(horizontal, 'portal must render at least one horizontal/category chart option');
+    assert.ok(firstText(horizontal.geometrySignature), 'portal horizontal/category chart must expose shared geometry signature');
     assert.ok(Array.isArray(horizontal.yAxis?.data) && horizontal.yAxis.data.length > 0, 'portal yAxis.data must be visible and non-empty');
     assert.equal(horizontal.yAxis?.axisLabel?.interval, 0, 'portal horizontal y-axis labels must show all categories');
     assert.ok(firstText(horizontal.yAxis?.axisLabel?.color), 'portal y-axis label color must be set by theme tokens');
@@ -342,6 +344,7 @@ async function editorEvidence(browser, token) {
           const option = JSON.parse(node.getAttribute('data-runtime-chart-option') || '{}');
           return [{
             chartType: node.getAttribute('data-chart-type'),
+            geometrySignature: node.getAttribute('data-geometry-signature') || '',
             xAxis: option?.xAxis,
             yAxis: option?.yAxis,
             grid: option?.grid,
@@ -392,6 +395,7 @@ async function editorEvidence(browser, token) {
     );
     const editorCategory = afterCommand.options.find((option) => option.yAxis?.type === 'category' || option.xAxis?.type === 'category');
     assert.ok(editorCategory, 'editor must render a category chart option after command layout is restored');
+    assert.ok(firstText(editorCategory.geometrySignature), 'editor category chart must expose shared geometry signature');
     const categoryAxis = editorCategory.yAxis?.type === 'category' ? editorCategory.yAxis : editorCategory.xAxis;
     assert.ok(firstText(categoryAxis?.axisLabel?.color), 'editor category axis label color must be visible');
     assert.equal(categoryAxis?.axisLabel?.interval, 0, 'editor category axis labels must stay visible in command layout');
@@ -447,6 +451,7 @@ async function analysisEvidence(browser, token, analysisTableId) {
           const option = JSON.parse(node.getAttribute('data-runtime-chart-option') || '{}');
           return [{
             chartType: node.getAttribute('data-chart-type'),
+            geometrySignature: node.getAttribute('data-geometry-signature') || '',
             title: option?.title?.text || '',
             xAxis: option?.xAxis,
             yAxis: option?.yAxis,
@@ -479,6 +484,7 @@ async function analysisEvidence(browser, token, analysisTableId) {
     assertRenderedCategoryAxisLabels(renderedCategoryAxes, '分析表编辑器');
     const categoryOption = evidence.options.find((option) => option.yAxis?.type === 'category' || option.xAxis?.type === 'category');
     assert.ok(categoryOption, 'analysis editor must render a category chart option');
+    assert.ok(firstText(categoryOption.geometrySignature), 'analysis editor category chart must expose shared geometry signature');
     const categoryAxis = categoryOption.yAxis?.type === 'category' ? categoryOption.yAxis : categoryOption.xAxis;
     assert.ok(Array.isArray(categoryAxis?.data) && categoryAxis.data.length > 0, 'analysis editor category axis data must not disappear');
     assert.equal(categoryAxis?.axisLabel?.interval, 0, 'analysis editor category labels must be visible');
