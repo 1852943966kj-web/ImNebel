@@ -1139,7 +1139,6 @@
                   <BarChartOutlined v-else-if="step.stepType === 'chart'" />
                 </span>
                 <span class="pipeline-step-type">{{ stepTypeLabel(step.stepType) }}</span>
-                <span v-if="step.stepType === 'chart'" class="pipeline-step-chart-type">{{ chartStepTypeLabel(step) }}</span>
                 <span class="pipeline-step-summary">{{ stepSummary(step) }}</span>
                 <a-button type="link" size="small" danger @click.stop="removeStep(index)" class="pipeline-step-del">x</a-button>
                 <a-select
@@ -2824,28 +2823,6 @@ const stepConfig = computed(() => {
 function stepTypeLabel(type: string): string {
   const map: Record<string, string> = { filter: '筛选', groupBy: '分类汇总', fieldSetting: '字段设置', computedField: '计算字段', timeCompare: '同环比', dataMerge: '数据合并', chart: '图表' };
   return map[type] || type;
-}
-
-function chartStepTypeLabel(step: ProcessingStep): string {
-  if (step.stepType !== 'chart') return '';
-  const chartType = String((step.config as any)?.chartType || 'bar');
-  const labels: Record<string, string> = {
-    bar: '柱状图',
-    line: '折线图',
-    area: '面积趋势图',
-    pie: '饼图',
-    funnel: '漏斗图',
-    scatter: '散点图',
-    bubble: '气泡图',
-    horizontalBar: '条形图',
-    combo: '柱折组合图',
-    miniTrend: '迷你趋势图',
-    gauge: '进度环',
-    gaugeFull: '刻度盘',
-    metricCard: '指标卡',
-    table: '表格',
-  };
-  return labels[chartType] || chartType;
 }
 
 function chartStepDataChartType(step: ProcessingStep): string {
@@ -7025,8 +7002,6 @@ onBeforeUnmount(() => {
 .pipeline-step-active { background: var(--analysis-editor-selected-background); border-color: var(--product-color-primary); }
 .pipeline-step-icon { color: var(--product-color-primary); font-size: 13px; width: 18px; text-align: center; }
 .pipeline-step-type { font-weight: 500; color: var(--product-color-primary); font-size: 11px; white-space: nowrap; }
-.pipeline-step-chart-type { grid-column: 2; grid-row: 2; max-width: 82px; padding: 1px 5px; border: 1px solid var(--analysis-editor-accent-border); border-radius: 999px; background: var(--analysis-editor-accent-soft); color: var(--analysis-editor-accent); font-size: 10px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pipeline-step-chart-type + .pipeline-step-summary { grid-column: 3; grid-row: 1 / span 2; }
 .pipeline-step-summary { min-width: 0; color: #8c8c8c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .pipeline-step-del { opacity: 0; transition: opacity 0.15s; padding: 0; min-width: 16px; }
 .pipeline-step:hover .pipeline-step-del { opacity: 1; }
@@ -7567,7 +7542,6 @@ onBeforeUnmount(() => {
 .mapping-slot-card-primary,
 .slot-field-pill-measure,
 .merge-mode-icon,
-.pipeline-step-chart-type,
 .slot-field-pill {
   border-color: var(--product-border-strong);
   background: var(--product-surface-selected);

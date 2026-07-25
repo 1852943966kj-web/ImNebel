@@ -25,9 +25,8 @@ assertIncludes('class="canvas-chart-area chart-canvas-host"', 'chart preview sho
 assertIncludes('.chart-canvas-host { flex: 1; min-height: 0;', 'chart host must preserve the min-height zero flex chain');
 assertIncludes('.pipeline-step { display: grid;', 'pipeline steps should use stable compact grid layout');
 assertIncludes('.pipeline-step-input { grid-column: 2 / -1;', 'step input should occupy a predictable second row');
-assertIncludes('class="pipeline-step-chart-type"', 'chart processing steps should show their concrete chart type');
-assertIncludes('chartStepTypeLabel(step)', 'chart type badge should resolve from the step chart configuration');
-assertIncludes('.pipeline-step-chart-type {', 'chart type badge should have a compact visual treatment');
+assertNotIncludes('pipeline-step-chart-type', 'chart type badge must not occupy space beside processing steps');
+assertNotIncludes('chartStepTypeLabel', 'pipeline template must not render chart type labels beside the step');
 assertIncludes('.config-tabs-inline { flex: 1; min-height: 0;', 'chart config tabs must fill the panel and allow vertical shrink');
 assertIncludes('.config-tabs-inline :deep(.ant-tabs-content-holder)', 'Ant tabs content holder must participate in the scroll height chain');
 assertIncludes('.config-tabs-inline :deep(.ant-tabs-content)', 'Ant tabs content must be constrained for nested scrolling');
