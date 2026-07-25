@@ -115,6 +115,7 @@ export type DashboardVisualOverrides = {
   roundedBars?: boolean | null;
   barRadius?: number | null;
   titleOverride?: string | null;
+  /** @deprecated Legacy stored override compatibility only. Runtime roles are inferred internally. */
   themeRole?: 'hero' | 'panel' | 'compact' | 'table' | 'metric';
   layoutVariant?: DashboardLayoutMode;
   layoutSlot?: string | null;
@@ -218,21 +219,46 @@ export function normalizeDashboardCanvasStyleForLayout<T extends object>(
   const layoutMode = resolveDashboardLayoutMode(source);
   const themeId = resolveDashboardLayoutThemeId(source);
   const layoutCanvas = Object.values(LAYOUT_THEME_CANVAS).find((item) => item.themeId === themeId);
-  return {
-    ...(layoutCanvas || {}),
-    ...source,
+  const sourceThemeId = String(source.themeId || '').trim();
+  const sourceTheme = DASHBOARD_THEME_REGISTRY.find((theme) => theme.id === sourceThemeId);
+  const resolvedTheme = DASHBOARD_THEME_REGISTRY.find((theme) => theme.id === themeId);
+  const resolvedCanvas = layoutCanvas || resolvedTheme?.canvas || LAYOUT_THEME_CANVAS[layoutMode];
+  const sourceForLayout = { ...source } as Record<string, unknown>;
+  const sourceThemeBelongsToDifferentLayout = Boolean(
+    sourceTheme && !sourceTheme.compatibleLayoutModes.includes(layoutMode),
+  );
+  if (sourceThemeBelongsToDifferentLayout) {
+    for (const key of [
+      'backgroundColor',
+      'backgroundImage',
+      'backgroundFit',
+      'backgroundPosition',
+      'backgroundImageHeight',
+      'backgroundOverlay',
+    ]) delete sourceForLayout[key];
+  }
+  const normalized = {
+    ...resolvedCanvas,
+    ...sourceForLayout,
     layoutMode,
     themeId,
-    themeVersion: Number(source.themeVersion) > 0
+    themeVersion: sourceThemeId === themeId && Number(source.themeVersion) > 0
       ? Number(source.themeVersion)
       : Number(layoutCanvas?.themeVersion || 1),
-  } as T & {
+  } as unknown as T & Record<string, unknown> & {
     layoutMode: DashboardLayoutMode;
     themeId: string;
     themeVersion: number;
     backgroundColor: string;
     backgroundImage: string | null;
   };
+  normalized.backgroundColor = String(normalized.backgroundColor || '').trim()
+    || resolvedCanvas.backgroundColor
+    || LAYOUT_THEME_CANVAS[layoutMode].backgroundColor;
+  if (normalized.backgroundImage !== null && typeof normalized.backgroundImage !== 'string') {
+    normalized.backgroundImage = resolvedCanvas.backgroundImage ?? null;
+  }
+  return normalized;
 }
 
 const FONT_FAMILY = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -828,6 +854,7 @@ export function normalizeDashboardVisualOverrides(input: unknown): DashboardVisu
     if (source[key] === null || typeof source[key] === 'boolean') output[key] = source[key] as boolean | null;
   }
   if (source.titleOverride === null || typeof source.titleOverride === 'string') output.titleOverride = source.titleOverride as string | null;
+  // Preserve legacy stored values without making them a runtime or new-write input.
   if (['hero', 'panel', 'compact', 'table', 'metric'].includes(String(source.themeRole || ''))) {
     output.themeRole = source.themeRole as DashboardVisualOverrides['themeRole'];
   }

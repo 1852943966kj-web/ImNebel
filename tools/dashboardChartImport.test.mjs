@@ -1,5 +1,329 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { reactive, ref } from 'vue';
+
+const outdir = new URL('../.tmp-dashboard-chart-import-test/', import.meta.url);
+await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+const syncOutfile = new URL('dashboard-sync.mjs', outdir);
+await build({
+  entryPoints: ['packages/schemas/src/dashboard-sync.ts'],
+  outfile: fileURLToPath(syncOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const syncContract = await import(`${pathToFileURL(fileURLToPath(syncOutfile)).href}?v=${Date.now()}`);
+
+const legacyAsset = {
+  id: 'legacy-import-asset',
+  title: '旧散点资产',
+  chartType: 'scatter',
+  sourceRef: {
+    kind: 'analysisChart',
+    analysisTableId: 'analysis-1',
+    analysisStepId: 'chart-1',
+    chartAssetId: 'legacy-import-asset',
+    sourceRevision: '7',
+    sourceFingerprint: 'legacy-fingerprint',
+  },
+  chartSpec: {
+    id: 'legacy-scatter-spec',
+    version: 2,
+    chartType: 'scatter',
+    title: '旧散点资产',
+    dataSource: { kind: 'analysis', analysisTableId: 'analysis-1', inputNodeId: 'step-output', datasetId: 'dataset-1' },
+    dimensions: [{ id: 'x', field: '投入值', displayName: '投入值' }],
+    measures: [{
+      id: 'sales', kind: 'value', field: '销售额', aggregation: 'SUM', displayName: '销售额',
+      format: { unitSuffix: '元', decimalPlaces: 0 },
+    }],
+    encodings: { x: ['x'], y: ['sales'] },
+    visual: { themeRole: 'hero', label: { visible: true }, series: { sales: { color: '#123456' } } },
+    interaction: { brush: true },
+  },
+  queryPlan: { chartId: 'legacy-scatter-spec', dimensions: [], measures: [], filters: [], requiredFields: [], cacheFields: [], fingerprint: 'query-fingerprint' },
+  outputFields: ['投入值', '销售额'],
+  displayName: '旧散点资产',
+  visualDefaults: { themeRole: 'compact', label: { visible: true } },
+  referenceCount: 0,
+  fieldsLockedInDashboard: true,
+  previewModes: ['analysis', 'dashboard-panel', 'dashboard-hero', 'compact-card'],
+};
+const untouchedLegacyAsset = structuredClone(legacyAsset);
+assert.equal(typeof syncContract.chartSpecForNewWrite, 'function',
+  'schema 必须提供整个 ChartSpec 的纯新写入清洗器');
+const newWriteSpec = syncContract.chartSpecForNewWrite(legacyAsset.chartSpec);
+assert.equal(Object.hasOwn(newWriteSpec.visual, 'themeRole'), false,
+  'legacy asset 导入生成的新 ChartSpec 不得保留 visual.themeRole');
+assert.deepEqual(newWriteSpec, {
+  ...legacyAsset.chartSpec,
+  visual: { label: { visible: true }, series: { sales: { color: '#123456' } } },
+}, 'whole-spec 清洗只能删除 visual.themeRole，必须保留 id/title/dataSource/encoding/interaction 和其它 visual');
+assert.deepEqual(legacyAsset, untouchedLegacyAsset, 'whole-spec 清洗不得修改 legacy asset 输入');
+
+const interactionFormatter = () => 'preserved formatter';
+const interactionDate = new Date('2026-07-25T00:00:00.000Z');
+const dashboardAssetRef = ref({
+  chartSpec: reactive({
+    ...legacyAsset.chartSpec,
+    visual: reactive({
+      ...legacyAsset.chartSpec.visual,
+      label: reactive({ visible: true, position: 'inside' }),
+    }),
+    interaction: reactive({
+      ...legacyAsset.chartSpec.interaction,
+      formatter: interactionFormatter,
+      refreshedAt: interactionDate,
+    }),
+  }),
+});
+const reactiveInput = dashboardAssetRef.value.chartSpec;
+const reactiveNewWriteSpec = syncContract.chartSpecForNewWrite(reactiveInput);
+assert.notEqual(reactiveNewWriteSpec, reactiveInput,
+  'Dashboard ref 中的真实 Vue reactive ChartSpec 必须被复制而不是原样复用');
+assert.notEqual(reactiveNewWriteSpec.visual, reactiveInput.visual,
+  'nested Vue reactive visual 必须通过可枚举属性递归复制');
+assert.notEqual(reactiveNewWriteSpec.visual.label, reactiveInput.visual.label,
+  'nested Vue reactive label 必须通过可枚举属性递归复制');
+assert.equal(reactiveNewWriteSpec.interaction.formatter, interactionFormatter,
+  'ChartSpec 合同外的函数值必须确定性保留引用且不得导致 DataCloneError');
+assert.notEqual(reactiveNewWriteSpec.interaction.refreshedAt, interactionDate,
+  'Date 必须生成独立值，不能泄漏输入对象引用');
+assert.equal(reactiveNewWriteSpec.interaction.refreshedAt.toISOString(), interactionDate.toISOString());
+assert.equal(Object.hasOwn(reactiveNewWriteSpec.visual, 'themeRole'), false);
+assert.equal(Object.hasOwn(reactiveInput.visual, 'themeRole'), true,
+  '清洗 reactive 输入不得修改 Dashboard ref 中的原始资产');
+assert.doesNotThrow(() => syncContract.chartSpecForNewWrite(reactiveNewWriteSpec),
+  'Analysis/Dashboard 重复 normalize 必须幂等且不得因前一次复制结果崩溃');
+
+const normalizedReactiveVisual = syncContract.chartVisualSpecForNewWrite(reactiveInput.visual);
+assert.doesNotThrow(() => syncContract.chartVisualSpecForNewWrite(normalizedReactiveVisual),
+  'Analysis visual 重复 normalize 必须支持 reactive nested 值');
+
+const throwingArray = [1];
+Object.defineProperty(throwingArray, '1', {
+  enumerable: true,
+  get() { throw new Error('array accessor failed'); },
+});
+const throwingObject = { stable: 'kept', values: throwingArray };
+Object.defineProperty(throwingObject, 'unreadable', {
+  enumerable: true,
+  get() { throw new Error('object accessor failed'); },
+});
+let accessorSafeSpec;
+assert.doesNotThrow(() => {
+  accessorSafeSpec = syncContract.chartSpecForNewWrite({
+    ...legacyAsset.chartSpec,
+    interaction: { ...legacyAsset.chartSpec.interaction, external: throwingObject },
+  });
+}, '合同外对象或数组的 getter 读取失败必须确定性跳过，不能中断 ChartSpec 写入');
+assert.equal(accessorSafeSpec.interaction.external.stable, 'kept');
+assert.equal(Object.hasOwn(accessorSafeSpec.interaction.external, 'unreadable'), false);
+assert.equal(accessorSafeSpec.interaction.external.values?.[0], 1,
+  '数组中可读的索引必须保留，不能因另一个索引读取失败而丢弃整个数组');
+assert.equal(Object.hasOwn(accessorSafeSpec.interaction.external.values || [], '1'), false);
+
+const trapOutcomes = {};
+const throwingVisual = {
+  themeRole: 'hero',
+  label: { visible: true, position: 'inside' },
+};
+Object.defineProperty(throwingVisual, 'unreadable', {
+  enumerable: true,
+  get() { throw new Error('top-level visual getter failed'); },
+});
+try {
+  const clonedVisual = syncContract.chartVisualSpecForNewWrite(throwingVisual);
+  trapOutcomes.topLevelGetter = {
+    threw: false,
+    labelCopied: clonedVisual.label !== throwingVisual.label,
+    unreadableSkipped: !Object.hasOwn(clonedVisual, 'unreadable'),
+    themeRoleRemoved: !Object.hasOwn(clonedVisual, 'themeRole'),
+  };
+} catch (error) {
+  trapOutcomes.topLevelGetter = { threw: true, message: String(error?.message || error) };
+}
+
+const ownKeysTarget = {
+  ...legacyAsset.chartSpec,
+  visual: { ...legacyAsset.chartSpec.visual, themeRole: 'hero' },
+};
+const ownKeysProxy = new Proxy(ownKeysTarget, {
+  ownKeys() { throw new Error('root ownKeys failed'); },
+});
+try {
+  const clonedOwnKeys = syncContract.chartSpecForNewWrite(ownKeysProxy);
+  trapOutcomes.ownKeys = {
+    threw: false,
+    detached: clonedOwnKeys !== ownKeysProxy,
+    inputThemeRole: ownKeysTarget.visual.themeRole,
+  };
+} catch (error) {
+  trapOutcomes.ownKeys = { threw: true, message: String(error?.message || error) };
+}
+
+const getPrototypeTarget = {
+  ...legacyAsset.chartSpec,
+  visual: { ...legacyAsset.chartSpec.visual, themeRole: 'hero' },
+};
+const getPrototypeProxy = new Proxy(getPrototypeTarget, {
+  getPrototypeOf() { throw new Error('root getPrototypeOf failed'); },
+});
+try {
+  const clonedGetPrototype = syncContract.chartSpecForNewWrite(getPrototypeProxy);
+  trapOutcomes.getPrototype = {
+    threw: false,
+    detached: clonedGetPrototype !== getPrototypeProxy,
+    inputThemeRole: getPrototypeTarget.visual.themeRole,
+  };
+} catch (error) {
+  trapOutcomes.getPrototype = { threw: true, message: String(error?.message || error) };
+}
+
+const sharedCycleNode = { name: 'shared-cycle' };
+const cyclicSpec = {
+  ...legacyAsset.chartSpec,
+  visual: {
+    ...legacyAsset.chartSpec.visual,
+    themeRole: 'hero',
+    primary: sharedCycleNode,
+    secondary: sharedCycleNode,
+  },
+  interaction: { ...legacyAsset.chartSpec.interaction, shared: sharedCycleNode },
+  self: null,
+};
+cyclicSpec.self = cyclicSpec;
+cyclicSpec.visual.root = cyclicSpec;
+sharedCycleNode.visual = cyclicSpec.visual;
+const clonedCycle = syncContract.chartSpecForNewWrite(cyclicSpec);
+trapOutcomes.cycles = {
+  rootSelf: clonedCycle.self === clonedCycle,
+  visualRoot: clonedCycle.visual.root === clonedCycle,
+  visualAlias: clonedCycle.visual.primary === clonedCycle.visual.secondary,
+  crossAlias: clonedCycle.visual.primary === clonedCycle.interaction.shared,
+  nestedCycle: clonedCycle.visual.primary.visual === clonedCycle.visual,
+  inputUntouched: cyclicSpec.visual.themeRole === 'hero',
+  themeRoleRemoved: !Object.hasOwn(clonedCycle.visual, 'themeRole'),
+};
+
+assert.deepEqual(trapOutcomes, {
+  topLevelGetter: {
+    threw: false,
+    labelCopied: true,
+    unreadableSkipped: true,
+    themeRoleRemoved: true,
+  },
+  ownKeys: { threw: false, detached: true, inputThemeRole: 'hero' },
+  getPrototype: { threw: false, detached: true, inputThemeRole: 'hero' },
+  cycles: {
+    rootSelf: true,
+    visualRoot: true,
+    visualAlias: true,
+    crossAlias: true,
+    nestedCycle: true,
+    inputUntouched: true,
+    themeRoleRemoved: true,
+  },
+}, 'ChartSpec clone 必须对顶层 traps 容错、保持纯度，并在同一个 seen 图中保留 cycle/alias');
+
+class ExternalVisualState {
+  constructor() {
+    this.themeRole = 'hero';
+    this.label = { visible: true, position: 'inside' };
+  }
+}
+const statefulVisualSource = new ExternalVisualState();
+const statefulVisualSpec = { ...legacyAsset.chartSpec };
+let statefulVisualReads = 0;
+Object.defineProperty(statefulVisualSpec, 'visual', {
+  enumerable: true,
+  get() {
+    statefulVisualReads += 1;
+    if (statefulVisualReads === 1) throw new Error('first visual read rejected');
+    return statefulVisualSource;
+  },
+});
+const statefulVisualOutput = syncContract.chartSpecForNewWrite(statefulVisualSpec);
+const directDateVisualSource = new Date('2026-07-25T01:02:03.000Z');
+const directDateVisualOutput = syncContract.chartVisualSpecForNewWrite(directDateVisualSource);
+const directClassVisualSource = new ExternalVisualState();
+const directClassVisualOutput = syncContract.chartVisualSpecForNewWrite(directClassVisualSource);
+const nestedVisualDate = new Date('2026-07-25T04:05:06.000Z');
+const nestedDateVisualOutput = syncContract.chartVisualSpecForNewWrite({
+  themeRole: 'hero',
+  refreshedAt: nestedVisualDate,
+});
+const isPlainOutput = (value) => (
+  Boolean(value)
+  && typeof value === 'object'
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+);
+assert.deepEqual({
+  stateful: {
+    reads: statefulVisualReads,
+    outputPlain: isPlainOutput(statefulVisualOutput.visual),
+    outputDetached: statefulVisualOutput.visual !== statefulVisualSource,
+    inputThemeRole: statefulVisualSource.themeRole,
+    outputThemeRoleRemoved: !Object.hasOwn(statefulVisualOutput.visual, 'themeRole'),
+  },
+  directDate: {
+    outputPlain: isPlainOutput(directDateVisualOutput),
+    outputIsDate: directDateVisualOutput instanceof Date,
+  },
+  directClass: {
+    outputPlain: isPlainOutput(directClassVisualOutput),
+    outputDetached: directClassVisualOutput !== directClassVisualSource,
+    labelCopied: directClassVisualOutput.label !== directClassVisualSource.label,
+    inputThemeRole: directClassVisualSource.themeRole,
+    outputThemeRoleRemoved: !Object.hasOwn(directClassVisualOutput, 'themeRole'),
+  },
+  nestedDate: {
+    outputPlain: isPlainOutput(nestedDateVisualOutput),
+    datePreserved: nestedDateVisualOutput.refreshedAt instanceof Date,
+    dateDetached: nestedDateVisualOutput.refreshedAt !== nestedVisualDate,
+    timestamp: nestedDateVisualOutput.refreshedAt?.toISOString(),
+  },
+}, {
+  stateful: {
+    reads: 1,
+    outputPlain: true,
+    outputDetached: true,
+    inputThemeRole: 'hero',
+    outputThemeRoleRemoved: true,
+  },
+  directDate: { outputPlain: true, outputIsDate: false },
+  directClass: {
+    outputPlain: true,
+    outputDetached: true,
+    labelCopied: true,
+    inputThemeRole: 'hero',
+    outputThemeRoleRemoved: true,
+  },
+  nestedDate: {
+    outputPlain: true,
+    datePreserved: true,
+    dateDetached: true,
+    timestamp: '2026-07-25T04:05:06.000Z',
+  },
+}, 'visual 根属性必须只读一次并输出新的 plain record，嵌套 Date 仍按值复制');
+
+const bubbleSizeSnapshot = syncContract.chartSpecForNewWrite(reactive({
+  ...legacyAsset.chartSpec,
+  id: 'bubble-size-dashboard-ref',
+  chartType: 'bubble',
+  measures: [
+    { id: '销售额', kind: 'value', field: '销售额', aggregation: 'SUM' },
+    { id: '利润率', kind: 'value', field: '利润率', aggregation: 'AVG' },
+    { id: '订单量', kind: 'value', field: '订单量', aggregation: 'SUM' },
+  ],
+  encodings: { x: ['x'], y: ['销售额', '利润率'], size: '订单量' },
+}));
+assert.equal(bubbleSizeSnapshot.encodings.size, '订单量',
+  'Dashboard ref 导入的新写入快照必须保留正式 size encoding');
 
 const editorSource = await readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8');
 const registrySource = await readFile('apps/admin/src/editor-components/registry.ts', 'utf8');
@@ -7,6 +331,8 @@ const chartComponentSource = await readFile('apps/admin/src/editor-components/ch
 const chartAttrSource = await readFile('apps/admin/src/editor-components/chart/Attr.vue', 'utf8');
 const layoutSource = await readFile('apps/shared/dashboardLayout.ts', 'utf8');
 const dashboardResolutionSource = await readFile('apps/backend/src/modules/dashboard-resolution/dashboard-resolution.service.ts', 'utf8');
+const analysisSource = await readFile('apps/admin/src/views/analysis/AnalysisTableEditorView.vue', 'utf8');
+const portalSource = await readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8');
 
 assert.equal(
   editorSource.includes('sourceTableName: cfg.sourceTableName || selectedTable || undefined'),
@@ -19,6 +345,12 @@ assert.match(
   /chartInputNodeId:\s*step\.inputNodeId|inputNodeId:\s*step\.inputNodeId/,
   '导入分析表图表时必须把图表节点 inputNodeId 保存到看板 viewConfig',
 );
+assert.match(editorSource, /bubbleSizeField:\s*spec\.encodings\?\.size/,
+  'Dashboard 真实资产导入路径必须把正式 size encoding 投影到兼容 viewConfig');
+assert.match(analysisSource, /encodings:\s*\{[\s\S]*\.\.\.migrated\.encodings/,
+  'Analysis runtime spec 必须从 migrate 结果扩展 encodings，保留正式 size');
+assert.match(portalSource, /encodings:\s*\{\s*\.\.\.existing\.encodings,\s*x:/,
+  'Portal 必须从冻结 existing snapshot 扩展 encodings，不能重建并丢失 size');
 
 assert.match(
   editorSource,
@@ -44,10 +376,20 @@ assert.match(
   '导入组件 viewConfig 必须保存 queryPlanSnapshot，发布和用户端才能冻结查询语义',
 );
 
+assert.doesNotMatch(
+  editorSource,
+  /themeRole/,
+  '导入组件不得从分析资产快照向 dashboardOverrides 或 visual 扩散已退役主题角色',
+);
 assert.match(
   editorSource,
-  /dashboardOverrides:\s*\{[\s\S]*themeRole:/,
-  '导入组件必须生成 dashboardOverrides.themeRole，把图表放入画布后的视觉角色显式保存',
+  /chartVisualSpecForNewWrite/,
+  '导入组件必须通过 schema 新写入清洗器生成视觉覆盖',
+);
+assert.match(
+  editorSource,
+  /const\s+chartSpecSnapshot\s*=\s*chartSpecForNewWrite\(asset\.chartSpec\)/,
+  '导入组件必须在 chartSpec 和 chartSpecSnapshot 持久化前清洗整个 legacy spec',
 );
 
 assert.match(
@@ -284,5 +626,7 @@ assert.match(
   /message\.warning\([^)]*空间不足[\s\S]*未添加/,
   '画布空间不足时应明确提示未添加，而不是覆盖已有组件',
 );
+
+await rm(outdir, { recursive: true, force: true });
 
 console.log('dashboardChartImport tests passed');

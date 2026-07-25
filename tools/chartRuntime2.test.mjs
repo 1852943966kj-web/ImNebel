@@ -42,6 +42,30 @@ await build({
 
 const runtime = await import(pathToFileURL(fileURLToPath(outfile)).href);
 
+const dashboardSyncOutfile = new URL('dashboardSync.mjs', outdir);
+await build({
+  entryPoints: ['packages/schemas/src/dashboard-sync.ts'],
+  outfile: fileURLToPath(dashboardSyncOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const dashboardSyncProbe = await import(pathToFileURL(fileURLToPath(dashboardSyncOutfile)).href);
+assert.equal(typeof runtime.migrateLegacyChartConfigToSpec, 'function');
+assert.equal(typeof dashboardSyncProbe.normalizeAnalysisChartDefinition, 'function');
+const [chartRuntimeSource, dashboardSyncSource] = await Promise.all([
+  readFile('packages/schemas/src/chart-runtime.ts', 'utf8'),
+  readFile('packages/schemas/src/dashboard-sync.ts', 'utf8'),
+]);
+assert.doesNotMatch(
+  dashboardSyncSource,
+  /import\s*\{[^}]*barVisualOverridesFromViewConfig[^}]*\}\s*from\s*["']\.\/chart-runtime\.js["']/s,
+  'dashboard-sync 不得从 chart-runtime value-import bar converter 形成运行时循环',
+);
+assert.match(chartRuntimeSource, /from\s*["']\.\/chart-bar-visual\.js["']/);
+assert.match(dashboardSyncSource, /from\s*["']\.\/chart-bar-visual\.js["']/);
+
 const optionOutfile = new URL('chartRuntimeOption.mjs', outdir);
 await build({
   entryPoints: ['apps/shared/chartRuntimeOption.ts'],
@@ -58,6 +82,9 @@ const {
 } = await import(pathToFileURL(fileURLToPath(optionOutfile)).href);
 
 const visualConfigOutfile = new URL('chartVisualConfig.mjs', outdir);
+const schemasSourceEntry = fileURLToPath(
+  new URL('../packages/schemas/src/index.ts', import.meta.url),
+);
 await build({
   entryPoints: ['apps/shared/chartVisualConfig.ts'],
   outfile: fileURLToPath(visualConfigOutfile),
@@ -65,45 +92,443 @@ await build({
   platform: 'node',
   format: 'esm',
   target: 'node20',
+  alias: { '@sanqingqi/schemas': schemasSourceEntry },
 });
 const {
   barVisualOverridesFromViewConfig,
+  barGeometryModelFromVisual,
+  mergeBarVisualGeometry,
+  mergeDashboardBarGeometryOverride,
   mergeChartVisual,
+  normalizeBarGeometryModel,
   optionalBarMaxWidth,
   optionalPercentNumber,
+  resolveDashboardBarGeometryModel,
+  resolveDashboardChartVisual,
   resolveBarWidthMode,
 } = await import(pathToFileURL(fileURLToPath(visualConfigOutfile)).href);
+
+assert.deepEqual(
+  normalizeBarGeometryModel({
+    categoryGapPercent: -1,
+    seriesGapPercent: -1,
+    widthMode: 'fixed',
+    fixedWidth: -1,
+  }),
+  { categoryGapPercent: 0, seriesGapPercent: 0, widthMode: 'fixed', fixedWidth: 8 },
+);
+assert.deepEqual(
+  normalizeBarGeometryModel({
+    categoryGapPercent: Number.NaN,
+    seriesGapPercent: Number.POSITIVE_INFINITY,
+    widthMode: 'fixed',
+    fixedWidth: Number.NaN,
+  }),
+  { categoryGapPercent: 20, seriesGapPercent: 30, widthMode: 'fixed', fixedWidth: 24 },
+);
+assert.deepEqual(
+  normalizeBarGeometryModel({
+    categoryGapPercent: 80,
+    seriesGapPercent: 100,
+    widthMode: 'fixed',
+    fixedWidth: 96,
+  }),
+  { categoryGapPercent: 80, seriesGapPercent: 100, widthMode: 'fixed', fixedWidth: 96 },
+);
+assert.deepEqual(
+  normalizeBarGeometryModel({
+    categoryGapPercent: 0,
+    seriesGapPercent: 0,
+    widthMode: 'fixed',
+    fixedWidth: 8,
+  }),
+  { categoryGapPercent: 0, seriesGapPercent: 0, widthMode: 'fixed', fixedWidth: 8 },
+);
+const preservedGeometry = normalizeBarGeometryModel({
+  categoryGapPercent: 60,
+  seriesGapPercent: 80,
+  widthMode: 'auto',
+  fixedWidth: 72,
+});
+assert.deepEqual(
+  normalizeBarGeometryModel({
+    ...normalizeBarGeometryModel({ ...preservedGeometry, widthMode: 'fixed' }),
+    widthMode: 'auto',
+  }),
+  preservedGeometry,
+  '自动/固定模式往返必须保留间距和固定宽度输入值',
+);
+
+assert.deepEqual(
+  barVisualOverridesFromViewConfig({
+    barGap: '10%',
+    barCategoryGap: '60%',
+    barWidthMode: 'fixed',
+    customStyle: { barMaxWidth: 72 },
+  }),
+  {
+    categoryGapPercent: 60,
+    seriesGapPercent: 10,
+    widthMode: 'fixed',
+    fixedWidth: 72,
+  },
+  '旧版柱形字段必须只通过共享入口转换为规范 ChartVisualSpec.bar',
+);
+assert.equal(
+  typeof runtime.barVisualOverridesFromViewConfig,
+  'function',
+  'schema 迁移必须公开并复用唯一的 legacy 柱形配置转换入口',
+);
+for (const [legacyInput, expected] of [
+  [
+    { barGap: '10%', barCategoryGap: '60%', barWidthMode: 'fixed', customStyle: { barMaxWidth: 72 } },
+    { categoryGapPercent: 60, seriesGapPercent: 10, widthMode: 'fixed', fixedWidth: 72 },
+  ],
+  [
+    { barWidthMode: ' AUTO ', customStyle: { barMaxWidth: 72 } },
+    { widthMode: 'auto' },
+  ],
+  [
+    { barWidthMode: 'invalid', customStyle: { barMaxWidth: 72 } },
+    { widthMode: 'fixed', fixedWidth: 72 },
+  ],
+]) {
+  assert.deepEqual(barVisualOverridesFromViewConfig(legacyInput), expected);
+  assert.deepEqual(runtime.barVisualOverridesFromViewConfig(legacyInput), expected);
+}
+
+const canonicalBarGeometrySpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'canonical-bar-geometry',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    visual: {
+      bar: {
+        radius: 9,
+        categoryGapPercent: 60,
+        seriesGapPercent: 80,
+        widthMode: 'fixed',
+        fixedWidth: 72,
+        fillMode: 'glass',
+      },
+    },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(canonicalBarGeometrySpec.visual.bar.categoryGapPercent, 60);
+assert.equal(canonicalBarGeometrySpec.visual.bar.seriesGapPercent, 80);
+assert.equal(canonicalBarGeometrySpec.visual.bar.widthMode, 'fixed');
+assert.equal(canonicalBarGeometrySpec.visual.bar.fixedWidth, 72);
+assert.equal(canonicalBarGeometrySpec.visual.bar.radius, 9);
+assert.equal(canonicalBarGeometrySpec.visual.bar.fillMode, 'glass');
+const canonicalBarLegacyConfig = runtimeSpecToLegacyChartConfig(canonicalBarGeometrySpec);
+assert.equal(canonicalBarLegacyConfig.barCategoryGap, '60%');
+assert.equal(canonicalBarLegacyConfig.barGap, '80%');
+assert.equal(canonicalBarLegacyConfig.barWidthMode, 'fixed');
+assert.equal(canonicalBarLegacyConfig.customStyle.barMaxWidth, 72);
+
+const missingCanonicalModeSchemaSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'missing-canonical-width-mode-source',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    visual: { bar: { fixedWidth: 72 } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const missingCanonicalModeDirectSpec = {
+  ...canonicalBarGeometrySpec,
+  id: 'missing-canonical-width-mode-adapter',
+  visual: {
+    ...canonicalBarGeometrySpec.visual,
+    bar: { fixedWidth: 72 },
+  },
+};
+const invalidCanonicalModeDirectSpec = {
+  ...missingCanonicalModeDirectSpec,
+  id: 'invalid-canonical-width-mode-adapter',
+  visual: {
+    ...missingCanonicalModeDirectSpec.visual,
+    bar: { widthMode: 'invalid', fixedWidth: 72 },
+  },
+};
+const legacyMaxWidthSchemaSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'legacy-max-width-source',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    visual: { bar: { maxWidth: 72 } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const legacyMaxWidthDirectSpec = {
+  ...canonicalBarGeometrySpec,
+  id: 'legacy-max-width-adapter',
+  visual: {
+    ...canonicalBarGeometrySpec.visual,
+    bar: { maxWidth: 72 },
+  },
+};
+const legacyMaxWidthRoundtrippedSpec = JSON.parse(JSON.stringify(legacyMaxWidthDirectSpec));
+for (const [sourceName, sourceSpec] of [
+  ['schema SOURCE', legacyMaxWidthSchemaSpec],
+  ['raw runtime adapter', legacyMaxWidthDirectSpec],
+  ['JSON roundtrip runtime adapter', legacyMaxWidthRoundtrippedSpec],
+]) {
+  const legacyConfig = runtimeSpecToLegacyChartConfig(sourceSpec);
+  assert.equal(legacyConfig.barWidthMode, 'fixed', `${sourceName} 必须把 deprecated maxWidth 解释为 fixed`);
+  assert.equal(legacyConfig.customStyle?.barMaxWidth, 72, `${sourceName} 必须保留 deprecated maxWidth 数值`);
+}
+assert.equal(legacyMaxWidthSchemaSpec.visual.bar.widthMode, 'fixed');
+assert.equal(legacyMaxWidthSchemaSpec.visual.bar.fixedWidth, 72);
+const explicitAutoLegacyWidthSpec = {
+  ...legacyMaxWidthDirectSpec,
+  id: 'legacy-max-width-explicit-auto',
+  visual: {
+    ...legacyMaxWidthDirectSpec.visual,
+    bar: { widthMode: 'auto', maxWidth: 72 },
+  },
+};
+assert.equal(runtimeSpecToLegacyChartConfig(explicitAutoLegacyWidthSpec).barWidthMode, 'auto');
+assert.equal(runtimeSpecToLegacyChartConfig(explicitAutoLegacyWidthSpec).customStyle?.barMaxWidth, undefined);
+const mixedDeprecatedAutoSchemaSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'mixed-deprecated-auto-source',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['月份'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+    customStyle: { barMaxWidth: 72 },
+    visual: { bar: { maxWidth: 'auto' } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const mixedDeprecatedAutoDirectSpec = {
+  ...canonicalBarGeometrySpec,
+  id: 'mixed-deprecated-auto-adapter',
+  visual: {
+    ...canonicalBarGeometrySpec.visual,
+    bar: { maxWidth: 'auto' },
+  },
+};
+const mixedDeprecatedAutoRoundtrippedSpec = JSON.parse(JSON.stringify(mixedDeprecatedAutoDirectSpec));
+const mixedDeprecatedAutoSchemaRoundtrippedSpec = JSON.parse(JSON.stringify(mixedDeprecatedAutoSchemaSpec));
+for (const [sourceName, sourceSpec] of [
+  ['schema SOURCE', mixedDeprecatedAutoSchemaSpec],
+  ['schema JSON roundtrip', mixedDeprecatedAutoSchemaRoundtrippedSpec],
+  ['raw runtime adapter', mixedDeprecatedAutoDirectSpec],
+  ['raw JSON roundtrip', mixedDeprecatedAutoRoundtrippedSpec],
+]) {
+  const legacyConfig = runtimeSpecToLegacyChartConfig(sourceSpec);
+  assert.equal(legacyConfig.barWidthMode, 'auto', `${sourceName} 必须保留 deprecated auto`);
+  assert.equal(legacyConfig.customStyle?.barMaxWidth, undefined, `${sourceName} deprecated auto 不得发送宽度`);
+}
+assert.equal(mixedDeprecatedAutoSchemaSpec.visual.bar.widthMode, 'auto');
+assert.equal(
+  mixedDeprecatedAutoSchemaSpec.visual.bar.fixedWidth,
+  undefined,
+  '高层 deprecated auto 不得继承低层 legacy 数值为记忆宽度',
+);
+for (const precedenceCase of [
+  {
+    name: 'canonical auto wins',
+    viewConfig: {
+      customStyle: { barMaxWidth: 32 },
+      visual: { bar: { widthMode: 'auto', maxWidth: 72 } },
+    },
+    expected: { widthMode: 'auto', fixedWidth: 72, emittedWidth: undefined },
+  },
+  {
+    name: 'canonical fixed wins',
+    viewConfig: {
+      customStyle: { barMaxWidth: 72 },
+      visual: { bar: { widthMode: 'fixed', maxWidth: 'auto', fixedWidth: 40 } },
+    },
+    expected: { widthMode: 'fixed', fixedWidth: 40, emittedWidth: 40 },
+  },
+  {
+    name: 'deprecated auto beats lower numeric',
+    viewConfig: {
+      analysisVisualDefaults: { bar: { maxWidth: 64 } },
+      customStyle: { barMaxWidth: 72 },
+      visual: { bar: { maxWidth: 'auto' } },
+    },
+    expected: { widthMode: 'auto', fixedWidth: undefined, emittedWidth: undefined },
+  },
+  {
+    name: 'deprecated auto preserves canonical memory',
+    viewConfig: {
+      customStyle: { barMaxWidth: 72 },
+      visual: { bar: { maxWidth: 'auto', fixedWidth: 40 } },
+    },
+    expected: { widthMode: 'auto', fixedWidth: 40, emittedWidth: undefined },
+  },
+  {
+    name: 'deprecated numeric beats lower legacy',
+    viewConfig: {
+      customStyle: { barMaxWidth: 32 },
+      visual: { bar: { maxWidth: 72 } },
+    },
+    expected: { widthMode: 'fixed', fixedWidth: 72, emittedWidth: 72 },
+  },
+  {
+    name: 'legacy fallback without higher signal',
+    viewConfig: { customStyle: { barMaxWidth: 72 } },
+    expected: { widthMode: 'fixed', fixedWidth: 72, emittedWidth: 72 },
+  },
+]) {
+  const precedenceSpec = runtime.migrateLegacyChartConfigToSpec({
+    chartId: `bar-width-precedence-${precedenceCase.name}`,
+    viewConfig: {
+      chartType: 'bar',
+      xField: ['月份'],
+      yFields: [{ field: '销售额', aggregation: 'SUM' }],
+      ...precedenceCase.viewConfig,
+    },
+    dataSource: { kind: 'analysis', analysisTableId: '20' },
+  });
+  assert.equal(precedenceSpec.visual.bar.widthMode, precedenceCase.expected.widthMode, precedenceCase.name);
+  assert.equal(precedenceSpec.visual.bar.fixedWidth, precedenceCase.expected.fixedWidth, precedenceCase.name);
+  const precedenceLegacyConfig = runtimeSpecToLegacyChartConfig(precedenceSpec);
+  assert.equal(precedenceLegacyConfig.barWidthMode, precedenceCase.expected.widthMode, precedenceCase.name);
+  assert.equal(
+    precedenceLegacyConfig.customStyle?.barMaxWidth,
+    precedenceCase.expected.emittedWidth,
+    precedenceCase.name,
+  );
+}
+const missingCanonicalModeGeometry = barGeometryModelFromVisual({ fixedWidth: 72 });
+const missingCanonicalModeAdapterConfig = runtimeSpecToLegacyChartConfig(missingCanonicalModeDirectSpec);
+assert.deepEqual(
+  {
+    schemaSource: missingCanonicalModeSchemaSpec.visual.bar.widthMode,
+    sharedHelper: missingCanonicalModeGeometry.widthMode,
+    runtimeAdapter: missingCanonicalModeAdapterConfig.barWidthMode,
+  },
+  { schemaSource: 'auto', sharedHelper: 'auto', runtimeAdapter: 'auto' },
+  'canonical widthMode 缺失时 schema SOURCE、编辑器 helper、runtime adapter 必须统一为 auto',
+);
+assert.equal(missingCanonicalModeSchemaSpec.visual.bar.fixedWidth, 72, 'schema auto 必须保留固定宽度记忆');
+assert.equal(missingCanonicalModeGeometry.fixedWidth, 72, '编辑器 auto 必须保留固定宽度记忆');
+assert.equal(
+  missingCanonicalModeAdapterConfig.customStyle?.barMaxWidth,
+  undefined,
+  'raw canonical missing mode 不得由 runtime adapter 发送记忆宽度',
+);
+const invalidCanonicalModeAdapterConfig = runtimeSpecToLegacyChartConfig(invalidCanonicalModeDirectSpec);
+assert.equal(invalidCanonicalModeAdapterConfig.barWidthMode, 'auto');
+assert.equal(invalidCanonicalModeAdapterConfig.customStyle?.barMaxWidth, undefined);
+
+const invalidFixedWidthSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'invalid-fixed-width',
+  viewConfig: {
+    chartType: 'bar',
+    visual: { bar: { widthMode: 'fixed', fixedWidth: Number.NaN } },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(invalidFixedWidthSpec.visual.bar.widthMode, 'fixed');
+assert.equal(invalidFixedWidthSpec.visual.bar.fixedWidth, 24);
+assert.equal(runtimeSpecToLegacyChartConfig(invalidFixedWidthSpec).customStyle.barMaxWidth, 24);
+
+const invalidCanonicalModeSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'invalid-canonical-width-mode',
+  viewConfig: {
+    chartType: 'bar',
+    visual: {
+      bar: {
+        categoryGapPercent: -10,
+        seriesGapPercent: 140,
+        widthMode: 'invalid',
+        fixedWidth: 72,
+      },
+    },
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(invalidCanonicalModeSpec.visual.bar.categoryGapPercent, 0);
+assert.equal(invalidCanonicalModeSpec.visual.bar.seriesGapPercent, 100);
+assert.equal(invalidCanonicalModeSpec.visual.bar.widthMode, 'auto');
+assert.equal(invalidCanonicalModeSpec.visual.bar.fixedWidth, 72, '自动模式必须保留固定宽度记忆值');
+const invalidCanonicalGeometryModel = barGeometryModelFromVisual({
+  categoryGapPercent: -10,
+  seriesGapPercent: 140,
+  widthMode: 'invalid',
+  fixedWidth: 72,
+});
+assert.equal(
+  invalidCanonicalGeometryModel.widthMode,
+  invalidCanonicalModeSpec.visual.bar.widthMode,
+  'schema 与共享表单入口必须把非法 canonical widthMode 统一归一为 auto',
+);
+assert.equal(invalidCanonicalGeometryModel.fixedWidth, 72, 'auto 必须跨入口保留固定宽度记忆值');
+assert.equal(
+  barGeometryModelFromVisual({ fixedWidth: 72 }).widthMode,
+  'auto',
+  '缺失 canonical widthMode 不得仅因记忆宽度存在而切换为 fixed',
+);
+assert.equal(
+  runtimeSpecToLegacyChartConfig(invalidCanonicalModeSpec).customStyle?.barMaxWidth,
+  undefined,
+  '自动模式保留的记忆宽度不得发送给 ECharts 兼容配置',
+);
 
 assert.deepEqual(
   mergeChartVisual(
     {
       label: { visible: true, position: 'inside' },
-      bar: { radius: 8, maxWidth: 72, fillMode: 'gradient' },
+      bar: { radius: 8, widthMode: 'fixed', fixedWidth: 72, fillMode: 'gradient' },
     },
     {
       label: { visible: false },
-      bar: { gapPercent: 12, categoryGapPercent: 8 },
+      bar: { seriesGapPercent: 12, categoryGapPercent: 8 },
     },
   ),
   {
     label: { visible: false, position: 'inside' },
     bar: {
       radius: 8,
-      maxWidth: 72,
+      widthMode: 'fixed',
+      fixedWidth: 72,
       fillMode: 'gradient',
-      gapPercent: 12,
+      seriesGapPercent: 12,
       categoryGapPercent: 8,
     },
   },
   '视觉覆盖必须逐个嵌套域深合并，后层局部 bar 不能清空前层样式',
 );
+const mixedLegacyCanonicalBar = mergeChartVisual(
+  {
+    bar: barVisualOverridesFromViewConfig({
+      customStyle: { barRadius: 6, barFillMode: 'glass' },
+    }),
+  },
+  { bar: { seriesGapPercent: 12 } },
+).bar;
+assert.deepEqual(
+  mergeBarVisualGeometry(
+    mixedLegacyCanonicalBar,
+    barGeometryModelFromVisual(mixedLegacyCanonicalBar),
+  ),
+  {
+    radius: 6,
+    fillMode: 'glass',
+    categoryGapPercent: 20,
+    seriesGapPercent: 12,
+    widthMode: 'auto',
+    fixedWidth: 24,
+  },
+  '混合 legacy 样式与局部 canonical 几何重建后必须保留 radius/fillMode',
+);
 for (const emptyWidth of [undefined, null, '', ' ', 'bad', Number.POSITIVE_INFINITY]) {
   assert.equal(optionalBarMaxWidth(emptyWidth), undefined);
-  assert.equal(resolveBarWidthMode(undefined, emptyWidth), 'auto');
 }
 assert.equal(optionalBarMaxWidth('24'), 24);
-assert.equal(resolveBarWidthMode(undefined, '24'), 'fixed');
-assert.equal(resolveBarWidthMode('auto', '24'), 'auto');
+assert.equal(resolveBarWidthMode(undefined), 'auto');
+assert.equal(resolveBarWidthMode('auto'), 'auto');
+assert.equal(resolveBarWidthMode('fixed'), 'fixed');
 assert.equal(barVisualOverridesFromViewConfig({}), undefined);
 const emptyBarOverrides = barVisualOverridesFromViewConfig({});
 assert.equal(
@@ -130,15 +555,16 @@ assert.deepEqual(
   }),
   {
     radius: 6,
-    maxWidth: 72,
-    gapPercent: 12,
+    widthMode: 'fixed',
+    fixedWidth: 72,
+    seriesGapPercent: 12,
     categoryGapPercent: 8,
     fillMode: 'glass',
   },
 );
 assert.deepEqual(
   barVisualOverridesFromViewConfig({ barWidthMode: 'auto' }),
-  { maxWidth: 'auto' },
+  { widthMode: 'auto' },
 );
 
 for (const [value, expected] of [
@@ -202,7 +628,7 @@ const ratioLegacyConfig = runtimeSpecToLegacyChartConfig(ratioSpec);
 assert.equal(ratioLegacyConfig.xAxisName, '店铺');
 assert.equal(ratioLegacyConfig.leftYAxisName, '销售额（元）');
 assert.equal(ratioLegacyConfig.rightYAxisName, '完成率（%）');
-assert.equal(ratioSpec.visual.bar.maxWidth, 'auto', '未配置柱宽时 ChartSpec 必须明确使用自动模式');
+assert.equal(ratioSpec.visual.bar.widthMode, 'auto', '未配置柱宽时 ChartSpec 必须明确使用自动模式');
 assert.equal(ratioLegacyConfig.barWidthMode, 'auto', '缺省 ChartSpec 回写后仍必须是自动柱宽');
 
 const migratedBarGeometrySpec = runtime.migrateLegacyChartConfigToSpec({
@@ -218,9 +644,10 @@ const migratedBarGeometrySpec = runtime.migrateLegacyChartConfigToSpec({
   },
   dataSource: { kind: 'analysis', analysisTableId: '20' },
 });
-assert.equal(migratedBarGeometrySpec.visual.bar.gapPercent, 12);
+assert.equal(migratedBarGeometrySpec.visual.bar.seriesGapPercent, 12);
 assert.equal(migratedBarGeometrySpec.visual.bar.categoryGapPercent, 8);
-assert.equal(migratedBarGeometrySpec.visual.bar.maxWidth, 72);
+assert.equal(migratedBarGeometrySpec.visual.bar.widthMode, 'fixed');
+assert.equal(migratedBarGeometrySpec.visual.bar.fixedWidth, 72);
 
 const legacyBarGeometryConfig = runtimeSpecToLegacyChartConfig({
   ...migratedBarGeometrySpec,
@@ -228,8 +655,9 @@ const legacyBarGeometryConfig = runtimeSpecToLegacyChartConfig({
     ...migratedBarGeometrySpec.visual,
     bar: {
       radius: 6,
-      maxWidth: 72,
-      gapPercent: 12,
+      widthMode: 'fixed',
+      fixedWidth: 72,
+      seriesGapPercent: 12,
       categoryGapPercent: 8,
       fillMode: 'glass',
     },
@@ -246,7 +674,7 @@ const automaticBarGeometryConfig = runtimeSpecToLegacyChartConfig({
   ...migratedBarGeometrySpec,
   visual: {
     ...migratedBarGeometrySpec.visual,
-    bar: { ...migratedBarGeometrySpec.visual.bar, maxWidth: 'auto' },
+    bar: { ...migratedBarGeometrySpec.visual.bar, widthMode: 'auto' },
   },
 });
 assert.equal(automaticBarGeometryConfig.barWidthMode, 'auto');
@@ -267,7 +695,7 @@ for (const [barGap, categoryGap, expectedGap, expectedCategoryGap] of [
     },
     dataSource: { kind: 'analysis', analysisTableId: '20' },
   });
-  assert.equal(boundarySpec.visual.bar.gapPercent, expectedGap);
+  assert.equal(boundarySpec.visual.bar.seriesGapPercent, expectedGap);
   assert.equal(boundarySpec.visual.bar.categoryGapPercent, expectedCategoryGap);
 }
 
@@ -283,9 +711,10 @@ const invalidBarGeometrySpec = runtime.migrateLegacyChartConfigToSpec({
   },
   dataSource: { kind: 'analysis', analysisTableId: '20' },
 });
-assert.equal(invalidBarGeometrySpec.visual.bar.gapPercent, undefined);
+assert.equal(invalidBarGeometrySpec.visual.bar.seriesGapPercent, undefined);
 assert.equal(invalidBarGeometrySpec.visual.bar.categoryGapPercent, undefined);
-assert.equal(invalidBarGeometrySpec.visual.bar.maxWidth, undefined);
+assert.equal(invalidBarGeometrySpec.visual.bar.fixedWidth, undefined);
+assert.equal(invalidBarGeometrySpec.visual.bar.widthMode, 'auto');
 assert.doesNotMatch(JSON.stringify(invalidBarGeometrySpec), /Infinity|NaN/);
 
 for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
@@ -300,7 +729,7 @@ for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
     },
     dataSource: { kind: 'analysis', analysisTableId: '20' },
   });
-  assert.equal(emptyPercentSpec.visual.bar.gapPercent, undefined);
+  assert.equal(emptyPercentSpec.visual.bar.seriesGapPercent, undefined);
   assert.equal(emptyPercentSpec.visual.bar.categoryGapPercent, undefined);
 }
 
@@ -310,22 +739,23 @@ const clampedLegacyGeometry = runtimeSpecToLegacyChartConfig({
     ...migratedBarGeometrySpec.visual,
     bar: {
       ...migratedBarGeometrySpec.visual.bar,
-      gapPercent: -25,
+      seriesGapPercent: -25,
       categoryGapPercent: 120,
-      maxWidth: Number.POSITIVE_INFINITY,
+      widthMode: 'fixed',
+      fixedWidth: Number.POSITIVE_INFINITY,
     },
   },
 });
 assert.equal(clampedLegacyGeometry.barGap, '0%');
 assert.equal(clampedLegacyGeometry.barCategoryGap, '80%');
-assert.equal(clampedLegacyGeometry.customStyle?.barMaxWidth, undefined);
+assert.equal(clampedLegacyGeometry.customStyle?.barMaxWidth, 24);
 assert.doesNotMatch(JSON.stringify(clampedLegacyGeometry), /Infinity|NaN/);
 
 const blankLegacyGeometry = runtimeSpecToLegacyChartConfig({
   ...migratedBarGeometrySpec,
   visual: {
     ...migratedBarGeometrySpec.visual,
-    bar: { gapPercent: null, categoryGapPercent: '', maxWidth: null },
+    bar: { seriesGapPercent: null, categoryGapPercent: '', widthMode: 'auto', fixedWidth: null },
   },
 });
 assert.equal(blankLegacyGeometry.barGap, undefined);
@@ -729,6 +1159,46 @@ const runtimeOptionInput = {
   container: { width: 520, height: 300, role: 'panel', density: 'normal' },
 };
 
+for (const [modeName, modeSpec] of [
+  ['missing', missingCanonicalModeDirectSpec],
+  ['invalid', invalidCanonicalModeDirectSpec],
+  ['explicit auto legacy', explicitAutoLegacyWidthSpec],
+  ['mixed deprecated auto schema SOURCE', mixedDeprecatedAutoSchemaSpec],
+  ['mixed deprecated auto schema JSON roundtrip', mixedDeprecatedAutoSchemaRoundtrippedSpec],
+  ['mixed deprecated auto raw adapter', mixedDeprecatedAutoDirectSpec],
+  ['mixed deprecated auto raw JSON roundtrip', mixedDeprecatedAutoRoundtrippedSpec],
+]) {
+  const modeOption = buildRuntimeChartOption({
+    spec: modeSpec,
+    result: runtime.buildChartDataResult(modeSpec, [{ 月份: '7月', 销售额: 1280 }]),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 960, height: 420, role: 'panel', density: 'normal' },
+  });
+  assert.equal(modeOption.series[0].barWidth, undefined, `${modeName} mode 不得发送 barWidth`);
+  assert.equal(modeOption.series[0].barMaxWidth, undefined, `${modeName} mode 不得发送 barMaxWidth`);
+}
+const explicitFixedModeOption = buildRuntimeChartOption({
+  spec: canonicalBarGeometrySpec,
+  result: runtime.buildChartDataResult(canonicalBarGeometrySpec, [{ 月份: '7月', 销售额: 1280 }]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 960, height: 420, role: 'panel', density: 'normal' },
+});
+assert.equal(explicitFixedModeOption.series[0].barWidth, undefined);
+assert.equal(explicitFixedModeOption.series[0].barMaxWidth, 72, '显式 fixed 仍必须发送规范固定宽度');
+for (const [sourceName, sourceSpec] of [
+  ['legacy raw', legacyMaxWidthDirectSpec],
+  ['legacy JSON roundtrip', legacyMaxWidthRoundtrippedSpec],
+]) {
+  const legacyWidthOption = buildRuntimeChartOption({
+    spec: sourceSpec,
+    result: runtime.buildChartDataResult(sourceSpec, [{ 月份: '7月', 销售额: 1280 }]),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 960, height: 420, role: 'panel', density: 'normal' },
+  });
+  assert.equal(legacyWidthOption.series[0].barWidth, undefined);
+  assert.equal(legacyWidthOption.series[0].barMaxWidth, 72, `${sourceName} 必须把 maxWidth 发送为固定宽度`);
+}
+
 function stableOptionProjection(value) {
   if (typeof value === 'function') return `[Function:${value.name || 'anonymous'}]`;
   if (Array.isArray(value)) return value.map(stableOptionProjection);
@@ -752,10 +1222,11 @@ assert.deepEqual(
   runtimeOption.series[0].itemStyle.color.colorStops.map((stop) => stop.color),
   ['#35D0C3', '#176C69'],
 );
+assert.equal(runtimeOption.series[0].barWidth, undefined);
 assert.equal(
-  runtimeOption.series[0].barMaxWidth > sharedRuntimeTokens.chart.bar.maxWidth,
-  true,
-  '缺省自动柱宽不得继续被主题 token 的固定 maxWidth 卡住',
+  runtimeOption.series[0].barMaxWidth,
+  undefined,
+  '缺省自动柱宽不得向 ECharts 发送会抵消动态间距的固定 maxWidth',
 );
 
 const invalidRatioRuntimeOption = buildRuntimeChartOption({
@@ -858,26 +1329,116 @@ assert.deepEqual(typedVisualSpec.visual.axis, {
 });
 assert.equal(typedVisualSpec.visual.bar.radius, 8);
 assert.equal(typedVisualSpec.visual.line.smooth, true);
-assert.equal(typedVisualSpec.visual.themeRole, 'panel');
+assert.equal(Object.hasOwn(typedVisualSpec.visual, 'themeRole'), false,
+  '新迁移 ChartSpec 不得默认写入 panel 主题角色');
 assert.equal(typedVisualSpec.visual.showLabel, true, '旧版 showLabel 仍需保留，避免现有渲染链断裂');
 
-const [chartAttrSource, chartComponentSource] = await Promise.all([
+const [chartAttrSource, chartComponentSource, barGeometryControlsSource] = await Promise.all([
   readFile('apps/admin/src/editor-components/chart/Attr.vue', 'utf8'),
   readFile('apps/admin/src/editor-components/chart/Component.vue', 'utf8'),
+  readFile('apps/admin/src/components/chart/ChartBarGeometryControls.vue', 'utf8'),
 ]);
-assert.match(chartAttrSource, /类目组间距/);
-assert.match(chartAttrSource, /组内系列间距/);
-assert.match(chartAttrSource, /柱宽模式/);
-assert.match(chartAttrSource, /value:\s*["']auto["'][\s\S]*label:\s*["']自动["']/);
-assert.match(chartAttrSource, /value:\s*["']fixed["'][\s\S]*label:\s*["']固定["']/);
-assert.match(chartAttrSource, /barWidthMode\s*===\s*["']fixed["']/);
-assert.match(chartAttrSource, /:min=["']0["'][^>]*:max=["']100["'][^>]*@change=["']setBarGapPercent["']/);
-assert.match(chartAttrSource, /:min=["']0["'][^>]*:max=["']80["'][^>]*@change=["']setBarCategoryGapPercent["']/);
-assert.match(chartAttrSource, /:min=["']8["'][^>]*:max=["']96["'][^>]*addon-after=["']px["']/);
-assert.doesNotMatch(chartAttrSource, /@change=["']setBarGapPercent["'][\s\S]{0,160}:min=["']-100["']/);
+assert.match(chartAttrSource, /<ChartBarGeometryControls\s+v-model="barGeometryModel"\s+:bar-series-count="barSeriesCount"/);
+assert.doesNotMatch(chartAttrSource, /function setPercentConfig|function setBarGapPercent|function setBarCategoryGapPercent/);
+assert.doesNotMatch(
+  chartAttrSource,
+  /vcAny\.barGap\s*=|vcAny\.barCategoryGap\s*=|vcAny\.barWidthMode\s*=/,
+  '看板端不得在链接分析图表时重新生成 legacy 柱形几何字段',
+);
+assert.match(
+  chartAttrSource,
+  /vcAny\.analysisVisualDefaults\s*=\s*normalized\.visual/,
+  '看板端链接分析图表时必须把来源 visual 持久化到 analysisVisualDefaults',
+);
+assert.doesNotMatch(
+  chartAttrSource,
+  /bar:\s*normalized\.visual\.bar/,
+  '看板端不得把来源 bar 默认值复制到 dashboard override',
+);
+assert.match(
+  chartAttrSource,
+  /normalizeAnalysisChartConfig[\s\S]*mergeChartVisual\([\s\S]*analysisVisualDefaults[\s\S]*savedVisual[\s\S]*mergeBarVisualGeometry/,
+  '看板端必须先合并分析默认值和局部 visual，再结构保留式覆盖几何字段',
+);
+assert.match(
+  chartAttrSource,
+  /const barGeometryModel = computed\([\s\S]*resolveDashboardBarGeometryModel[\s\S]*mergeDashboardBarGeometryOverride/,
+  '看板端共享控件必须从来源与 override 解析显示值，并只写几何 override',
+);
+const inheritedGeometryViewConfig = JSON.parse(JSON.stringify({
+  analysisVisualDefaults: {
+    bar: {
+      categoryGapPercent: 60,
+      seriesGapPercent: 80,
+      widthMode: 'fixed',
+      fixedWidth: 72,
+      radius: 6,
+      fillMode: 'glass',
+    },
+  },
+  dashboardOverrides: {},
+}));
+const inheritedGeometryBeforeRead = JSON.stringify(inheritedGeometryViewConfig);
+assert.deepEqual(
+  resolveDashboardBarGeometryModel(inheritedGeometryViewConfig),
+  { categoryGapPercent: 60, seriesGapPercent: 80, widthMode: 'fixed', fixedWidth: 72 },
+  '无 bar override 时，Attr 必须显示分析来源的 canonical 几何',
+);
+assert.equal(
+  JSON.stringify(inheritedGeometryViewConfig),
+  inheritedGeometryBeforeRead,
+  '读取来源几何不得创建或修改 dashboardOverrides.visual.bar',
+);
+const geometryOverrideVisual = mergeDashboardBarGeometryOverride(
+  inheritedGeometryViewConfig,
+  { seriesGapPercent: 30 },
+);
+assert.deepEqual(geometryOverrideVisual, {
+  bar: {
+    categoryGapPercent: 60,
+    seriesGapPercent: 30,
+    widthMode: 'fixed',
+    fixedWidth: 72,
+  },
+});
+const effectiveVisualAfterGeometryEdit = resolveDashboardChartVisual({
+  ...inheritedGeometryViewConfig,
+  dashboardOverrides: { visual: geometryOverrideVisual },
+});
+assert.deepEqual(effectiveVisualAfterGeometryEdit.bar, {
+  categoryGapPercent: 60,
+  seriesGapPercent: 30,
+  widthMode: 'fixed',
+  fixedWidth: 72,
+  radius: 6,
+  fillMode: 'glass',
+}, '来源非几何样式必须通过有效 visual 合并保留，且不得被复制进 override');
+const existingNonGeometryOverride = mergeDashboardBarGeometryOverride({
+  ...inheritedGeometryViewConfig,
+  dashboardOverrides: {
+    visual: {
+      label: { visible: false },
+      bar: { radius: 3, fillMode: 'solid' },
+    },
+  },
+}, { categoryGapPercent: 40 });
+assert.equal(existingNonGeometryOverride.label.visible, false);
+assert.equal(existingNonGeometryOverride.bar.radius, 3);
+assert.equal(existingNonGeometryOverride.bar.fillMode, 'solid');
+assert.match(barGeometryControlsSource, /类目组间距/);
+assert.match(barGeometryControlsSource, /组内系列间距/);
+assert.match(barGeometryControlsSource, /柱宽模式/);
+assert.match(barGeometryControlsSource, /value:\s*["']auto["'][\s\S]*label:\s*["']自动["']/);
+assert.match(barGeometryControlsSource, /value:\s*["']fixed["'][\s\S]*label:\s*["']固定["']/);
+assert.match(barGeometryControlsSource, /normalizedModel\.widthMode\s*===\s*["']auto["']/);
+assert.match(barGeometryControlsSource, /normalizedModel\.widthMode\s*===\s*["']fixed["']/);
+assert.match(barGeometryControlsSource, /normalizedBarSeriesCount\s*>\s*1/);
+assert.match(barGeometryControlsSource, /:min=["']0["'][^>]*:max=["']100["']/);
+assert.match(barGeometryControlsSource, /:min=["']0["'][^>]*:max=["']80["']/);
+assert.match(barGeometryControlsSource, /:min=["']8["'][^>]*:max=["']96["'][^>]*addon-after=["']px["']/);
 assert.match(chartComponentSource, /mergeChartVisual/);
 assert.match(chartComponentSource, /barVisualOverridesFromViewConfig/);
-assert.match(chartAttrSource, /optionalPercentNumber/);
+assert.match(chartAttrSource, /barGeometryModelFromVisual/);
 
 const nestedVisualOnlySpec = {
   ...typedVisualSpec,
@@ -988,3 +1549,237 @@ const invalidGauge = runtime.migrateLegacyChartConfigToSpec({
 const invalidGaugeValidation = runtime.validateChartSpec(invalidGauge);
 assert.equal(invalidGaugeValidation.state, 'invalid-config');
 assert.match(invalidGaugeValidation.diagnostics[0].message, /当前值|value/i);
+
+const migratedBubbleSizeSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'bubble-size-migration',
+  viewConfig: {
+    chartType: 'bubble',
+    xField: ['投入'],
+    yFields: [
+      { id: 'sales', field: '销售额', aggregation: 'SUM', displayName: '销售额' },
+      { id: 'margin', field: '利润率', aggregation: 'AVG', displayName: '利润率' },
+      { id: 'orders', field: '订单量', aggregation: 'SUM', displayName: '订单量' },
+    ],
+    bubbleSizeField: '订单量',
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(migratedBubbleSizeSpec.encodings.size, '订单量',
+  'legacy bubbleSizeField 必须映射到正式规范 measure id');
+const migratedBubbleLegacy = runtimeSpecToLegacyChartConfig(migratedBubbleSizeSpec);
+assert.equal(migratedBubbleLegacy.bubbleSizeField, '订单量',
+  '正式 encodings.size 必须投影回共享 runtime adapter');
+assert.deepEqual(migratedBubbleLegacy.yFields.map((measure) => measure.field), ['销售额', '利润率', '订单量'],
+  'runtime adapter 必须携带显式 size measure，供图表层解析但不丢失 Y series');
+const migratedBubbleOption = buildRuntimeChartOption({
+  spec: migratedBubbleSizeSpec,
+  result: runtime.buildChartDataResult(migratedBubbleSizeSpec, [
+    { 投入: 10, 销售额: 120, 利润率: 0.2, 订单量: 30 },
+    { 投入: 20, 销售额: 180, 利润率: 0.3, 订单量: 50 },
+  ]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+assert.deepEqual(migratedBubbleOption.series.map((series) => series.name), ['销售额', '利润率'],
+  '正式 size measure 必须端到端供所有 bubble series 使用但自身不成为 series');
+assert.equal(migratedBubbleOption.series.every((series) => series.data[0][2] === 30), true);
+
+const orthogonalBubbleSpec = {
+  ...migratedBubbleSizeSpec,
+  id: 'bubble-orthogonal-channel-precedence',
+  measures: [
+    { id: 'a', kind: 'value', field: '指标A', aggregation: 'SUM', displayName: 'A' },
+    { id: 'b', kind: 'value', field: '指标B', aggregation: 'SUM', displayName: 'B' },
+    { id: 's', kind: 'value', field: '气泡大小', aggregation: 'SUM', displayName: 'S' },
+  ],
+  encodings: { x: ['投入'], y: ['a', 'b'], bar: ['a', 'b'], size: 's' },
+};
+const bubbleChannelRows = [
+  { 投入: 10, 指标A: 120, 指标B: 45, 气泡大小: 30 },
+  { 投入: 20, 指标A: 180, 指标B: 62, 气泡大小: 50 },
+];
+function bubbleChannelOutcome(spec) {
+  const validation = runtime.validateChartSpec(spec);
+  const option = buildRuntimeChartOption({
+    spec,
+    result: runtime.buildChartDataResult(spec, bubbleChannelRows),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+  });
+  return {
+    validation: validation.state,
+    series: option.series.map((series) => series.name),
+    symbolSizeTypes: option.series.map((series) => typeof series.symbolSize),
+    sizeValues: option.series.map((series) => series.data.map((item) => item[2])),
+  };
+}
+const orthogonalBubbleOutcome = bubbleChannelOutcome(orthogonalBubbleSpec);
+const sizeAlsoInChannelsOutcome = bubbleChannelOutcome({
+  ...orthogonalBubbleSpec,
+  id: 'bubble-size-also-in-y-bar',
+  encodings: { x: ['投入'], y: ['a', 'b', 's'], bar: ['a', 'b', 's'], size: 's' },
+});
+assert.deepEqual({ orthogonalBubbleOutcome, sizeAlsoInChannelsOutcome }, {
+  orthogonalBubbleOutcome: {
+    validation: 'valid',
+    series: ['A', 'B'],
+    symbolSizeTypes: ['function', 'function'],
+    sizeValues: [[30, 50], [30, 50]],
+  },
+  sizeAlsoInChannelsOutcome: {
+    validation: 'valid',
+    series: ['A', 'B'],
+    symbolSizeTypes: ['function', 'function'],
+    sizeValues: [[30, 50], [30, 50]],
+  },
+}, 'bubble 必须以 y 为业务 series universe，并把 size 作为独立正交 encoding');
+
+const emptyBubbleSizeOutcomes = [];
+for (const [label, rawSize] of [['empty', ''], ['blank', '   ']]) {
+  const migrated = runtime.migrateLegacyChartConfigToSpec({
+    chartId: `bubble-size-${label}`,
+    viewConfig: {
+      chartType: 'bubble',
+      xField: ['投入'],
+      yFields: [
+        { id: 'sales', field: '销售额', aggregation: 'SUM', displayName: '销售额' },
+        { id: 'margin', field: '利润率', aggregation: 'AVG', displayName: '利润率' },
+      ],
+      bubbleSizeField: rawSize,
+    },
+    dataSource: { kind: 'analysis', analysisTableId: '20' },
+  });
+  const validation = runtime.validateChartSpec(migrated);
+  const diagnostic = validation.diagnostics.find((item) => (
+    item.code === 'ENCODING_MEASURE_MISSING' && item.field === 'encodings.size'
+  ));
+  const option = buildRuntimeChartOption({
+    spec: migrated,
+    result: runtime.buildChartDataResult(migrated, [
+      { 投入: 10, 销售额: 120, 利润率: 0.2 },
+      { 投入: 20, 销售额: 180, 利润率: 0.3 },
+    ]),
+    renderTokens: sharedRuntimeTokens,
+    container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+  });
+  emptyBubbleSizeOutcomes.push({
+    label,
+    hasOwnSize: Object.hasOwn(migrated.encodings, 'size'),
+    size: migrated.encodings.size,
+    validation: validation.state,
+    diagnostic: diagnostic ? { code: diagnostic.code, field: diagnostic.field } : null,
+    series: option.series.map((series) => series.name),
+    numericSymbolSize: option.series.every((series) => typeof series.symbolSize === 'number'),
+  });
+}
+assert.deepEqual(emptyBubbleSizeOutcomes, [
+  {
+    label: 'empty', hasOwnSize: true, size: '', validation: 'invalid-config',
+    diagnostic: { code: 'ENCODING_MEASURE_MISSING', field: 'encodings.size' },
+    series: ['销售额', '利润率'], numericSymbolSize: true,
+  },
+  {
+    label: 'blank', hasOwnSize: true, size: '', validation: 'invalid-config',
+    diagnostic: { code: 'ENCODING_MEASURE_MISSING', field: 'encodings.size' },
+    series: ['销售额', '利润率'], numericSymbolSize: true,
+  },
+], '显式空/空白 size 必须保留 presence、输出一致诊断，并防御性保留全部 Y series');
+
+const absentBubbleSizeSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'bubble-size-absent',
+  viewConfig: {
+    chartType: 'bubble',
+    xField: ['投入'],
+    yFields: [
+      { id: 'sales', field: '销售额', aggregation: 'SUM', displayName: '销售额' },
+      { id: 'margin', field: '利润率', aggregation: 'AVG', displayName: '利润率' },
+    ],
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+assert.equal(Object.hasOwn(absentBubbleSizeSpec.encodings, 'size'), false);
+const absentBubbleSizeOption = buildRuntimeChartOption({
+  spec: absentBubbleSizeSpec,
+  result: runtime.buildChartDataResult(absentBubbleSizeSpec, [
+    { 投入: 10, 销售额: 120, 利润率: 0.2 },
+  ]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+assert.deepEqual(absentBubbleSizeOption.series.map((series) => series.name), ['销售额'],
+  '只有 size 属性完全缺失时才兼容使用第二个 Y 作为 legacy bubble size');
+assert.equal(absentBubbleSizeOption.series[0].data[0][2], 0.2);
+
+const explicitMissingSizeSpec = {
+  ...migratedBubbleSizeSpec,
+  id: 'bubble-size-missing',
+  measures: migratedBubbleSizeSpec.measures.slice(0, 2),
+  encodings: {
+    ...migratedBubbleSizeSpec.encodings,
+    y: migratedBubbleSizeSpec.measures.slice(0, 2).map((measure) => measure.id),
+    size: 'missing-size',
+  },
+};
+const explicitMissingSizeValidation = runtime.validateChartSpec(explicitMissingSizeSpec);
+assert.equal(explicitMissingSizeValidation.state, 'invalid-config');
+assert.equal(
+  explicitMissingSizeValidation.diagnostics.some((item) => item.code === 'ENCODING_MEASURE_MISSING' && item.field === 'missing-size'),
+  true,
+  '显式 size 引用不存在时必须诊断 invalid-config',
+);
+const explicitMissingSizeOption = buildRuntimeChartOption({
+  spec: explicitMissingSizeSpec,
+  result: runtime.buildChartDataResult(explicitMissingSizeSpec, [
+    { 投入: 10, 销售额: 120, 利润率: 0.2 },
+    { 投入: 20, 销售额: 180, 利润率: 0.3 },
+  ]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+assert.deepEqual(explicitMissingSizeOption.series.map((series) => series.name), ['销售额', '利润率'],
+  '显式 missing size 不得 fallback 吞掉第二个 Y，所有 Y 必须继续成为 series');
+assert.equal(explicitMissingSizeOption.series.every((series) => typeof series.symbolSize === 'number'), true,
+  '显式 missing size 必须使用确定的默认 symbolSize');
+
+const duplicateMeasureSpec = {
+  ...migratedBubbleSizeSpec,
+  id: 'duplicate-measure-id',
+  chartType: 'scatter',
+  dimensions: [{ id: 'x', field: '投入' }],
+  measures: [
+    { id: 'same', kind: 'value', field: '销售额', aggregation: 'SUM', displayName: 'A' },
+    { id: 'same', kind: 'value', field: '利润率', aggregation: 'AVG', displayName: 'B' },
+  ],
+  encodings: { x: ['x'], y: ['same', 'same'] },
+};
+const duplicateValidation = runtime.validateChartSpec(duplicateMeasureSpec);
+assert.equal(duplicateValidation.state, 'invalid-config');
+assert.equal(duplicateValidation.diagnostics.some((item) => item.code === 'MEASURE_ID_DUPLICATE'), true,
+  '重复 measure id 必须有明确诊断，同时兼容旧快照继续投影');
+const duplicateLegacy = runtimeSpecToLegacyChartConfig(duplicateMeasureSpec);
+assert.deepEqual(duplicateLegacy.yFields.map((measure) => measure.field), ['销售额', '利润率'],
+  "encodings ['same','same'] 必须从同 id 队列依次消费 A/B，不能被 Map 静默覆盖");
+const duplicateRows = [
+  { 投入: 10, 销售额: 120, 利润率: 0.2 },
+  { 投入: 20, 销售额: 180, 利润率: 0.3 },
+];
+const duplicateOption = buildRuntimeChartOption({
+  spec: duplicateMeasureSpec,
+  result: runtime.buildChartDataResult(duplicateMeasureSpec, duplicateRows),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+const reorderedDuplicateSpec = {
+  ...duplicateMeasureSpec,
+  id: 'duplicate-measure-id-reordered',
+  measures: [...duplicateMeasureSpec.measures].reverse(),
+};
+const reorderedDuplicateOption = buildRuntimeChartOption({
+  spec: reorderedDuplicateSpec,
+  result: runtime.buildChartDataResult(reorderedDuplicateSpec, duplicateRows),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 480, height: 280, role: 'panel', density: 'normal' },
+});
+const idsByName = (option) => Object.fromEntries(option.series.map((series) => [series.name, series.id]));
+assert.deepEqual(idsByName(reorderedDuplicateOption), idsByName(duplicateOption),
+  '重复 business id 的 series fallback 必须结合 field/occurrence，measure 重排后仍绑定同一业务字段');

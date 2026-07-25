@@ -9,6 +9,7 @@ import {
 function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
   if (measure.kind === 'ratio') {
     return {
+      id: measure.id,
       field: measure.id,
       displayName: measure.displayName,
       aggregation: 'RATIO',
@@ -26,6 +27,7 @@ function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
     };
   }
   return {
+    id: measure.id,
     field: measure.field,
     displayName: measure.displayName,
     aggregation: measure.aggregation,
@@ -39,11 +41,19 @@ function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
 
 function measuresForIds(
   ids: string[] | undefined,
-  measuresById: Map<string, LegacyChartMeasure>,
+  measures: LegacyChartMeasure[],
 ): LegacyChartMeasure[] {
   if (!ids) return [];
+  const measuresById = new Map<string, LegacyChartMeasure[]>();
+  for (const measure of measures) {
+    const id = String(measure.id || '').trim();
+    if (!id) continue;
+    const queue = measuresById.get(id) || [];
+    queue.push(measure);
+    measuresById.set(id, queue);
+  }
   return ids
-    .map((id) => measuresById.get(id))
+    .map((id) => measuresById.get(id)?.shift())
     .filter((measure): measure is LegacyChartMeasure => Boolean(measure));
 }
 
@@ -143,9 +153,7 @@ function withPersistentSelection(
 }
 
 export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfigLike {
-  const measuresById = new Map(
-    spec.measures.map((measure) => [measure.id, legacyMeasure(measure)] as const),
-  );
+  const legacyMeasures = spec.measures.map(legacyMeasure);
   const allMeasureIds = spec.measures.map((measure) => measure.id);
   const encodedYIds = spec.encodings.y?.length ? spec.encodings.y : allMeasureIds;
   let yIds = encodedYIds;
@@ -159,17 +167,40 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     yIds = [spec.encodings.value];
   }
   const visual = spec.visual || {};
+  const hasExplicitSizeEncoding = Object.prototype.hasOwnProperty.call(spec.encodings, 'size');
+  const explicitSizeId = hasExplicitSizeEncoding ? String(spec.encodings.size || '').trim() : '';
+  const yFields = measuresForIds(yIds, legacyMeasures);
+  const explicitSizeMeasure = explicitSizeId
+    ? measuresForIds([explicitSizeId], legacyMeasures)[0]
+    : undefined;
+  if (explicitSizeMeasure && !yFields.includes(explicitSizeMeasure)) yFields.push(explicitSizeMeasure);
   const visualCustomStyle: Record<string, unknown> = {};
   const barRadius = clampedFiniteNumber(visual.bar?.radius, 0, Number.MAX_SAFE_INTEGER);
   if (barRadius !== undefined) visualCustomStyle.barRadius = barRadius;
-  const barMaxWidth = visual.bar?.maxWidth === 'auto'
+  const hasDeprecatedMaxWidth = Object.prototype.hasOwnProperty.call(visual.bar || {}, 'maxWidth');
+  const hasDeprecatedAuto = hasDeprecatedMaxWidth
+    && String(visual.bar?.maxWidth ?? '').trim().toLowerCase() === 'auto';
+  const legacyBarMaxWidth = hasDeprecatedAuto
     ? undefined
     : clampedFiniteNumber(visual.bar?.maxWidth, 8, 96);
-  if (barMaxWidth !== undefined) visualCustomStyle.barMaxWidth = barMaxWidth;
+  const configuredFixedWidth = clampedFiniteNumber(
+    visual.bar?.fixedWidth ?? legacyBarMaxWidth,
+    8,
+    96,
+  );
+  const hasWidthMode = Object.prototype.hasOwnProperty.call(visual.bar || {}, 'widthMode');
+  const barWidthMode = hasWidthMode
+    ? visual.bar?.widthMode === 'fixed' ? 'fixed' : 'auto'
+    : hasDeprecatedAuto
+      ? 'auto'
+      : legacyBarMaxWidth !== undefined ? 'fixed' : 'auto';
+  const fixedWidth = barWidthMode === 'fixed' ? configuredFixedWidth ?? 24 : undefined;
+  if (fixedWidth !== undefined) {
+    visualCustomStyle.barMaxWidth = fixedWidth;
+  }
   if (visual.bar?.fillMode === 'solid' || visual.bar?.fillMode === 'gradient' || visual.bar?.fillMode === 'glass') {
     visualCustomStyle.barFillMode = visual.bar.fillMode;
   }
-  const barWidthMode = barMaxWidth !== undefined ? 'fixed' : 'auto';
   const nestedLabelVisibility = visual.label?.visible;
   const showLabel = resolveChartLabelVisibility(
     nestedLabelVisibility === undefined ? visual.showLabel : nestedLabelVisibility,
@@ -181,12 +212,13 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
     chartType: spec.chartType,
     title: spec.title,
     xField: spec.dimensions.map((dimension) => dimension.field),
-    yFields: measuresForIds(yIds, measuresById),
-    barMeasures: measuresForIds(spec.encodings.bar, measuresById),
-    lineMeasures: measuresForIds(spec.encodings.line, measuresById),
+    yFields,
+    barMeasures: measuresForIds(spec.encodings.bar, legacyMeasures),
+    lineMeasures: measuresForIds(spec.encodings.line, legacyMeasures),
+    ...(hasExplicitSizeEncoding ? { bubbleSizeField: explicitSizeId } : {}),
     showLabel,
     labelPosition,
-    barGap: percentString(visual.bar?.gapPercent, 100),
+    barGap: percentString(visual.bar?.seriesGapPercent ?? visual.bar?.gapPercent, 100),
     barCategoryGap: percentString(visual.bar?.categoryGapPercent, 80),
     barWidthMode,
     showXAxisLabels: true,

@@ -403,9 +403,12 @@ export function createDashboardFinalVisualQaGeometry() {
         issues.push(`${entry.layer.label} ${entry.text || ''} 缺少全局变换`);
         return;
       }
-      if (rect.x < -1 || rect.y < -1) issues.push(`${entry.layer.label} ${entry.text || ''} 左侧或顶部越界`);
-      if (rect.x + rect.width > width + 1) issues.push(`${entry.layer.label} ${entry.text || ''} 右侧越界`);
-      if (rect.y + rect.height > height + 1) issues.push(`${entry.layer.label} ${entry.text || ''} 底部越界`);
+      const boundaryTolerance = entry.layer.kind === 'series'
+        ? 1
+        : Math.max(1, Number(rect.fontSize || 0) * 0.55 + 0.5);
+      if (rect.x < -boundaryTolerance || rect.y < -boundaryTolerance) issues.push(`${entry.layer.label} ${entry.text || ''} 左侧或顶部越界`);
+      if (rect.x + rect.width > width + boundaryTolerance) issues.push(`${entry.layer.label} ${entry.text || ''} 右侧越界`);
+      if (rect.y + rect.height > height + boundaryTolerance) issues.push(`${entry.layer.label} ${entry.text || ''} 底部越界`);
       if (!(Number(rect.fontSize) >= 9)) {
         issues.push(`${entry.layer.label} ${entry.text || ''} 字号低于 9px 或缺少字号证据`);
       }

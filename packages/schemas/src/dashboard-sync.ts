@@ -3,6 +3,7 @@ import type {
   DashboardThemeRuntimeSnapshot,
   DashboardVisualOverrides,
 } from "./dashboard-theme.js";
+import { barVisualOverridesFromViewConfig } from "./chart-bar-visual.js";
 import type { ChartSpec, ChartVisualSpec, QueryPlan } from "./chart-runtime.js";
 
 export type RevisionString = string;
@@ -51,6 +52,7 @@ export type DashboardChartSourceRef = {
 export type DashboardChartOverrides = {
   titleOverride?: string;
   visual?: Partial<ChartVisualSpec>;
+  /** @deprecated Legacy stored override compatibility only. New writers must omit this field. */
   themeRole?: "hero" | "panel" | "compact" | "table" | "metric";
   lockSourceRevision?: boolean;
   layoutVariant?: DashboardLayoutMode;
@@ -113,6 +115,7 @@ export type AnalysisChartDefinition = {
   tableFields: string[];
   metricItems: AnalysisMeasure[];
   metricCardLayout: string;
+  bubbleSizeField: string;
   sortField: string;
   sortDirection: string;
   analysisFilters: AnalysisFilter[];
@@ -176,6 +179,7 @@ export const ANALYSIS_OWNED_KEYS = [
   "tableFields",
   "metricItems",
   "metricCardLayout",
+  "bubbleSizeField",
   "sortField",
   "sortDirection",
   "analysisFilters",
@@ -405,6 +409,7 @@ function asFilters(value: unknown): AnalysisFilter[] {
 const DASHBOARD_CHART_OVERRIDE_KEYS = new Set([
   "titleOverride",
   "visual",
+  // Legacy stored bundles remain valid, but new producers do not write this key.
   "themeRole",
   "lockSourceRevision",
   "layoutVariant",
@@ -414,6 +419,7 @@ const DASHBOARD_CHART_OVERRIDE_KEYS = new Set([
 ]);
 
 const DASHBOARD_CHART_VISUAL_OVERRIDE_KEYS = new Set([
+  // Legacy nested overrides remain valid on read and roundtrip.
   "themeRole",
   "label",
   "legend",
@@ -466,7 +472,135 @@ const DASHBOARD_CHART_QUERY_SHAPE_KEYS = new Set([
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  if (!value || typeof value !== "object") return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function cloneChartContractValue<T>(
+  input: T,
+  seen = new WeakMap<object, unknown>(),
+  forceCloneCurrent = false,
+  forceVisualChild = false,
+): T {
+  if (input === null || typeof input !== "object") return input;
+  if (seen.has(input)) return seen.get(input) as T;
+
+  let isDate = false;
+  try {
+    isDate = input instanceof Date;
+  } catch {
+    // Proxies may reject prototype inspection; fall through to guarded object cloning.
+  }
+  if (isDate && !forceCloneCurrent) {
+    try {
+      const output = new Date(Date.prototype.getTime.call(input));
+      seen.set(input, output);
+      return output as T;
+    } catch {
+      // A Date proxy without a readable internal slot is handled as a generic object.
+    }
+  }
+
+  let isArray = false;
+  try {
+    isArray = Array.isArray(input);
+  } catch {
+    // Revoked proxies are handled as guarded generic objects.
+  }
+  if (isArray) {
+    let length = 0;
+    try {
+      const inputLength = Number(Reflect.get(input, "length"));
+      if (Number.isInteger(inputLength) && inputLength >= 0 && inputLength <= 0xFFFFFFFF) {
+        length = inputLength;
+      }
+    } catch {
+      // A proxy may reject length reads; enumerable entries can still be copied.
+    }
+    const output: unknown[] = new Array(length);
+    seen.set(input, output);
+    let keys: string[];
+    try {
+      keys = Object.keys(input);
+    } catch {
+      return output as T;
+    }
+    for (const key of keys) {
+      try {
+        (output as unknown as Record<string, unknown>)[key] = cloneChartContractValue(
+          Reflect.get(input, key),
+          seen,
+        );
+      } catch {
+        // Skip only the array entry whose accessor rejects the read.
+      }
+    }
+    return output as T;
+  }
+
+  let prototype: object | null = Object.prototype;
+  let prototypeReadable = true;
+  try {
+    prototype = Object.getPrototypeOf(input);
+  } catch {
+    prototypeReadable = false;
+  }
+  let keys: string[] = [];
+  let keysReadable = true;
+  try {
+    keys = Object.keys(input);
+  } catch {
+    keysReadable = false;
+  }
+  const hasPlainPrototype = prototype === Object.prototype || prototype === null;
+  if (prototypeReadable && keysReadable && !hasPlainPrototype && !forceCloneCurrent) {
+    return input;
+  }
+
+  const output = Object.create(
+    prototypeReadable && hasPlainPrototype ? prototype : Object.prototype,
+  ) as Record<string, unknown>;
+  seen.set(input, output);
+  if (!keysReadable) return output as T;
+  const orderedKeys = forceVisualChild && keys.includes("visual")
+    ? ["visual", ...keys.filter((key) => key !== "visual")]
+    : keys;
+  for (const key of orderedKeys) {
+    try {
+      output[key] = cloneChartContractValue(
+        Reflect.get(input as object, key),
+        seen,
+        forceVisualChild && key === "visual",
+      );
+    } catch {
+      // Contract-external accessors that throw are omitted deterministically.
+    }
+  }
+  return output as T;
+}
+
+export function chartVisualSpecForNewWrite(input: unknown): Partial<ChartVisualSpec> {
+  if (!input || typeof input !== "object") return {};
+  const output = cloneChartContractValue(input, new WeakMap(), true);
+  if (!isPlainRecord(output)) return {};
+  Reflect.deleteProperty(output, "themeRole");
+  return output as Partial<ChartVisualSpec>;
+}
+
+export function chartSpecForNewWrite<T extends ChartSpec>(input: T): T {
+  const output = cloneChartContractValue(input, new WeakMap(), true, true);
+  if (!isPlainRecord(output)) return output;
+  const visual = Reflect.get(output, "visual");
+  if (isPlainRecord(visual)) {
+    Reflect.deleteProperty(visual, "themeRole");
+  } else {
+    Reflect.set(output, "visual", {});
+  }
+  return output;
 }
 
 function containsDashboardQueryShape(value: unknown): boolean {
@@ -479,7 +613,7 @@ function containsDashboardQueryShape(value: unknown): boolean {
 
 export function normalizeStoredDashboardChartOverrides(input: unknown): unknown {
   if (!isPlainRecord(input)) return input;
-  const output = structuredClone(input);
+  const output = cloneChartContractValue(input, new WeakMap(), true, true);
   if (!isPlainRecord(output.visual)) return output;
 
   output.visual = Object.fromEntries(
@@ -683,9 +817,6 @@ const ANALYSIS_CUSTOM_STYLE_KEYS = [
   "softenAxisLines",
   "showXAxisLabels",
   "roundedBars",
-  "barRadius",
-  "barMaxWidth",
-  "barFillMode",
   "lineSmooth",
   "lineArea",
   "lineSymbol",
@@ -705,7 +836,7 @@ function projectDefinedKeys(
 function analysisVisualDefaults(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  const defaults =
+  const legacyDefaults =
     config.customStyle && typeof config.customStyle === "object"
       ? projectDefinedKeys(config.customStyle as Record<string, unknown>, ANALYSIS_CUSTOM_STYLE_KEYS)
       : {};
@@ -717,18 +848,26 @@ function analysisVisualDefaults(
     "maxValue",
     "gaugeDisplayMode",
     "gaugePercentLabel",
-    "barGap",
-    "barCategoryGap",
-    "barWidthMode",
     "xAxisName",
     "leftYAxisName",
     "rightYAxisName",
   ]) {
     if (Object.prototype.hasOwnProperty.call(config, key)) {
-      defaults[key] = structuredClone(config[key]);
+      legacyDefaults[key] = structuredClone(config[key]);
     }
   }
-  return defaults;
+  const visual = chartVisualSpecForNewWrite(config.visual) as Record<string, unknown>;
+  const legacyBar = barVisualOverridesFromViewConfig(config);
+  const canonicalBar = visual.bar && typeof visual.bar === "object" && !Array.isArray(visual.bar)
+    ? visual.bar as Record<string, unknown>
+    : undefined;
+  if (legacyBar || canonicalBar) {
+    visual.bar = {
+      ...(legacyBar || {}),
+      ...(canonicalBar || {}),
+    };
+  }
+  return { ...legacyDefaults, ...visual };
 }
 
 function sha256Hex(value: string): string {
@@ -860,6 +999,7 @@ export function normalizeAnalysisChartDefinition(
     tableFields: asStringArray(config.tableFields ?? roles.fields),
     metricItems,
     metricCardLayout: asString(config.metricCardLayout, "hero-support-1"),
+    bubbleSizeField: asString(config.bubbleSizeField),
     sortField: asString(config.sortField),
     sortDirection: asString(config.sortDirection),
     analysisFilters: asFilters(config.filters ?? config.analysisFilters),

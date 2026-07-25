@@ -1,4 +1,5 @@
 import { DASHBOARD_CATEGORY_NAVIGATOR_ID } from './categoryNavigator';
+import { CHART_FONT_FAMILY } from './chartGeometry';
 
 export type PortalChartPresentationOptions = {
   mode?: 'presentation' | 'editor';
@@ -46,13 +47,29 @@ function clonePresentationValue<T>(value: T): T {
   return value;
 }
 
+function presentationTextStyle(style: any, label = false): Record<string, any> {
+  const source = style && typeof style === 'object' ? style : {};
+  const rich: any = source.rich && typeof source.rich === 'object'
+    ? Object.fromEntries(Object.entries(source.rich).map(([name, value]) => [
+        name,
+        presentationTextStyle(value, label),
+      ]))
+    : source.rich;
+  return {
+    ...source,
+    ...(rich ? { rich } : {}),
+    fontFamily: CHART_FONT_FAMILY,
+    ...(label ? { textBorderWidth: 0, textShadowBlur: 0 } : {}),
+  };
+}
+
 function strengthenAxis(axis: any, options: ResolvedPortalChartPresentationOptions) {
   if (!axis || typeof axis !== 'object') return axis;
   const isCategoryAxis = axis.type === 'category';
   return {
     ...axis,
     axisLabel: {
-      ...(axis.axisLabel || {}),
+      ...presentationTextStyle(axis.axisLabel),
       show: axis.axisLabel?.show === false ? false : true,
       fontSize: axis.axisLabel?.fontSize ?? options.axisFontSize,
       fontWeight: axis.axisLabel?.fontWeight ?? options.fontWeight,
@@ -60,6 +77,7 @@ function strengthenAxis(axis: any, options: ResolvedPortalChartPresentationOptio
       interval: isCategoryAxis ? 0 : axis.axisLabel?.interval,
       hideOverlap: isCategoryAxis ? false : axis.axisLabel?.hideOverlap,
     },
+    nameTextStyle: presentationTextStyle(axis.nameTextStyle),
     splitLine: axis.splitLine ? {
       ...axis.splitLine,
       lineStyle: {
@@ -73,21 +91,25 @@ function strengthenAxis(axis: any, options: ResolvedPortalChartPresentationOptio
 function strengthenSeries(series: any, options: ResolvedPortalChartPresentationOptions) {
   if (!series || typeof series !== 'object') return series;
   const sourceLabel = series.label;
-  if (!sourceLabel || typeof sourceLabel !== 'object') return series;
-  return {
+  const next = {
     ...series,
-    label: {
-      ...sourceLabel,
+    ...(sourceLabel && typeof sourceLabel === 'object' ? { label: {
+      ...presentationTextStyle(sourceLabel, true),
       fontSize: sourceLabel.fontSize ?? options.labelFontSize,
       fontWeight: sourceLabel.fontWeight ?? options.fontWeight,
       color: options.textColor ?? sourceLabel.color,
-      textShadowBlur: 0,
-    },
+    } } : {}),
     emphasis: {
       ...(series.emphasis || {}),
       focus: series.emphasis?.focus || 'series',
     },
   };
+  for (const key of ['endLabel', 'detail', 'title', 'axisLabel']) {
+    if (series[key] && typeof series[key] === 'object') {
+      next[key] = presentationTextStyle(series[key], true);
+    }
+  }
+  return next;
 }
 
 function strengthenLegend(legend: any, options: ResolvedPortalChartPresentationOptions) {
@@ -95,11 +117,29 @@ function strengthenLegend(legend: any, options: ResolvedPortalChartPresentationO
   return {
     ...legend,
     textStyle: {
-      ...(legend.textStyle || {}),
+      ...presentationTextStyle(legend.textStyle),
       color: options.textColor ?? legend.textStyle?.color,
       fontSize: legend.textStyle?.fontSize ?? options.axisFontSize,
       fontWeight: legend.textStyle?.fontWeight ?? options.fontWeight,
     },
+    pageTextStyle: presentationTextStyle(legend.pageTextStyle),
+  };
+}
+
+function strengthenTitle(title: any) {
+  if (!title || typeof title !== 'object') return title;
+  return {
+    ...title,
+    textStyle: presentationTextStyle(title.textStyle),
+    subtextStyle: presentationTextStyle(title.subtextStyle),
+  };
+}
+
+function strengthenTooltip(tooltip: any) {
+  if (!tooltip || typeof tooltip !== 'object') return tooltip;
+  return {
+    ...tooltip,
+    textStyle: presentationTextStyle(tooltip.textStyle),
   };
 }
 
@@ -116,6 +156,20 @@ function strengthenPresentation<T extends Record<string, any>>(
   const yAxis = asArray(option.yAxis).map((axis) => strengthenAxis(axis, options));
   const series = asArray(option.series).map((item) => strengthenSeries(item, options));
   const legend = asArray(option.legend).map((item) => strengthenLegend(item, options));
+  const title = asArray(option.title).map(strengthenTitle);
+  const tooltip = asArray(option.tooltip).map(strengthenTooltip);
+  const restoredTooltip = restoreArrayShape(option.tooltip, tooltip);
+  const tooltipDefaults = {
+    trigger: hasAxis(option) ? 'axis' : 'item',
+    confine: true,
+  };
+  const presentedTooltip = Array.isArray(restoredTooltip)
+    ? restoredTooltip.map((item) => ({ ...tooltipDefaults, ...item }))
+    : {
+        ...tooltipDefaults,
+        ...(restoredTooltip || {}),
+        textStyle: presentationTextStyle((restoredTooltip as any)?.textStyle),
+      };
 
   return {
     ...option,
@@ -123,16 +177,13 @@ function strengthenPresentation<T extends Record<string, any>>(
     animationDuration: 0,
     animationDurationUpdate: 0,
     textStyle: {
-      ...(option.textStyle || {}),
+      ...presentationTextStyle(option.textStyle),
       color: options.textColor ?? option.textStyle?.color,
       fontWeight: options.fontWeight,
       textShadowBlur: 0,
     },
-    tooltip: {
-      trigger: hasAxis(option) ? 'axis' : 'item',
-      confine: true,
-      ...(option.tooltip || {}),
-    },
+    title: restoreArrayShape(option.title, title),
+    tooltip: presentedTooltip,
     legend: restoreArrayShape(option.legend, legend),
     xAxis: restoreArrayShape(option.xAxis, xAxis),
     yAxis: restoreArrayShape(option.yAxis, yAxis),

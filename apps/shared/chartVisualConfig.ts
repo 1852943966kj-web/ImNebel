@@ -1,19 +1,25 @@
-import type { ChartVisualSpec } from '@sanqingqi/schemas';
+import {
+  barVisualOverridesFromViewConfig,
+  type ChartVisualSpec,
+} from '@sanqingqi/schemas';
 
-type ChartBarVisual = NonNullable<ChartVisualSpec['bar']>;
+export { barVisualOverridesFromViewConfig };
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
+export type ChartBarVisual = NonNullable<ChartVisualSpec['bar']>;
 
-function optionalNonNegativeNumber(value: unknown): number | undefined {
-  const text = String(value ?? '').trim();
-  if (!text) return undefined;
-  const numeric = Number(text);
-  return Number.isFinite(numeric) ? Math.max(0, numeric) : undefined;
-}
+export type BarGeometryModel = {
+  categoryGapPercent: number;
+  seriesGapPercent: number;
+  widthMode: 'auto' | 'fixed';
+  fixedWidth?: number;
+};
+
+export const DEFAULT_BAR_GEOMETRY: Readonly<Required<BarGeometryModel>> = {
+  categoryGapPercent: 20,
+  seriesGapPercent: 30,
+  widthMode: 'auto',
+  fixedWidth: 24,
+};
 
 export function mergeChartVisual(
   ...layers: Array<Partial<ChartVisualSpec> | undefined>
@@ -62,39 +68,108 @@ export function optionalPercentNumber(
 
 export function resolveBarWidthMode(
   explicitMode: unknown,
-  configuredMaxWidth: unknown,
 ): 'auto' | 'fixed' {
-  if (explicitMode === 'auto' || explicitMode === 'fixed') return explicitMode;
-  return optionalBarMaxWidth(configuredMaxWidth) === undefined ? 'auto' : 'fixed';
+  return explicitMode === 'fixed' ? 'fixed' : 'auto';
 }
 
-export function barVisualOverridesFromViewConfig(
+export function normalizeBarGeometryModel(
+  value: Partial<BarGeometryModel> | undefined,
+): BarGeometryModel {
+  return {
+    categoryGapPercent: optionalPercentNumber(value?.categoryGapPercent, 80)
+      ?? DEFAULT_BAR_GEOMETRY.categoryGapPercent,
+    seriesGapPercent: optionalPercentNumber(value?.seriesGapPercent, 100)
+      ?? DEFAULT_BAR_GEOMETRY.seriesGapPercent,
+    widthMode: value?.widthMode === 'fixed' ? 'fixed' : 'auto',
+    fixedWidth: optionalBarMaxWidth(value?.fixedWidth) ?? DEFAULT_BAR_GEOMETRY.fixedWidth,
+  };
+}
+
+export function mergeBarVisualGeometry(
+  visualBar: ChartBarVisual | undefined,
+  geometry: Partial<BarGeometryModel> | undefined,
+): ChartBarVisual {
+  const canonicalBar = { ...(visualBar || {}) };
+  delete canonicalBar.maxWidth;
+  delete canonicalBar.gapPercent;
+  return {
+    ...canonicalBar,
+    ...normalizeBarGeometryModel(geometry),
+  };
+}
+
+export function barGeometryModelFromVisual(
+  visualBar: ChartBarVisual | undefined,
+  legacyViewConfig?: Record<string, unknown>,
+): BarGeometryModel {
+  const legacyBar = legacyViewConfig
+    ? barVisualOverridesFromViewConfig(legacyViewConfig)
+    : undefined;
+  const source = { ...(legacyBar || {}), ...(visualBar || {}) };
+  const legacyMaxWidth = source.maxWidth === 'auto' ? undefined : source.maxWidth;
+  const widthMode = resolveBarWidthMode(source.widthMode);
+  return normalizeBarGeometryModel({
+    categoryGapPercent: source.categoryGapPercent,
+    seriesGapPercent: source.seriesGapPercent ?? source.gapPercent,
+    widthMode,
+    fixedWidth: source.fixedWidth ?? legacyMaxWidth,
+  });
+}
+
+function chartVisualLayer(value: unknown): Partial<ChartVisualSpec> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Partial<ChartVisualSpec>
+    : undefined;
+}
+
+function dashboardVisualOverrideLayer(
   viewConfig: Record<string, unknown>,
-): ChartBarVisual | undefined {
-  const customStyle = asRecord(viewConfig.customStyle);
-  const result: ChartBarVisual = {};
-
-  const radius = optionalNonNegativeNumber(viewConfig.barRadius ?? customStyle.barRadius);
-  if (radius !== undefined) result.radius = radius;
-
-  const gapPercent = optionalPercentNumber(viewConfig.barGap ?? customStyle.barGap, 100);
-  if (gapPercent !== undefined) result.gapPercent = gapPercent;
-
-  const categoryGapPercent = optionalPercentNumber(
-    viewConfig.barCategoryGap ?? customStyle.barCategoryGap,
-    80,
-  );
-  if (categoryGapPercent !== undefined) result.categoryGapPercent = categoryGapPercent;
-
-  const explicitMode = String(viewConfig.barWidthMode ?? customStyle.barWidthMode ?? '').trim();
-  const maxWidth = optionalBarMaxWidth(viewConfig.barMaxWidth ?? customStyle.barMaxWidth);
-  if (explicitMode === 'auto') result.maxWidth = 'auto';
-  else if (maxWidth !== undefined) result.maxWidth = maxWidth;
-
-  const fillMode = String(viewConfig.barFillMode ?? customStyle.barFillMode ?? '').trim();
-  if (fillMode === 'solid' || fillMode === 'gradient' || fillMode === 'glass') {
-    result.fillMode = fillMode;
+): Partial<ChartVisualSpec> | undefined {
+  const dashboardOverrides = viewConfig.dashboardOverrides;
+  if (!dashboardOverrides || typeof dashboardOverrides !== 'object' || Array.isArray(dashboardOverrides)) {
+    return undefined;
   }
+  return chartVisualLayer((dashboardOverrides as Record<string, unknown>).visual);
+}
 
-  return Object.keys(result).length > 0 ? result : undefined;
+export function resolveDashboardChartVisual(
+  viewConfig: Record<string, unknown>,
+): ChartVisualSpec {
+  const chartSpecSnapshot = viewConfig.chartSpecSnapshot;
+  const chartSpec = viewConfig.chartSpec;
+  const snapshotVisual = chartSpecSnapshot && typeof chartSpecSnapshot === 'object'
+    ? (chartSpecSnapshot as Record<string, unknown>).visual
+    : chartSpec && typeof chartSpec === 'object'
+      ? (chartSpec as Record<string, unknown>).visual
+      : undefined;
+  const legacyBar = barVisualOverridesFromViewConfig(viewConfig);
+
+  return mergeChartVisual(
+    chartVisualLayer(viewConfig.analysisVisualDefaults),
+    chartVisualLayer(viewConfig.visual),
+    chartVisualLayer(snapshotVisual),
+    legacyBar ? { bar: legacyBar } : undefined,
+    dashboardVisualOverrideLayer(viewConfig),
+  );
+}
+
+export function resolveDashboardBarGeometryModel(
+  viewConfig: Record<string, unknown>,
+): BarGeometryModel {
+  return barGeometryModelFromVisual(resolveDashboardChartVisual(viewConfig).bar, viewConfig);
+}
+
+export function mergeDashboardBarGeometryOverride(
+  viewConfig: Record<string, unknown>,
+  geometry: Partial<BarGeometryModel> | undefined,
+): Partial<ChartVisualSpec> {
+  const visualOverride = dashboardVisualOverrideLayer(viewConfig) || {};
+  const displayedGeometry = resolveDashboardBarGeometryModel(viewConfig);
+  return {
+    ...visualOverride,
+    bar: mergeBarVisualGeometry(
+      visualOverride.bar,
+      { ...displayedGeometry, ...(geometry || {}) },
+    ),
+  };
 }

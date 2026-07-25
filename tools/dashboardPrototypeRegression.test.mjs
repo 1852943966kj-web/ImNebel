@@ -43,6 +43,7 @@ const dashboardCanvasRendererSource = await readFile('apps/admin/src/views/dashb
 const analysisSource = await readFile('apps/admin/src/views/analysis/AnalysisTableEditorView.vue', 'utf8');
 const runtimeRendererSource = await readFile('apps/shared/components/RuntimeChartRenderer.vue', 'utf8');
 const realPageQaSource = await readFile('tools/prototypeRealPageQa.mjs', 'utf8').catch(() => '');
+const dashboardServiceSource = await readFile('apps/backend/src/modules/dashboard/dashboard.service.ts', 'utf8');
 
 const commandCanvas = normalizeDashboardCanvasStyleForLayout({
   width: 1920,
@@ -55,6 +56,153 @@ const commandCanvas = normalizeDashboardCanvasStyleForLayout({
 assert.equal(commandCanvas.themeId, 'commerce-command-dark');
 assert.equal(commandCanvas.backgroundColor, '#031B31');
 assert.equal(commandCanvas.backgroundImage, '/dashboard-templates/backgrounds/tmall-command-screen.webp');
+
+const businessCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'business',
+  themeId: 'commerce-command-dark',
+  backgroundColor: '#031B31',
+  backgroundImage: '/dashboard-templates/backgrounds/tmall-command-screen.webp',
+});
+assert.equal(businessCanvas.themeId, 'business-management-light');
+assert.equal(businessCanvas.backgroundColor, '#FFFFFF');
+assert.equal(businessCanvas.backgroundImage, null);
+
+const posterCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'poster',
+  themeId: 'platform-operations-light',
+  backgroundColor: '#f2f6fd',
+  backgroundImage: null,
+});
+assert.equal(posterCanvas.layoutMode, 'commandScreen', 'legacy poster-like mode 必须按命令屏安全归一化');
+assert.equal(posterCanvas.backgroundColor, '#031B31');
+assert.equal(posterCanvas.backgroundImage, '/dashboard-templates/backgrounds/tmall-command-screen.webp');
+
+const unknownModeCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'unexpected-layout',
+  themeId: 'unknown-theme',
+  backgroundColor: '#f2f6fd',
+  backgroundImage: null,
+});
+assert.equal(unknownModeCanvas.layoutMode, 'commandScreen');
+assert.equal(unknownModeCanvas.backgroundColor, '#f2f6fd',
+  'unknown themeId 的显式背景必须按用户定制保留，即使 layoutMode 需要安全归一化');
+
+for (const customized of [
+  {
+    layoutMode: 'business', themeId: 'business-management-light',
+    backgroundColor: '#123456', backgroundImage: '/custom-business.png', backgroundFit: 'contain',
+  },
+  {
+    layoutMode: 'commandScreen', themeId: 'commerce-command-dark',
+    backgroundColor: '#102030', backgroundImage: '/custom-command.png', backgroundFit: 'fill',
+  },
+]) {
+  const normalized = normalizeDashboardCanvasStyleForLayout(customized);
+  assert.equal(normalized.backgroundColor, customized.backgroundColor,
+    '源 theme 已属于目标布局时必须保留显式背景色');
+  assert.equal(normalized.backgroundImage, customized.backgroundImage,
+    '源 theme 已属于目标布局时必须保留显式背景图');
+  assert.equal(normalized.backgroundFit, customized.backgroundFit,
+    '源 theme 已属于目标布局时必须保留显式背景适配');
+}
+
+for (const source of [
+  {
+    name: 'missing theme id',
+    value: {
+      layoutMode: 'business',
+      backgroundColor: '#445566',
+      backgroundImage: '/custom/missing-theme.webp',
+      backgroundFit: 'contain',
+      backgroundPosition: 'left top',
+      backgroundImageHeight: 360,
+      backgroundOverlay: 'rgba(0,0,0,0.12)',
+    },
+  },
+  {
+    name: 'unknown theme id',
+    value: {
+      layoutMode: 'commandScreen',
+      themeId: 'third-party-theme',
+      backgroundColor: '#112233',
+      backgroundImage: '/custom/unknown-theme.webp',
+      backgroundFit: 'fill',
+      backgroundPosition: 'right bottom',
+      backgroundImageHeight: 420,
+      backgroundOverlay: 'rgba(1,2,3,0.2)',
+    },
+  },
+]) {
+  const normalized = normalizeDashboardCanvasStyleForLayout(source.value);
+  for (const key of [
+    'backgroundColor', 'backgroundImage', 'backgroundFit', 'backgroundPosition',
+    'backgroundImageHeight', 'backgroundOverlay',
+  ]) {
+    assert.equal(normalized[key], source.value[key],
+      `${source.name} 的显式 ${key} 必须视为用户定制并跨 normalize 保留`);
+  }
+}
+
+const sameCompatibleLegacyCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'business',
+  themeId: 'clean-light',
+  backgroundColor: '#ABCDEF',
+  backgroundImage: '/custom/compatible.webp',
+  backgroundFit: 'contain',
+});
+assert.equal(sameCompatibleLegacyCanvas.backgroundColor, '#ABCDEF',
+  '已知且兼容目标 layout 的 legacy theme 不得因 canonical themeId 变化清理用户背景');
+assert.equal(sameCompatibleLegacyCanvas.backgroundImage, '/custom/compatible.webp');
+
+const imageOnlyCanvas = normalizeDashboardCanvasStyleForLayout({
+  layoutMode: 'business',
+  themeId: 'business-mist-light',
+  backgroundImage: '/custom/image-only.webp',
+  backgroundFit: 'contain',
+});
+assert.equal(imageOnlyCanvas.backgroundColor, '#F4FBFC',
+  'same-layout 只有 image/fit 时仍必须输出目标主题必需 backgroundColor fallback');
+
+const backgroundImageTriState = [
+  { label: 'missing', source: {}, expected: '/dashboard-templates/backgrounds/business-mist-light.webp' },
+  { label: 'null', source: { backgroundImage: null }, expected: null },
+  { label: 'undefined', source: { backgroundImage: undefined }, expected: '/dashboard-templates/backgrounds/business-mist-light.webp' },
+].map(({ label, source, expected }) => {
+  const normalized = normalizeDashboardCanvasStyleForLayout({
+    layoutMode: 'business',
+    themeId: 'business-mist-light',
+    ...source,
+  });
+  return {
+    label,
+    backgroundImage: normalized.backgroundImage,
+    expected,
+    runtimeTypeValid: normalized.backgroundImage === null || typeof normalized.backgroundImage === 'string',
+  };
+});
+assert.deepEqual(backgroundImageTriState, [
+  {
+    label: 'missing',
+    backgroundImage: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    expected: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    runtimeTypeValid: true,
+  },
+  { label: 'null', backgroundImage: null, expected: null, runtimeTypeValid: true },
+  {
+    label: 'undefined',
+    backgroundImage: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    expected: '/dashboard-templates/backgrounds/business-mist-light.webp',
+    runtimeTypeValid: true,
+  },
+], 'backgroundImage missing/null/undefined 必须保持 registry fallback、显式清空、无效值回填三态');
+
+for (const method of ['coerceConfig', 'normalizeConfig']) {
+  assert.match(
+    dashboardServiceSource,
+    new RegExp(`private ${method}[\\s\\S]*?normalizeDashboardCanvasStyleForLayout`),
+    `backend ${method} save/coerce 路径必须经过共享 canvas ownership 规则`,
+  );
+}
 
 assert.match(
   portalSource,

@@ -1,12 +1,15 @@
 import { buildResponsiveGaugeOption } from './gaugeDisplay';
+import { CHART_FONT_FAMILY, MINIMUM_CHART_FONT_SIZE, resolveChartGeometry } from './chartGeometry';
+import { CARTESIAN_LABEL_VISUAL_DISTANCE } from './chartViewport';
 import {
-  MINIMUM_VISUAL_TEXT_FONT_SIZE,
-  resolveChartAdaptiveLayout,
-} from './chartAdaptiveLayout';
-import { resolveChartViewport } from './chartViewport';
-import { createCartesianLabelLayoutSolver, estimateCartesianLabelTextWidth } from './cartesianLabelLayout';
+  createCartesianLabelLayoutSolver,
+  estimateCartesianLabelTextWidth,
+  type HorizontalBarLabelPlacement,
+} from './cartesianLabelLayout';
+import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
 export type ChartMeasure = {
+  id?: string;
   field: string;
   displayName?: string;
   aggregation?: string;
@@ -92,7 +95,7 @@ type AxisOptionInput = {
     mode?: 'light' | 'dark';
     text: { primary: string; secondary: string; muted: string };
     border: { subtle: string };
-    surface?: { plot: string };
+    surface?: { plot: string; component?: string };
     chart: {
       axis: string;
       grid: string;
@@ -119,6 +122,83 @@ type AxisOptionInput = {
 };
 
 const DEFAULT_COLORS = ['#1677ff', '#52c41a', '#fa8c16', '#722ed1', '#13c2c2', '#eb2f96'];
+
+function measureChartText(text: string, fontSize: number, fontFamily: string): number {
+  return measureZrenderText(text, `${fontSize}px ${fontFamily}`).width;
+}
+
+function chartTextStyle(style: any, label = false): any {
+  const source = style && typeof style === 'object' ? style : {};
+  const rich = source.rich && typeof source.rich === 'object'
+    ? Object.fromEntries(Object.entries(source.rich).map(([name, value]) => [
+        name,
+        chartTextStyle(value, label),
+      ]))
+    : source.rich;
+  return {
+    ...source,
+    ...(rich ? { rich } : {}),
+    fontFamily: CHART_FONT_FAMILY,
+    ...(label ? { textBorderWidth: 0, textShadowBlur: 0 } : {}),
+  };
+}
+
+function optionArray(value: any): any[] {
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function restoreOptionShape(source: any, next: any[]): any {
+  if (!source) return source;
+  return Array.isArray(source) ? next : next[0];
+}
+
+function chartAxisTypography(axis: any): any {
+  if (!axis || typeof axis !== 'object') return axis;
+  return {
+    ...axis,
+    axisLabel: chartTextStyle(axis.axisLabel),
+    nameTextStyle: chartTextStyle(axis.nameTextStyle),
+  };
+}
+
+function chartSeriesTypography(series: any): any {
+  if (!series || typeof series !== 'object') return series;
+  const next = { ...series };
+  for (const key of ['label', 'endLabel', 'detail', 'title', 'axisLabel']) {
+    if (series[key] && typeof series[key] === 'object') {
+      next[key] = chartTextStyle(series[key], true);
+    }
+  }
+  return next;
+}
+
+function withUnifiedChartTypography(option: any): any {
+  const titles = optionArray(option.title).map((title) => ({
+    ...(title || {}),
+    textStyle: chartTextStyle(title?.textStyle),
+    subtextStyle: chartTextStyle(title?.subtextStyle),
+  }));
+  const tooltips = optionArray(option.tooltip).map((tooltip) => ({
+    ...(tooltip || {}),
+    textStyle: chartTextStyle(tooltip?.textStyle),
+  }));
+  const legends = optionArray(option.legend).map((legend) => ({
+    ...(legend || {}),
+    textStyle: chartTextStyle(legend?.textStyle),
+    pageTextStyle: chartTextStyle(legend?.pageTextStyle),
+  }));
+  return {
+    ...option,
+    textStyle: chartTextStyle(option.textStyle),
+    title: restoreOptionShape(option.title, titles),
+    tooltip: restoreOptionShape(option.tooltip, tooltips),
+    legend: restoreOptionShape(option.legend, legends),
+    xAxis: restoreOptionShape(option.xAxis, optionArray(option.xAxis).map(chartAxisTypography)),
+    yAxis: restoreOptionShape(option.yAxis, optionArray(option.yAxis).map(chartAxisTypography)),
+    series: restoreOptionShape(option.series, optionArray(option.series).map(chartSeriesTypography)),
+  };
+}
 
 function requiresVisibleCartesianLabels(chartType: string): boolean {
   return ['bar', 'horizontalBar', 'line', 'area', 'combo'].includes(chartType);
@@ -174,6 +254,7 @@ export function normalizeMeasure(input: ChartMeasure | string | undefined | null
   const field = String(input.field || '').trim();
   if (!field) return null;
   return {
+    id: normalizedOptionalText(input.id),
     field,
     displayName: input.displayName || undefined,
     aggregation: input.aggregation || 'SUM',
@@ -256,7 +337,9 @@ export function normalizeChartViewConfig(raw: ChartViewConfigLike = {}): Normali
     if (barMeasures.length === 0) barMeasures = legacyMeasures;
   }
 
-  const yFields = chartType === 'combo'
+  const yFields = chartType === 'bubble'
+    ? legacyMeasures
+    : chartType === 'combo'
     ? [...barMeasures, ...lineMeasures]
     : isLineLikeChartType(chartType)
       ? lineMeasures
@@ -341,8 +424,108 @@ function categoryLabel(row: Record<string, unknown>, fields: string[]): string {
   return fields.map((field) => String(row[field] ?? '')).join(' / ');
 }
 
+function radialCategoryData(
+  rows: Array<Record<string, unknown>>,
+  categoryFields: string[],
+  measure: ChartMeasure,
+  fallbackPrefix: string,
+): Array<{ name: string; value: number | null }> {
+  const data: Array<{ name: string; value: number | null }> = [];
+  const indexByName = new Map<string, number>();
+  rows.forEach((row, index) => {
+    const name = categoryLabel(row, categoryFields) || `${fallbackPrefix}${index + 1}`;
+    const value = readValue(row, measure);
+    const existingIndex = indexByName.get(name);
+    if (existingIndex === undefined) {
+      indexByName.set(name, data.length);
+      data.push({ name, value });
+      return;
+    }
+    const existing = data[existingIndex];
+    existing.value = existing.value === null
+      ? value
+      : value === null
+        ? existing.value
+        : existing.value + value;
+  });
+  return data;
+}
+
+function radialChartLayout(size: ReturnType<typeof axisOptionSize>, showLegend: boolean) {
+  const legendHeight = size.compact ? 20 : 24;
+  const legendBandHeight = showLegend ? legendHeight + 5 : 0;
+  const plotTop = size.compact ? 6 : 12;
+  const plotBottom = showLegend
+    ? legendBandHeight + (size.compact ? 8 : 10)
+    : size.compact ? 6 : 12;
+  const plotHeight = Math.max(16, size.height - plotTop - plotBottom);
+  const centerY = plotTop + plotHeight / 2;
+  const outerRadius = Math.max(8, Math.floor(Math.min(size.width * 0.34, plotHeight * 0.46)));
+  return {
+    legendHeight,
+    legendBandHeight,
+    plotTop,
+    plotBottom,
+    plotHeight,
+    centerY,
+    outerRadius,
+  };
+}
+
 function measureLabel(measure: ChartMeasure): string {
   return String(measure.displayName || measure.field || '').trim();
+}
+
+function measureAuditId(measure: ChartMeasure): string {
+  return String(measure.id || measure.field || measureLabel(measure)).trim();
+}
+
+function measureAuditIds(measures: ChartMeasure[]): string[] {
+  return measures.map(measureAuditId).filter(Boolean);
+}
+
+function seriesIdPart(value: unknown): string {
+  return encodeURIComponent(String(value ?? '').trim());
+}
+
+function measureSeriesIds(measures: ChartMeasure[]): string[] {
+  const businessIdCounts = new Map<string, number>();
+  measures.forEach((measure) => {
+    const businessId = String(measure.id || '').trim();
+    if (businessId) businessIdCounts.set(businessId, (businessIdCounts.get(businessId) || 0) + 1);
+  });
+  const occurrences = new Map<string, number>();
+  return measures.map((measure) => {
+    const businessId = String(measure.id || '').trim();
+    const base = businessId && businessIdCounts.get(businessId) === 1
+      ? `measure:${seriesIdPart(businessId)}`
+      : businessId
+        ? [
+            'measure:duplicate',
+            seriesIdPart(businessId),
+            seriesIdPart(measure.field),
+            seriesIdPart(measure.aggregation || 'SUM'),
+            seriesIdPart(measure.metricKind || 'value'),
+          ].join(':')
+        : [
+            'measure:fallback',
+            seriesIdPart(measure.field),
+            seriesIdPart(measure.aggregation || 'SUM'),
+            seriesIdPart(measure.metricKind || 'value'),
+          ].join(':');
+    const occurrence = (occurrences.get(base) || 0) + 1;
+    occurrences.set(base, occurrence);
+    return occurrence === 1 ? base : `${base}:${occurrence}`;
+  });
+}
+
+function measureSeriesBindings(measures: ChartMeasure[]) {
+  const seriesIds = measureSeriesIds(measures);
+  return measures.map((measure, index) => ({
+    measure,
+    seriesId: seriesIds[index],
+    seriesName: measureLabel(measure),
+  }));
 }
 
 function normalizedUnitText(unit: unknown, unitSuffix?: string): string {
@@ -528,12 +711,12 @@ function normalizedOpacity(value: unknown): number | undefined {
 }
 
 function readableLogicalFontSize(baseFontSize: number, renderScale: number): number {
-  if (renderScale >= 0.99) return Math.max(MINIMUM_VISUAL_TEXT_FONT_SIZE, baseFontSize);
-  const visualFontSize = Math.max(
-    MINIMUM_VISUAL_TEXT_FONT_SIZE,
-    Math.min(11, baseFontSize * renderScale),
-  );
+  const visualFontSize = Math.max(MINIMUM_CHART_FONT_SIZE, baseFontSize);
   return Math.round((visualFontSize / renderScale) * 1000) / 1000;
+}
+
+function logicalCartesianLabelDistance(type: 'bar' | 'line', renderScale: number): number {
+  return CARTESIAN_LABEL_VISUAL_DISTANCE[type] / renderScale;
 }
 
 function seriesColor(input: {
@@ -588,6 +771,62 @@ function visibleEffectColor(value: unknown): string | undefined {
   return text;
 }
 
+function opaqueRgb(value: unknown): [number, number, number] | undefined {
+  const text = String(value || '').trim();
+  const hex = text.match(/^#([0-9a-f]{6})$/i)?.[1];
+  if (hex) {
+    return [0, 2, 4].map((offset) => parseInt(hex.slice(offset, offset + 2), 16)) as [number, number, number];
+  }
+  const rgb = text.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(1(?:\.0+)?))?\s*\)$/i);
+  if (!rgb) return undefined;
+  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])].map((channel) => (
+    Math.max(0, Math.min(255, channel))
+  )) as [number, number, number];
+}
+
+function colorContrastRatio(first: unknown, second: unknown): number | undefined {
+  const luminance = (value: unknown) => {
+    const rgb = opaqueRgb(value);
+    if (!rgb) return undefined;
+    const channels = rgb.map((channel) => {
+      const normalized = channel / 255;
+      return normalized <= 0.04045
+        ? normalized / 12.92
+        : ((normalized + 0.055) / 1.055) ** 2.4;
+    });
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  const left = luminance(first);
+  const right = luminance(second);
+  if (left === undefined || right === undefined) return undefined;
+  return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
+}
+
+function readableLabelColor(preferred: string, backgrounds: unknown[], mode?: 'light' | 'dark'): string {
+  const candidates = [preferred, '#FFFFFF', '#000000'];
+  let best = preferred;
+  let bestMinimum = -1;
+  for (const candidate of candidates) {
+    const ratios = backgrounds.map((background) => colorContrastRatio(candidate, background));
+    if (ratios.some((ratio) => ratio === undefined)) continue;
+    const minimum = Math.min(...ratios as number[]);
+    if (minimum > bestMinimum) {
+      best = candidate;
+      bestMinimum = minimum;
+    }
+    if (candidate === preferred && minimum >= 4.5) return preferred;
+  }
+  if (bestMinimum >= 4.5) return best;
+  return mode === 'dark' ? '#000000' : '#FFFFFF';
+}
+
+function fillContrastBackgrounds(fill: unknown, fallback: string): unknown[] {
+  if (typeof fill === 'string') return [fill];
+  const stops = (fill as { colorStops?: Array<{ color?: unknown }> })?.colorStops;
+  const colors = Array.isArray(stops) ? stops.map((stop) => stop.color).filter(Boolean) : [];
+  return colors.length ? colors : [fallback];
+}
+
 function buildLabelLayout(input: {
   visible: boolean;
   seriesIndex: number;
@@ -596,6 +835,7 @@ function buildLabelLayout(input: {
   solver: ReturnType<typeof createCartesianLabelLayoutSolver>;
   values: unknown[];
   distance: number;
+  horizontalPlacement?: (dataIndex: number) => HorizontalBarLabelPlacement;
 }) {
   if (!input.visible) return { hideOverlap: false };
   return input.solver.layoutForSeries({
@@ -604,6 +844,7 @@ function buildLabelLayout(input: {
     orientation: input.orientation,
     values: input.values,
     labelDistance: input.distance,
+    horizontalPlacement: input.horizontalPlacement,
   });
 }
 
@@ -614,13 +855,13 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const formatValue = input.formatValue || formatMeasureValue;
   const size = axisOptionSize(input.size);
   const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
-  const visuallyCompact = size.compact || size.width * renderScale < 300 || size.height * renderScale < 190;
+  const visuallyCompact = size.width * renderScale < 300 || size.height * renderScale < 190;
   const estimatedValueSplitNumber = size.width * renderScale < 200 || size.height * renderScale < 140
     ? 2
     : visuallyCompact
       ? 3
       : 5;
-  const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  let axisFontSize = readableLogicalFontSize(visuallyCompact ? 9 : 10, renderScale);
   const categories = rows.map((row) => categoryLabel(row, config.xField));
   const isHorizontal = config.chartType === 'horizontalBar';
   const isMiniTrend = config.chartType === 'miniTrend';
@@ -645,7 +886,20 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const dataLabelsVisible = true;
 
   const seriesRoles = cartesianSeriesRoles(config);
-  const seriesMeasures = seriesRoles.map((role) => role.measure);
+  const seriesBindings = measureSeriesBindings(seriesRoles.map((role) => role.measure));
+  const seriesMeasures = seriesBindings.map((binding) => binding.measure);
+  const seriesMeasureById = new Map(
+    seriesBindings.map((binding) => [binding.seriesId, binding.measure]),
+  );
+  const seriesNameCounts = new Map<string, number>();
+  seriesBindings.forEach((binding) => {
+    seriesNameCounts.set(binding.seriesName, (seriesNameCounts.get(binding.seriesName) || 0) + 1);
+  });
+  const seriesMeasureByUniqueName = new Map(
+    seriesBindings
+      .filter((binding) => seriesNameCounts.get(binding.seriesName) === 1)
+      .map((binding) => [binding.seriesName, binding.measure]),
+  );
   const leftAxisMeasures = seriesRoles
     .filter((role) => role.yAxisIndex === 0)
     .map((role) => role.measure);
@@ -658,43 +912,73 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   const hasDualValueAxes = config.chartType === 'combo' && rightAxisMeasures.length > 0;
   const showXAxisLabels = !isMiniTrend;
   const showVerticalValueAxisMinLabel = !visuallyCompact;
+  const showVerticalValueAxisMaxLabel = false;
   const baseDataLabelFontSize = Math.max(
-    MINIMUM_VISUAL_TEXT_FONT_SIZE,
-    Number(labelToken?.fontSize) || MINIMUM_VISUAL_TEXT_FONT_SIZE,
+    MINIMUM_CHART_FONT_SIZE,
+    Number(labelToken?.fontSize) || MINIMUM_CHART_FONT_SIZE,
   );
-  const dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
+  let dataLabelFontSize = readableLogicalFontSize(baseDataLabelFontSize, renderScale);
   const dataLabelTexts = seriesMeasures.flatMap((measure) => rows.map((row) => (
     formatOptionalMeasureValue(readValue(row, measure), measure, formatValue)
   )));
   const estimatedLabelWidth = Math.max(
     dataLabelFontSize,
-    ...dataLabelTexts.map((text) => estimateCartesianLabelTextWidth(text, dataLabelFontSize)),
+    ...dataLabelTexts.map((text) => estimateCartesianLabelTextWidth(
+      text,
+      dataLabelFontSize,
+      CHART_FONT_FAMILY,
+      measureChartText,
+    )),
   );
   const estimatedLabelHeight = Math.max(10, dataLabelFontSize);
   const longestCategoryWidth = Math.max(
     axisFontSize,
-    ...categories.map((text) => estimateCartesianLabelTextWidth(text, axisFontSize)),
+    ...categories.map((text) => estimateCartesianLabelTextWidth(
+      text,
+      axisFontSize,
+      CHART_FONT_FAMILY,
+      measureChartText,
+    )),
   );
   const resolvedLabelPosition = normalizeLabelPosition(config.chartType, config.labelPosition);
-  const viewportLabelPlacement: 'above' | 'inside' | 'right' = isHorizontal && resolvedLabelPosition === 'auto'
-    ? 'inside'
+  const configuredFixedBarWidth = config.barWidthMode === 'fixed'
+    ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
+    : undefined;
+  const viewportLabelPlacement: 'above' | 'auto' | 'inside' | 'right' = isHorizontal && resolvedLabelPosition === 'auto'
+    ? 'auto'
     : resolvedLabelPosition === 'right'
       ? 'right'
       : resolvedLabelPosition === 'inside' || resolvedLabelPosition === 'insideRight' || resolvedLabelPosition === 'bottom'
         ? 'inside'
         : 'above';
-  const viewport = resolveChartViewport({
+  const geometry = resolveChartGeometry({
     chartType: config.chartType,
-    seriesCount: seriesRoles.length,
+    fontFamily: CHART_FONT_FAMILY,
+    measureText: measureChartText,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
-    title: { visible: false, height: 0 },
-    legend: {
-      visible: legendRequested,
-      position: legendRequested ? 'bottom' : 'none',
-      height: legendRequested ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale) : 0,
-    },
-    axes: {
+    categories,
+    totalSeriesCount: seriesRoles.length,
+    barSeriesCount: seriesRoles.filter((role) => role.type === 'bar').length,
+    legendRequested,
+    axisFontSize,
+    dataLabelFontSize,
+    titleFontSize: 13,
+    longestValueLabelWidth: estimatedLabelWidth,
+    categoryGapPercent: config.barCategoryGap,
+    seriesGapPercent: config.barGap,
+    widthMode: config.barWidthMode,
+    fixedWidth: configuredFixedBarWidth,
+    viewportInput: {
+      title: { visible: false, height: 0 },
+      legend: {
+        visible: legendRequested,
+        position: legendRequested ? 'bottom' : 'none',
+        height: legendRequested
+          ? Math.ceil((visuallyCompact ? 20 : 24) / renderScale)
+          : 0,
+      },
+      axes: {
       x: {
         visible: showCartesianAxis && showXAxisLabels,
         type: isHorizontal ? 'value' : 'category',
@@ -717,67 +1001,40 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             fontSize: axisFontSize,
           }
         : undefined,
-    },
-    dataLabels: {
+      },
+      dataLabels: {
       visible: dataLabelsVisible,
       placement: viewportLabelPlacement,
       labels: dataLabelTexts,
       fontSize: dataLabelFontSize,
       laneCount: isHorizontal ? Math.max(1, seriesRoles.length) : 4,
-      distance: isHorizontal ? 4 : 0,
-      minimumFontSize: MINIMUM_VISUAL_TEXT_FONT_SIZE / renderScale,
-      textBorderWidth: isHorizontal ? 2 : 0,
-    },
-    topOverlay: {
+      distance: isHorizontal ? logicalCartesianLabelDistance('bar', renderScale) : 0,
+        minimumFontSize: MINIMUM_CHART_FONT_SIZE / renderScale,
+      textBorderWidth: 0,
+      },
+      topOverlay: {
       visible: Number(input.viewportTopInset) > 0,
       height: Math.max(0, Number(input.viewportTopInset) || 0),
-    },
-    categoryNavigation: {
+      },
+      categoryNavigation: {
       categoryCount: rows.length,
       seriesCount: seriesRoles.length,
-      longestCategoryWidth,
-      longestValueLabelWidth: estimatedLabelWidth,
-      labelHeight: estimatedLabelHeight,
+      longestCategoryWidth: longestCategoryWidth * renderScale,
+      longestValueLabelWidth: estimatedLabelWidth * renderScale,
+      labelHeight: estimatedLabelHeight * renderScale,
+      },
     },
   });
-  const showLegend = viewport.legend.visible;
-  const valueSplitNumber = viewport.mode === 'regular'
-    ? 5
-    : viewport.mode === 'compact'
-      ? 3
-      : 2;
-  const showValueAxisLabels = viewport.mode !== 'micro';
-  const showAxisNames = viewport.mode === 'regular';
+  const viewport = geometry.viewport;
+  const prioritizeCoreLabels = viewport.prioritizeCoreLabels;
+  axisFontSize = geometry.strategy.text.axisFontSize;
+  dataLabelFontSize = geometry.strategy.text.labelFontSize;
+  const showLegend = viewport.legend.visible && !size.tiny;
+  const valueSplitNumber = geometry.strategy.axis.valueSplitNumber;
+  const showValueAxisLabels = geometry.strategy.axis.reserveOutsideLabels;
+  const showAxisNames = geometry.strategy.axis.showNames;
   const visibleCategoryCount = Math.max(1, viewport.navigator.visibleCount || rows.length);
-  const barSeriesCount = Math.max(1, seriesRoles.filter((role) => role.type === 'bar').length);
-  const adaptive = resolveChartAdaptiveLayout({
-    chartType: config.chartType,
-    categoryAxis: isHorizontal ? 'y' : 'x',
-    visualWidth: size.width * renderScale,
-    visualHeight: size.height * renderScale,
-    plotWidth: viewport.safePlot.width * renderScale,
-    plotHeight: viewport.safePlot.height * renderScale,
-    categoryCount: rows.length,
-    seriesCount: seriesRoles.length,
-    longestCategoryWidth: longestCategoryWidth * renderScale,
-    longestValueLabelWidth: estimatedLabelWidth * renderScale,
-  });
-  const categoryPlotSpan = isHorizontal ? viewport.safePlot.height : viewport.safePlot.width;
-  const slotWidth = categoryPlotSpan / visibleCategoryCount;
-  const groupWidth = slotWidth * adaptive.bar.targetOccupancy;
-  const automaticBarMaxWidth = Math.max(
-    adaptive.bar.minimumWidth,
-    groupWidth / barSeriesCount,
-  );
-  const rawConfiguredBarMaxWidth = config.barWidthMode === 'fixed'
-    ? normalizedOptionalFiniteNumber(customStyle.barMaxWidth)
-    : undefined;
-  const configuredBarMaxWidth = rawConfiguredBarMaxWidth === undefined
-    ? undefined
-    : Math.max(8, Math.min(96, rawConfiguredBarMaxWidth));
-  const resolvedBarMaxWidth = configuredBarMaxWidth === undefined
-    ? automaticBarMaxWidth
-    : Math.min(configuredBarMaxWidth, automaticBarMaxWidth);
+  const resolvedBarMaxWidth = geometry.bar.barMaxWidth;
   const constrainedRightLabelWidth = isHorizontal
     && resolvedLabelPosition === 'right'
     && viewport.dataLabels.rightTextMaxWidth !== undefined
@@ -788,37 +1045,47 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     && resolvedLabelPosition === 'right'
     && viewport.dataLabels.layoutFeasible === false
     && viewport.dataLabels.visibilityMode === 'accessibleMicro';
-  const explicitRightLabelFontSize = isHorizontal && resolvedLabelPosition === 'right'
-    ? viewport.dataLabels.fontSize ?? dataLabelFontSize
-    : dataLabelFontSize;
+  const explicitRightLabelFontSize = viewport.dataLabels.fontSize ?? dataLabelFontSize;
   const explicitRightLabelLineHeight = isHorizontal && resolvedLabelPosition === 'right'
     ? viewport.dataLabels.lineHeight
     : undefined;
   const explicitRightCategorySlotHeight = viewport.dataLabels.categorySlotHeight;
   const explicitRightLaneOffsets = viewport.dataLabels.laneOffsets || [];
-  const inlineHorizontalLabelFontSize = isHorizontal && resolvedLabelPosition !== 'right'
-    ? Math.min(
-        dataLabelFontSize,
-        (viewport.mode === 'regular' ? dataLabelFontSize : viewport.mode === 'compact' ? 10 : 9)
-          / renderScale,
-      )
-    : dataLabelFontSize;
+  const explicitRightLaneColumnOffsets = viewport.dataLabels.laneColumnOffsets || [];
+  const inlineHorizontalLabelFontSize = dataLabelFontSize;
+  const plotLabelWidth = Math.max(1, size.width - viewport.grid.left - viewport.grid.right);
+  const horizontalValuesBySeries = seriesRoles.map((role) => rows.map((row) => readValue(row, role.measure)));
+  const effectiveGrid = viewport.grid;
+  const horizontalFiniteValues = horizontalValuesBySeries.flatMap((values) => (
+    values.map(Number).filter(Number.isFinite)
+  ));
+  let horizontalValueMinimum = Math.min(0, ...horizontalFiniteValues);
+  let horizontalValueMaximum = Math.max(0, ...horizontalFiniteValues);
+  if (horizontalValueMinimum === horizontalValueMaximum) {
+    horizontalValueMinimum = -1;
+    horizontalValueMaximum = 1;
+  }
+  const effectiveBarCategoryGapPercent = geometry.bar.categoryGapPercent;
+  const constrainedPlotLabelWidth = estimatedLabelWidth > plotLabelWidth
+    && (!isHorizontal || seriesRoles.length === 1)
+    ? plotLabelWidth
+    : undefined;
   const verticalLabelTopClearance = !isHorizontal
     && showCartesianAxis
     && (viewport.axes.yLeft.inside || viewport.axes.yRight.inside)
     ? axisFontSize
     : 0;
   const labelLayoutSolver = createCartesianLabelLayoutSolver({
-    width: Math.max(1, size.width - viewport.grid.left - viewport.grid.right),
-    height: Math.max(1, size.height - viewport.grid.top - viewport.grid.bottom),
-    originX: viewport.grid.left,
-    originY: viewport.grid.top,
+    width: Math.max(1, size.width - effectiveGrid.left - effectiveGrid.right),
+    height: Math.max(1, size.height - effectiveGrid.top - effectiveGrid.bottom),
+    originX: effectiveGrid.left,
+    originY: effectiveGrid.top,
     categoryCount: visibleCategoryCount,
     seriesCount: Math.max(1, seriesRoles.length),
     estimatedLabelWidth,
     estimatedLabelHeight,
     fontSize: inlineHorizontalLabelFontSize,
-    minimumFontSize: MINIMUM_VISUAL_TEXT_FONT_SIZE / renderScale,
+    minimumFontSize: MINIMUM_CHART_FONT_SIZE / renderScale,
     topClearance: verticalLabelTopClearance,
     leftClearance: !isHorizontal && viewport.axes.yLeft.inside
       ? viewport.axes.yLeft.labelWidth + viewport.axes.yLeft.margin
@@ -827,12 +1094,27 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       ? viewport.axes.yRight.labelWidth + viewport.axes.yRight.margin
       : 0,
   });
-  const makeSeries = (measure: ChartMeasure, index: number, type: 'bar' | 'line', yAxisIndex = 0) => {
+  const makeSeries = (
+    measure: ChartMeasure,
+    index: number,
+    type: 'bar' | 'line',
+    seriesId: string,
+    yAxisIndex = 0,
+  ) => {
     const labelPosition = resolvedLabelPosition;
     const labelVisible = dataLabelsVisible && labelPosition !== 'none' && !accessibleMicroRightLabels;
-    const labelDistance = type === 'line' ? 8 : 4;
+    const labelDistance = logicalCartesianLabelDistance(type, renderScale);
     const explicitRightLaneOffset = explicitRightLaneOffsets[index] || 0;
+    const explicitRightLaneColumnOffset = explicitRightLaneColumnOffsets[index] || 0;
     const seriesData = rows.map((row) => readValue(row, measure));
+    const labelTexts = seriesData.map((value) => (
+      formatOptionalMeasureValue(value, measure, formatValue)
+    ));
+    const usesSharedHorizontalLabels = isHorizontal
+      && type === 'bar'
+      && labelPosition === 'auto'
+      && labelVisible;
+    const nativeLabelVisible = labelVisible && !usesSharedHorizontalLabels;
     const labelFormatter = (params: any) => {
       return formatOptionalMeasureValue(params?.value, measure, formatValue);
     };
@@ -847,18 +1129,23 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     const barGlow = visibleEffectColor(barToken?.glow);
     const lineGlow = visibleEffectColor(lineToken?.glow);
     return {
+      id: seriesId,
       name: measureLabel(measure),
       type,
-      __dashboardCartesianLabelsRequired: labelVisible,
+      __dashboardCartesianLabelsRequired: nativeLabelVisible,
       __dashboardHorizontalBarLabelLayout: isHorizontal,
+      __dashboardSharedHorizontalBarLabels: usesSharedHorizontalLabels,
+      __dashboardHorizontalBarLabelTexts: usesSharedHorizontalLabels ? labelTexts : undefined,
+      __dashboardHorizontalBarLabelFontSize: usesSharedHorizontalLabels ? inlineHorizontalLabelFontSize : undefined,
+      __dashboardHorizontalBarLabelFontFamily: usesSharedHorizontalLabels ? CHART_FONT_FAMILY : undefined,
       __dashboardEstimatedLabelWidth: estimatedLabelWidth,
       __dashboardEstimatedLabelHeight: estimatedLabelHeight,
       data: seriesData,
       smooth: type === 'line' ? (config.line?.smooth ?? config.lineSmooth !== false) : undefined,
       yAxisIndex,
-      barGap: type === 'bar' ? config.barGap : undefined,
-      barCategoryGap: type === 'bar' ? config.barCategoryGap : undefined,
-      barMaxWidth: type === 'bar' ? resolvedBarMaxWidth : undefined,
+      barGap: type === 'bar' ? `${geometry.bar.seriesGapPercent}%` : undefined,
+      barCategoryGap: type === 'bar' ? `${effectiveBarCategoryGapPercent}%` : undefined,
+      barMaxWidth: type === 'bar' && config.barWidthMode === 'fixed' ? resolvedBarMaxWidth : undefined,
       lineStyle: type === 'line' ? {
         color: themedSeriesColor,
         width: config.line?.width ?? lineToken?.width ?? 2,
@@ -873,7 +1160,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       ) ? {
         opacity: lineToken?.areaOpacity ?? 0.14,
       } : undefined,
-      showSymbol: type === 'line' ? labelVisible : undefined,
+      showSymbol: type === 'line' ? nativeLabelVisible : undefined,
       symbolSize: type === 'line' ? (lineToken?.symbolSize ?? 5) : undefined,
       emphasis: {
         focus: 'series',
@@ -891,7 +1178,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           ? (isHorizontal ? [0, barRadius, barRadius, 0] : [barRadius, barRadius, 0, 0])
           : 0,
       },
-      labelLine: !isHorizontal && labelVisible
+      labelLine: !isHorizontal && nativeLabelVisible
         ? {
             show: true,
             lineStyle: {
@@ -901,19 +1188,22 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             },
           }
         : undefined,
-      labelLayout: labelVisible && isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
+      labelLayout: nativeLabelVisible && isHorizontal && labelPosition === 'right' && explicitRightCategorySlotHeight
         ? (params: any) => ({
+            x: size.width - viewport.grid.right + labelDistance + explicitRightLaneColumnOffset,
             y: viewport.grid.top
               + (Math.max(0, Math.trunc(Number(params?.dataIndex) || 0)) + 0.5)
                 * explicitRightCategorySlotHeight
               + explicitRightLaneOffset,
+            align: 'left',
             verticalAlign: 'middle',
             hideOverlap: false,
           })
         : isHorizontal && labelPosition !== 'auto'
+          && !(labelPosition === 'inside' && seriesRoles.length > 1)
           ? { hideOverlap: false }
         : buildLabelLayout({
-            visible: labelVisible,
+            visible: nativeLabelVisible,
             seriesIndex: index,
             type,
             orientation: isHorizontal ? 'horizontal' : 'vertical',
@@ -922,31 +1212,44 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
             distance: labelDistance,
           }),
       label: {
-        show: labelVisible,
+        show: nativeLabelVisible,
         position: labelPosition,
         distance: labelDistance,
         formatter: labelFormatter,
         color: isHorizontal
-          ? (input.renderTokens?.text.primary ?? '#172433')
+          ? labelPosition === 'auto'
+            ? (input.renderTokens?.text.primary ?? '#172433')
+            : labelPosition === 'inside'
+            ? readableLabelColor(
+                input.renderTokens?.text.primary ?? '#172433',
+                fillContrastBackgrounds(themedSeriesColor, colors[index % colors.length]),
+                input.renderTokens?.mode,
+              )
+            : readableLabelColor(
+                input.renderTokens?.text.primary ?? '#172433',
+                [input.renderTokens?.surface?.component ?? (input.renderTokens?.mode === 'dark' ? '#000000' : '#FFFFFF')],
+                input.renderTokens?.mode,
+              )
           : (labelToken?.color ?? input.renderTokens?.text.secondary),
-        textBorderColor: isHorizontal
-          ? (input.renderTokens?.tooltip.background ?? '#ffffff')
-          : undefined,
-        textBorderWidth: isHorizontal ? 2 : undefined,
+        textBorderWidth: 0,
+        textShadowBlur: 0,
         fontSize: isHorizontal && labelPosition !== 'right'
           ? inlineHorizontalLabelFontSize
           : explicitRightLabelFontSize,
         lineHeight: explicitRightLabelLineHeight,
-        width: constrainedRightLabelWidth,
-        overflow: constrainedRightLabelWidth === undefined ? undefined : 'breakAll',
+        width: constrainedRightLabelWidth ?? constrainedPlotLabelWidth,
+        overflow: constrainedRightLabelWidth === undefined && constrainedPlotLabelWidth === undefined
+          ? undefined
+          : 'breakAll',
       },
     };
   };
 
-  const series = seriesRoles.map((role) => makeSeries(
+  const series = seriesRoles.map((role, seriesIndex) => makeSeries(
     role.measure,
     role.colorIndex,
     role.type,
+    seriesBindings[seriesIndex].seriesId,
     role.yAxisIndex,
   ));
   const detailedAccessibleSummary = accessibleMicroRightLabels
@@ -963,10 +1266,107 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       : undefined);
   const horizontalLabelWidth = viewport.axes.yLeft.labelWidth;
   const legendEdge = visuallyCompact ? 4 : 6;
+  const measuredXCategoryWidth = (text: string) => estimateCartesianLabelTextWidth(
+    text,
+    axisFontSize,
+    CHART_FONT_FAMILY,
+    measureChartText,
+  );
+  const categoryLabelCounts = new Map<string, number>();
+  categories.forEach((category) => {
+    categoryLabelCounts.set(category, (categoryLabelCounts.get(category) || 0) + 1);
+  });
+  const fitMeasuredPrefix = (characters: string[], maxWidth: number) => {
+    let text = '';
+    let consumed = 0;
+    for (const character of characters) {
+      const candidate = text + character;
+      if (text && measuredXCategoryWidth(candidate) > maxWidth) break;
+      text = candidate;
+      consumed += 1;
+    }
+    return {
+      text: text || characters[0] || '',
+      consumed: Math.max(1, consumed),
+    };
+  };
+  const firstNumericToken = (text: string) => {
+    const match = text.match(/\d+/);
+    return match?.[0] || '';
+  };
+  const fitMeasuredSuffixWithEllipsis = (characters: string[], maxWidth: number, requiredToken = '') => {
+    const ellipsis = '...';
+    let suffix = '';
+    for (let index = characters.length - 1; index >= 0; index -= 1) {
+      const candidate = `${characters[index]}${suffix}`;
+      if (measuredXCategoryWidth(`${ellipsis}${candidate}`) > maxWidth) {
+        if (suffix) break;
+        continue;
+      }
+      suffix = candidate;
+    }
+    const suffixLabel = suffix ? `${ellipsis}${suffix}` : ellipsis;
+    const suffixNumericTokens: string[] = suffixLabel.match(/\d+/g) ?? [];
+    if (requiredToken && !suffixNumericTokens.includes(requiredToken)) {
+      const tokenLabel = `${ellipsis}${requiredToken}`;
+      if (measuredXCategoryWidth(tokenLabel) <= maxWidth) return tokenLabel;
+      if (measuredXCategoryWidth(requiredToken) <= maxWidth) return requiredToken;
+      return fitMeasuredSuffixWithEllipsis([...requiredToken], maxWidth);
+    }
+    return suffixLabel;
+  };
+  const categoryDisambiguationToken = (text: string, index?: number) => {
+    const numericToken = firstNumericToken(text);
+    if (numericToken) return numericToken;
+    const uniqueCategory = categoryLabelCounts.get(text) === 1;
+    let resolvedIndex = -1;
+    if (typeof index === 'number' && Number.isInteger(index)) {
+      resolvedIndex = index;
+    } else if (uniqueCategory) {
+      resolvedIndex = categories.indexOf(text);
+    }
+    if (
+      Number.isInteger(resolvedIndex)
+      && resolvedIndex >= 0
+      && uniqueCategory
+    ) {
+      return String(resolvedIndex + 1);
+    }
+    return '';
+  };
+  const formatXCategory = (value: unknown, index?: number) => {
+    const characters = [...String(value ?? '')];
+    const maxLines = Math.max(1, Math.trunc(viewport.axes.x.maxLines) || 1);
+    const labelWidth = Math.max(1, viewport.axes.x.labelWidth);
+    const fullText = characters.join('');
+    const requiredToken = categoryDisambiguationToken(fullText, index);
+    if (measuredXCategoryWidth(fullText) <= labelWidth) return fullText;
+    if (maxLines > 1) {
+      const lines = [];
+      let remaining = characters;
+      for (let lineIndex = 0; lineIndex < maxLines; lineIndex += 1) {
+        const remainingText = remaining.join('');
+        if (measuredXCategoryWidth(remainingText) <= labelWidth) {
+          lines.push(remainingText);
+          return lines.join('\n');
+        }
+        if (lineIndex === maxLines - 1) {
+          lines.push(fitMeasuredSuffixWithEllipsis(remaining, labelWidth, requiredToken));
+          return lines.join('\n');
+        }
+        const prefix = fitMeasuredPrefix(remaining, labelWidth);
+        lines.push(prefix.text);
+        remaining = remaining.slice(prefix.consumed);
+      }
+      return lines.join('\n');
+    }
+    return fitMeasuredSuffixWithEllipsis(characters, labelWidth, requiredToken);
+  };
   const formatCategory = (value: unknown) => String(value ?? '');
-  return {
+  return withUnifiedChartTypography({
     __dashboardAdaptiveMode: viewport.mode,
     __dashboardAccessibleSummary: accessibleSummary,
+    __dashboardGeometrySignature: geometry.signature,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },
@@ -982,7 +1382,14 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         const items = Array.isArray(params) ? params : [params];
         const titleText = items[0]?.axisValueLabel || items[0]?.name || '';
         const lines = items.map((item: any) => {
-          const measure = seriesMeasures[item.seriesIndex] || seriesMeasures.find((entry) => item.seriesName === measureLabel(entry)) || seriesMeasures[0];
+          const seriesId = String(item?.seriesId ?? '').trim();
+          const seriesName = String(item?.seriesName ?? '').trim();
+          const seriesIndex = Number(item?.seriesIndex);
+          const measure = (seriesId ? seriesMeasureById.get(seriesId) : undefined)
+            ?? (seriesName ? seriesMeasureByUniqueName.get(seriesName) : undefined)
+            ?? (Number.isInteger(seriesIndex) && seriesIndex >= 0 && seriesIndex < seriesMeasures.length
+              ? seriesMeasures[seriesIndex]
+              : seriesMeasures[0]);
           const rawValue = item.value ?? (item.data && typeof item.data === 'object' ? item.data.value : item.data);
           return String(item.marker || '') + item.seriesName + ': ' + formatOptionalMeasureValue(rawValue, measure, formatValue);
         });
@@ -992,21 +1399,11 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
     legend: showLegend ? {
       ...(viewport.navigator.enabled ? { padding: 0 } : {}),
       ...(viewport.legend.mode === 'scroll' ? { pageFormatter: () => '' } : {}),
-      ...(viewport.legend.position === 'right'
-        ? {
-            right: legendEdge,
-            top: 'middle',
-            orient: 'vertical',
-            width: Math.max(1, viewport.legend.band - legendEdge),
-            height: Math.max(1, viewport.safePlot.height),
-          }
-        : {
-            bottom: legendEdge,
-            orient: 'horizontal',
-            left: viewport.grid.left,
-            right: viewport.grid.right,
-            height: Math.max(1, viewport.legend.band - legendEdge),
-          }),
+      bottom: legendEdge,
+      orient: 'horizontal',
+      left: viewport.grid.left,
+      right: viewport.grid.right,
+      height: Math.max(1, viewport.legend.band - legendEdge),
       type: viewport.legend.mode,
       data: series.map((item: any) => item.name),
       itemWidth: legendToken?.itemWidth,
@@ -1014,16 +1411,18 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
       inactiveColor: legendToken?.inactiveColor,
       textStyle: { fontSize: axisFontSize, color: legendToken?.color ?? input.renderTokens?.text.secondary },
     } : { show: false },
-    grid: viewport.grid,
+    grid: effectiveGrid,
     ...(viewport.navigator.enabled ? { dataZoom: [viewport.navigator.option] } : {}),
     xAxis: {
       ...axisVisual,
-      show: showCartesianAxis,
+      show: showCartesianAxis && !prioritizeCoreLabels,
       type: isHorizontal ? 'value' : 'category',
+      min: isHorizontal ? horizontalValueMinimum : undefined,
+      max: isHorizontal ? horizontalValueMaximum : undefined,
       name: config.xAxisName || '',
       data: isHorizontal ? undefined : categories,
       axisLabel: {
-        show: showXAxisLabels,
+        show: showXAxisLabels && !prioritizeCoreLabels,
         fontSize: viewport.axes.x.fontSize,
         color: input.renderTokens?.text.secondary,
         rotate: 0,
@@ -1032,13 +1431,18 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         interval: isHorizontal ? undefined : 0,
         hideOverlap: isHorizontal,
         align: isHorizontal ? 'right' : undefined,
-        formatter: isHorizontal ? axisLabelFormatter(config.yFields) : formatCategory,
+        width: isHorizontal ? undefined : viewport.axes.x.labelWidth,
+        height: isHorizontal ? undefined : viewport.axes.x.lineHeight * viewport.axes.x.maxLines,
+        lineHeight: isHorizontal ? undefined : viewport.axes.x.lineHeight,
+        overflow: isHorizontal ? undefined : 'truncate',
+        formatter: isHorizontal ? axisLabelFormatter(config.yFields) : formatXCategory,
       },
     },
     yAxis: config.chartType === 'combo' && config.lineMeasures.length > 0
       ? [
         {
           ...axisVisual,
+          __measureIds: measureAuditIds(leftAxisMeasures),
           show: showCartesianAxis,
           type: 'value',
           splitNumber: valueSplitNumber,
@@ -1049,6 +1453,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           axisLabel: {
             show: showValueAxisLabels,
             showMinLabel: showVerticalValueAxisMinLabel,
+            showMaxLabel: showVerticalValueAxisMaxLabel,
             inside: viewport.axes.yLeft.inside,
             fontSize: axisFontSize,
             color: input.renderTokens?.text.secondary,
@@ -1058,6 +1463,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         },
         {
           ...axisVisual,
+          __measureIds: measureAuditIds(rightAxisMeasures),
           show: showCartesianAxis,
           type: 'value',
           splitNumber: valueSplitNumber,
@@ -1069,23 +1475,23 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
           axisLine: { show: false },
           axisTick: { show: false },
           splitLine: { show: false },
-          axisLabel: { show: showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
+          axisLabel: { show: showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, showMaxLabel: showVerticalValueAxisMaxLabel, inside: viewport.axes.yRight.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yRight.margin, formatter: axisLabelFormatter(rightAxisMeasures) },
         },
       ]
       : {
         ...axisVisual,
-        show: showCartesianAxis,
+        show: showCartesianAxis && !prioritizeCoreLabels,
         type: isHorizontal ? 'category' : 'value',
         splitNumber: !isHorizontal ? valueSplitNumber : undefined,
         name: showAxisNames ? config.leftYAxisName || config.xAxisName || '' : '',
         data: isHorizontal ? categories : undefined,
         axisLabel: isHorizontal
-          ? { show: isMiniTrend ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
-          : { show: isMiniTrend ? false : showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
+          ? { show: isMiniTrend || prioritizeCoreLabels ? false : true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, width: horizontalLabelWidth, margin: viewport.axes.yLeft.margin, interval: 0, hideOverlap: false, overflow: 'breakAll', formatter: (value: unknown) => String(value ?? '') }
+          : { show: isMiniTrend ? false : showValueAxisLabels, showMinLabel: showVerticalValueAxisMinLabel, showMaxLabel: showVerticalValueAxisMaxLabel, inside: viewport.axes.yLeft.inside, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(config.yFields) },
         inverse: isHorizontal || undefined,
       },
     series,
-  };
+  });
 }
 
 function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartViewConfig): any {
@@ -1093,12 +1499,14 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
   const size = axisOptionSize(input.size);
   const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
   const measure = config.yFields[0] || { field: '' };
-  const data = rows.map((row, index) => ({
-    name: categoryLabel(row, config.xField) || `阶段${index + 1}`,
-    value: readValue(row, measure),
-  }));
+  const data = radialCategoryData(rows, config.xField, measure, '阶段');
+  const showLegend = data.length > 1 && !size.tiny;
+  const radialLayout = radialChartLayout(size, showLegend);
   const funnelDataLabelsVisible = true;
   return {
+    __dashboardAccessibleSummary: data.length
+      ? `类别: ${data.map((item) => item.name).join(', ')}`
+      : undefined,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },
@@ -1110,10 +1518,16 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
       formatter: (params: any) =>
         `${params.name}: ${formatOptionalMeasureValue(params.value, measure, input.formatValue || formatMeasureValue)}`,
     },
-    legend: data.length > 1 && !size.tiny
+    legend: showLegend
       ? {
           bottom: 0,
+          left: size.compact ? 8 : 12,
+          right: size.compact ? 8 : 12,
+          orient: 'horizontal',
           type: 'scroll',
+          height: radialLayout.legendHeight,
+          data: data.map((item) => item.name),
+          pageFormatter: () => '',
           itemWidth: input.renderTokens?.chart.legend?.itemWidth,
           itemHeight: input.renderTokens?.chart.legend?.itemHeight,
           inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
@@ -1122,11 +1536,12 @@ function buildFunnelChartOption(input: AxisOptionInput, config: NormalizedChartV
       : { show: false },
     series: [
       {
+        name: measureLabel(measure),
         type: 'funnel',
-        top: size.compact ? 10 : 28,
+        top: radialLayout.plotTop,
         left: size.compact ? 8 : 18,
         right: size.compact ? 8 : 18,
-        bottom: data.length > 1 && !size.tiny ? 28 : 10,
+        bottom: radialLayout.plotBottom,
         minSize: '28%',
         maxSize: '92%',
         sort: config.funnelSort || 'descending',
@@ -1156,14 +1571,28 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   const size = axisOptionSize(input.size);
   const colors = input.colors || input.renderTokens?.chart.palette || DEFAULT_COLORS;
   const xField = config.xField[0] || '';
-  const yMeasure = config.yFields[0] || { field: '' };
-  const sizeMeasure = config.yFields[1] || null;
   const isBubble = config.chartType === 'bubble';
+  const configuredSizeField = String(config.bubbleSizeField || '').trim();
+  const hasConfiguredSizeField = Object.prototype.hasOwnProperty.call(config, 'bubbleSizeField');
+  const configuredSizeIndex = configuredSizeField
+    ? config.yFields.findIndex((measure) => measure.id === configuredSizeField || measure.field === configuredSizeField)
+    : -1;
+  const sizeMeasureIndex = isBubble && hasConfiguredSizeField
+    ? configuredSizeIndex
+    : isBubble && config.yFields.length > 1
+      ? 1
+    : -1;
+  const sizeMeasure = sizeMeasureIndex >= 0 ? config.yFields[sizeMeasureIndex] : null;
+  const seriesMeasures = config.yFields.filter((_, index) => index !== sizeMeasureIndex);
+  const seriesBindings = measureSeriesBindings(
+    seriesMeasures.length ? seriesMeasures : [{ field: '' }],
+  );
+  const legendRequested = seriesBindings.length > 1;
+  const showLegend = legendRequested && !size.tiny;
   const xValues = rows.map((row, index) => {
     const value = xField ? Number(row[xField]) : index + 1;
     return Number.isFinite(value) ? value : index + 1;
   });
-  const yValues = rows.map((row) => readValue(row, yMeasure));
   const bubbleValues = rows.map((row) => sizeMeasure ? Math.max(0, readValue(row, sizeMeasure) ?? 0) : 0);
   const minBubble = bubbleValues.length ? Math.min(...bubbleValues) : 0;
   const maxBubble = bubbleValues.length ? Math.max(...bubbleValues) : 0;
@@ -1183,46 +1612,114 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
   };
   const scatterDataLabelsVisible = true;
   const renderScale = Math.max(0.05, Number(input.renderScale) || 1);
-  const axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
-  const dataLabelFontSize = readableLogicalFontSize(
+  let axisFontSize = readableLogicalFontSize(size.compact ? 9 : 10, renderScale);
+  let dataLabelFontSize = readableLogicalFontSize(
     Math.max(
-      MINIMUM_VISUAL_TEXT_FONT_SIZE,
-      Number(input.renderTokens?.chart.label?.fontSize) || MINIMUM_VISUAL_TEXT_FONT_SIZE,
+      MINIMUM_CHART_FONT_SIZE,
+      Number(input.renderTokens?.chart.label?.fontSize) || MINIMUM_CHART_FONT_SIZE,
     ),
     renderScale,
   );
-  const viewport = resolveChartViewport({
+  const geometry = resolveChartGeometry({
     chartType: config.chartType,
-    seriesCount: 1,
+    fontFamily: CHART_FONT_FAMILY,
+    measureText: measureChartText,
     logicalSize: { width: size.width, height: size.height },
     renderScale,
-    title: { visible: false, height: 0 },
-    legend: { visible: false, position: 'none', height: 0 },
-    axes: {
-      x: { visible: true, type: 'value', labels: numericAxisLabels(xValues), fontSize: axisFontSize },
-      yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, [yMeasure]), fontSize: axisFontSize },
-    },
-    dataLabels: {
-      visible: scatterDataLabelsVisible,
-      placement: 'inside',
-      labels: !scatterDataLabelsVisible
-        ? []
-        : rows.map((row) => formatOptionalMeasureValue(
-            readValue(row, yMeasure),
-            yMeasure,
-            input.formatValue || formatMeasureValue,
-          )),
-      fontSize: dataLabelFontSize,
-      laneCount: 1,
-    },
-    topOverlay: {
-      visible: Number(input.viewportTopInset) > 0,
-      height: Math.max(0, Number(input.viewportTopInset) || 0),
+    categories: [],
+    totalSeriesCount: seriesBindings.length,
+    barSeriesCount: 0,
+    legendRequested,
+    axisFontSize,
+    dataLabelFontSize,
+    titleFontSize: 13,
+    viewportInput: {
+      title: { visible: false, height: 0 },
+      legend: {
+        visible: showLegend,
+        position: showLegend ? 'bottom' : 'none',
+        height: showLegend ? Math.ceil((size.compact ? 20 : 24) / renderScale) : 0,
+      },
+      axes: {
+        x: { visible: true, type: 'value', labels: numericAxisLabels(xValues), fontSize: axisFontSize },
+        yLeft: { visible: true, type: 'value', labels: valueAxisLabels(rows, seriesMeasures), fontSize: axisFontSize },
+      },
+      dataLabels: {
+        visible: scatterDataLabelsVisible,
+        placement: 'inside',
+        labels: !scatterDataLabelsVisible
+          ? []
+          : seriesMeasures.flatMap((measure) => rows.map((row) => formatOptionalMeasureValue(
+              readValue(row, measure),
+              measure,
+              input.formatValue || formatMeasureValue,
+            ))),
+        fontSize: dataLabelFontSize,
+        laneCount: Math.max(1, seriesBindings.length),
+      },
+      topOverlay: {
+        visible: Number(input.viewportTopInset) > 0,
+        height: Math.max(0, Number(input.viewportTopInset) || 0),
+      },
     },
   });
+  const viewport = geometry.viewport;
+  axisFontSize = geometry.strategy.text.axisFontSize;
+  dataLabelFontSize = geometry.strategy.text.labelFontSize;
+  const measureBySeriesId = new Map(seriesBindings.map((binding) => [binding.seriesId, binding.measure]));
+  const measureBySeriesName = new Map(seriesBindings.map((binding) => [binding.seriesName, binding.measure]));
+  const measureForParams = (params: any): ChartMeasure => (
+    measureBySeriesId.get(String(params?.seriesId || ''))
+    || measureBySeriesName.get(String(params?.seriesName || ''))
+    || seriesBindings[Math.max(0, Number(params?.seriesIndex) || 0)]?.measure
+    || seriesBindings[0].measure
+  );
+  const series = seriesBindings.map((binding, seriesIndex) => ({
+    id: binding.seriesId,
+    name: binding.seriesName,
+    type: 'scatter',
+    data: rows.map((row, index) => [
+      xValues[index],
+      readValue(row, binding.measure),
+      bubbleValues[index],
+      categoryLabel(row, config.xField.slice(1)) || String(row.name ?? row.shop ?? row.category ?? `项${index + 1}`),
+    ]),
+    symbolSize: isBubble && sizeMeasure ? bubbleSize : (size.compact ? 7 : 10),
+    itemStyle: {
+      color: colors[seriesIndex % colors.length],
+      opacity: isBubble ? 0.76 : 0.84,
+      shadowColor: input.renderTokens?.chart.line?.glow,
+      shadowBlur: input.renderTokens?.chart.line?.glow ? 10 : 0,
+    },
+    label: {
+      show: scatterDataLabelsVisible,
+      color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
+      fontSize: dataLabelFontSize,
+      formatter: (params: any) => {
+        const value = Array.isArray(params.value) ? params.value : [];
+        const titleText = String(value[3] || params.name || '');
+        const formattedValue = formatOptionalMeasureValue(
+          value[1],
+          binding.measure,
+          input.formatValue || formatMeasureValue,
+        );
+        return titleText ? `${titleText}: ${formattedValue}` : formattedValue;
+      },
+    },
+    emphasis: { focus: 'series' },
+  }));
+  const accessibleSummary = legendRequested && !showLegend
+    ? `系列: ${series.map((item) => item.name).join(', ')}`
+    : undefined;
   return {
+    __dashboardAccessibleSummary: accessibleSummary,
+    __dashboardGeometrySignature: geometry.signature,
     backgroundColor: input.renderTokens?.surface?.plot,
+    color: colors,
     title: { show: false },
+    aria: accessibleSummary
+      ? { enabled: true, label: { enabled: true, description: accessibleSummary } }
+      : undefined,
     tooltip: {
       trigger: 'item',
       backgroundColor: input.renderTokens?.tooltip.background,
@@ -1231,14 +1728,31 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
       formatter: (params: any) => {
         const value = Array.isArray(params.value) ? params.value : [];
         const titleText = String(value[3] || params.name || '');
+        const seriesMeasure = measureForParams(params);
         return [
           titleText,
           `${xField || 'X'}: ${value[0] ?? ''}`,
-          `${measureLabel(yMeasure)}: ${formatOptionalMeasureValue(value[1], yMeasure, input.formatValue || formatMeasureValue)}`,
+          `${measureLabel(seriesMeasure)}: ${formatOptionalMeasureValue(value[1], seriesMeasure, input.formatValue || formatMeasureValue)}`,
           isBubble && sizeMeasure ? `${measureLabel(sizeMeasure)}: ${formatOptionalMeasureValue(value[2], sizeMeasure, input.formatValue || formatMeasureValue)}` : '',
         ].filter(Boolean).join('<br/>');
       },
     },
+    legend: showLegend
+      ? {
+          bottom: 0,
+          left: size.compact ? 8 : 12,
+          right: size.compact ? 8 : 12,
+          orient: 'horizontal',
+          type: 'scroll',
+          height: size.compact ? 20 : 24,
+          data: series.map((item) => item.name),
+          pageFormatter: () => '',
+          itemWidth: input.renderTokens?.chart.legend?.itemWidth ?? 10,
+          itemHeight: input.renderTokens?.chart.legend?.itemHeight ?? 8,
+          inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
+          textStyle: { fontSize: 10, color: input.renderTokens?.chart.legend?.color ?? input.renderTokens?.text.secondary },
+        }
+      : { show: false },
     grid: viewport.grid,
     xAxis: {
       ...axisVisual,
@@ -1248,57 +1762,28 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     yAxis: {
       ...axisVisual,
       type: 'value',
-      axisLabel: { show: true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter([yMeasure]) },
+      axisLabel: { show: true, fontSize: axisFontSize, color: input.renderTokens?.text.secondary, margin: viewport.axes.yLeft.margin, formatter: axisLabelFormatter(seriesMeasures) },
     },
-    series: [
-      {
-        name: measureLabel(yMeasure),
-        type: 'scatter',
-        data: rows.map((row, index) => [
-          xValues[index],
-          yValues[index],
-          bubbleValues[index],
-          categoryLabel(row, config.xField.slice(1)) || String(row.name ?? row.shop ?? row.category ?? `项${index + 1}`),
-        ]),
-        symbolSize: isBubble ? bubbleSize : (size.compact ? 7 : 10),
-        itemStyle: {
-          color: colors[0],
-          opacity: isBubble ? 0.76 : 0.84,
-          shadowColor: input.renderTokens?.chart.line?.glow,
-          shadowBlur: input.renderTokens?.chart.line?.glow ? 10 : 0,
-        },
-        label: {
-          show: scatterDataLabelsVisible,
-          color: input.renderTokens?.chart.label?.color ?? input.renderTokens?.text.secondary,
-          fontSize: dataLabelFontSize,
-          formatter: (params: any) => {
-            const value = Array.isArray(params.value) ? params.value : [];
-            const titleText = String(value[3] || params.name || '');
-            const formattedValue = formatOptionalMeasureValue(value[1], yMeasure, input.formatValue || formatMeasureValue);
-            return titleText ? `${titleText}: ${formattedValue}` : formattedValue;
-          },
-        },
-        emphasis: { focus: 'series' },
-      },
-    ],
+    series,
   };
 }
 
 export function buildDashboardChartOption(input: AxisOptionInput): any {
   const config = normalizeChartViewConfig(input.config);
-  if (config.chartType === 'funnel') return buildFunnelChartOption(input, config);
-  if (isScatterLikeChartType(config.chartType)) return buildScatterChartOption(input, config);
+  if (config.chartType === 'funnel') return withUnifiedChartTypography(buildFunnelChartOption(input, config));
+  if (isScatterLikeChartType(config.chartType)) return withUnifiedChartTypography(buildScatterChartOption(input, config));
   if (config.chartType === 'pie') {
     const rows = input.rows || [];
     const size = axisOptionSize(input.size);
     const measure = config.yFields[0] || { field: '' };
-    const showLegend = rows.length > 1 && !size.tiny;
-    const data = rows.map((row, index) => ({
-      name: categoryLabel(row, config.xField) || `项${index + 1}`,
-      value: readValue(row, measure),
-    }));
+    const data = radialCategoryData(rows, config.xField, measure, '项');
+    const showLegend = data.length > 1 && !size.tiny;
+    const radialLayout = radialChartLayout(size, showLegend);
     const pieDataLabelsVisible = true;
-    return {
+    return withUnifiedChartTypography({
+      __dashboardAccessibleSummary: data.length
+        ? `类别: ${data.map((item) => item.name).join(', ')}`
+        : undefined,
       backgroundColor: input.renderTokens?.surface?.plot,
       title: { show: false },
       tooltip: {
@@ -1312,7 +1797,13 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
       legend: showLegend
         ? {
             bottom: 0,
+            left: size.compact ? 8 : 12,
+            right: size.compact ? 8 : 12,
+            orient: 'horizontal',
             type: 'scroll',
+            height: radialLayout.legendHeight,
+            data: data.map((item) => item.name),
+            pageFormatter: () => '',
             itemWidth: input.renderTokens?.chart.legend?.itemWidth ?? 10,
             itemHeight: input.renderTokens?.chart.legend?.itemHeight ?? 8,
             inactiveColor: input.renderTokens?.chart.legend?.inactiveColor,
@@ -1322,10 +1813,11 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
       color: input.renderTokens?.chart.palette,
       series: [
         {
+          name: measureLabel(measure),
           type: 'pie',
           data,
-          radius: size.compact || size.dashboardTight ? ['34%', '82%'] : ['34%', '72%'],
-          center: ['50%', size.compact || size.dashboardTight ? '50%' : '52%'],
+          radius: [Math.round(radialLayout.outerRadius * 0.34), radialLayout.outerRadius],
+          center: [Math.round(size.width / 2), Math.round(radialLayout.centerY)],
           itemStyle: {
             borderColor: input.renderTokens?.border.subtle,
             borderWidth: input.renderTokens ? 1 : 0,
@@ -1339,7 +1831,7 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
           },
         },
       ],
-    };
+    });
   }
   if (config.chartType === 'gauge' || config.chartType === 'gaugeFull') {
     const rows = input.rows || [];
@@ -1365,7 +1857,7 @@ export function buildDashboardChartOption(input: AxisOptionInput): any {
       color: valueMeasure?.color,
       renderTokens: input.renderTokens,
     });
-    return { ...gaugeOption, backgroundColor: input.renderTokens?.surface?.plot };
+    return withUnifiedChartTypography({ ...gaugeOption, backgroundColor: input.renderTokens?.surface?.plot });
   }
   return buildAxisChartOption(input);
 }

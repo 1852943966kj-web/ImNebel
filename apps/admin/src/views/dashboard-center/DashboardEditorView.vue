@@ -544,7 +544,7 @@ import {
 import { resolveDashboardThemeRuntime } from "@shared/dashboardThemes";
 import DashboardCanvasBackground from "@shared/components/DashboardCanvasBackground.vue";
 import PageStatePanel from "@shared/components/PageStatePanel.vue";
-import { normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
+import { chartSpecForNewWrite, chartVisualSpecForNewWrite, normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
 import type { AnalysisChartAsset } from "@sanqingqi/schemas";
 import type { DashboardConfigSaveResult, DashboardLayoutMode, EditorComponent } from "@/types/dashboard-center";
 import type { ComponentRect } from "@/editor-components/canvas/componentResize";
@@ -1094,22 +1094,14 @@ function chartMeasureToFieldConfig(measure: any) {
   };
 }
 
-function chartAssetThemeRole(asset: AnalysisChartAsset): 'hero' | 'panel' | 'compact' | 'table' | 'metric' {
-  const visualRole = asset.chartSpec?.visual?.themeRole;
-  if (visualRole === 'hero' || visualRole === 'panel' || visualRole === 'compact' || visualRole === 'table' || visualRole === 'metric') return visualRole;
-  if (asset.chartType === 'metricCard') return 'metric';
-  if (asset.chartType === 'table') return 'table';
-  if (asset.chartType === 'gauge' || asset.chartType === 'gaugeFull') return 'compact';
-  return 'panel';
-}
-
 function resolveAnalysisChartAssetTitle(asset: AnalysisChartAsset): string {
   const spec = asset.chartSpec || {};
   return String(asset.title || asset.displayName || spec.title || asset.sourceRef?.analysisStepId || '未命名图表').trim() || '未命名图表';
 }
 
 function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: string): any {
-  const spec = asset.chartSpec || {};
+  const chartSpecSnapshot = chartSpecForNewWrite(asset.chartSpec);
+  const spec = chartSpecSnapshot;
   const queryPlan = asset.queryPlan || {};
   const sourceRef = asset.sourceRef;
   const assetTitle = resolveAnalysisChartAssetTitle(asset);
@@ -1132,8 +1124,7 @@ function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: s
   const tableFields = Array.isArray(asset.outputFields) && asset.outputFields.length
     ? [...asset.outputFields]
     : [...dimensions, ...measures.map((item: any) => item.field)].filter(Boolean);
-  const themeRole = chartAssetThemeRole(asset);
-  const chartSpecSnapshot = clonePlain(asset.chartSpec);
+  const visualDefaults = chartVisualSpecForNewWrite(asset.visualDefaults || spec.visual || {});
   const queryPlanSnapshot = clonePlain(asset.queryPlan);
   const specDataSource = spec.dataSource || {};
   const specInputNodeId = 'inputNodeId' in specDataSource ? specDataSource.inputNodeId : undefined;
@@ -1162,15 +1153,14 @@ function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: s
     queryPlanSnapshot: queryPlanSnapshot,
     dashboardOverrides: {
       titleOverride: assetTitle,
-      visual: clonePlain(asset.visualDefaults || spec.visual || {}),
-      themeRole: themeRole,
+      visual: clonePlain(visualDefaults),
       lockSourceRevision: false,
     },
     dashboardVisualOverrides: {
-      themeRole,
-      visual: clonePlain(asset.visualDefaults || spec.visual || {}),
+      visual: clonePlain(visualDefaults),
     },
     chartType: asset.chartType || spec.chartType || 'bar',
+    bubbleSizeField: spec.encodings?.size,
     title: assetTitle,
     xField: dimensions,
     yFields,
@@ -1186,7 +1176,7 @@ function chartAssetToViewConfig(asset: AnalysisChartAsset, fallbackDatasetId?: s
     legendField: '',
     aggregation: measures[0]?.aggregation || 'SUM',
     filters: clonePlain(queryPlan.filters || []),
-    customStyle: clonePlain(asset.visualDefaults || {}),
+    customStyle: clonePlain(visualDefaults),
     showGridLines: spec.visual?.axis?.showGrid !== false,
     softenAxisLines: spec.visual?.axis?.softenAxis !== false,
     roundedBars: spec.visual?.bar?.radius != null,

@@ -1,4 +1,10 @@
 import { stableFingerprint } from './dashboard-sync.js';
+import {
+  normalizeChartBarVisualSpec,
+  type ChartBarVisualSpec,
+} from './chart-bar-visual.js';
+
+export { barVisualOverridesFromViewConfig } from './chart-bar-visual.js';
 
 export type ChartRuntimeStateName =
   | 'loading'
@@ -80,11 +86,13 @@ export type ChartEncodings = {
   value?: string;
   target?: string;
   metrics?: string[];
+  size?: string;
 };
 
 export type ChartThemeRole = 'hero' | 'panel' | 'compact' | 'table' | 'metric';
 
 export type ChartVisualSpec = {
+  /** @deprecated Legacy snapshot compatibility only. Runtime roles are inferred from chart type and container. */
   themeRole?: ChartThemeRole;
   label?: {
     visible?: boolean;
@@ -108,13 +116,7 @@ export type ChartVisualSpec = {
     gradient?: boolean;
     glow?: boolean;
   }>;
-  bar?: {
-    radius?: number;
-    maxWidth?: number | 'auto';
-    gapPercent?: number;
-    categoryGapPercent?: number;
-    fillMode?: 'solid' | 'gradient' | 'glass';
-  };
+  bar?: ChartBarVisualSpec;
   line?: {
     smooth?: boolean;
     width?: number;
@@ -258,20 +260,6 @@ function optionalFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-function optionalClampedNumber(value: unknown, minimum: number, maximum: number): number | undefined {
-  const number = optionalFiniteNumber(value);
-  return number === undefined ? undefined : Math.max(minimum, Math.min(maximum, number));
-}
-
-function optionalPercent(value: unknown, maximum: number): number | undefined {
-  const text = cleanText(value);
-  if (!text) return undefined;
-  const numericText = text.endsWith('%') ? text.slice(0, -1).trim() : text;
-  if (!numericText) return undefined;
-  const number = Number(numericText);
-  return Number.isFinite(number) ? Math.max(0, Math.min(maximum, number)) : undefined;
-}
-
 function optionalBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
@@ -287,25 +275,8 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
   const leftYName = cleanText(viewConfig.leftYAxisName ?? customStyle.leftYAxisName) || undefined;
   const rightYName = cleanText(viewConfig.rightYAxisName ?? customStyle.rightYAxisName) || undefined;
   const roundedBars = optionalBoolean(viewConfig.roundedBars ?? customStyle.roundedBars);
-  const barRadius = optionalFiniteNumber(viewConfig.barRadius ?? customStyle.barRadius);
-  const rawBarMaxWidth = viewConfig.barMaxWidth ?? customStyle.barMaxWidth;
-  const barWidthMode = cleanText(viewConfig.barWidthMode ?? customStyle.barWidthMode).toLowerCase();
-  const rawBarMaxWidthText = cleanText(rawBarMaxWidth);
-  const barMaxWidth = barWidthMode === 'auto' || rawBarMaxWidthText.toLowerCase() === 'auto'
-    ? 'auto'
-    : rawBarMaxWidthText
-      ? optionalClampedNumber(rawBarMaxWidth, 8, 96)
-      : barWidthMode === 'fixed'
-        ? undefined
-        : 'auto';
-  const barGapPercent = optionalPercent(viewConfig.barGap ?? customStyle.barGap, 100);
-  const barCategoryGapPercent = optionalPercent(
-    viewConfig.barCategoryGap ?? customStyle.barCategoryGap,
-    80,
-  );
   const lineSmooth = optionalBoolean(viewConfig.lineSmooth ?? customStyle.lineSmooth);
   const visual: ChartVisualSpec = {
-    themeRole: 'panel',
     label: {
       visible: showLabel,
       position: labelPosition,
@@ -318,17 +289,7 @@ function normalizeChartVisualSpec(viewConfig: Record<string, unknown>): ChartVis
       ...(leftYName ? { leftYName } : {}),
       ...(rightYName ? { rightYName } : {}),
     },
-    bar: {
-      radius: barRadius,
-      maxWidth: barMaxWidth,
-      gapPercent: barGapPercent,
-      categoryGapPercent: barCategoryGapPercent,
-      fillMode: cleanText(viewConfig.barFillMode ?? customStyle.barFillMode) === 'glass'
-        ? 'glass'
-        : cleanText(viewConfig.barFillMode ?? customStyle.barFillMode) === 'solid'
-          ? 'solid'
-          : 'gradient',
-    },
+    bar: normalizeChartBarVisualSpec(viewConfig),
     line: {
       smooth: lineSmooth,
       area: optionalBoolean(viewConfig.lineArea ?? customStyle.lineArea),
@@ -588,6 +549,14 @@ export function migrateLegacyChartConfigToSpec(input: {
     : allMeasureIds.filter((id) => !comboLineIds.includes(id));
   const gaugeValueId = normalizeMeasure(roles.currentValue ?? roles.value, 0)?.id ?? allMeasureIds[0];
   const gaugeTargetId = normalizeMeasure(roles.targetValue, 1)?.id ?? allMeasureIds[1];
+  const hasLegacyBubbleSize = Object.prototype.hasOwnProperty.call(viewConfig, 'bubbleSizeField');
+  const legacyBubbleSize = cleanText(viewConfig.bubbleSizeField);
+  const bubbleSizeId = legacyBubbleSize
+    ? measures.find((measure) => (
+        measure.id === legacyBubbleSize
+        || (measure.kind === 'value' && measure.field === legacyBubbleSize)
+      ))?.id || legacyBubbleSize
+    : undefined;
 
   return {
     id: input.chartId,
@@ -613,6 +582,9 @@ export function migrateLegacyChartConfigToSpec(input: {
           : undefined,
       target: chartType === 'gauge' || chartType === 'gaugeFull' ? gaugeTargetId : undefined,
       metrics: chartType === 'metricCard' ? allMeasureIds : undefined,
+      ...(chartType === 'bubble' && hasLegacyBubbleSize
+        ? { size: bubbleSizeId || '' }
+        : {}),
     },
     visual: normalizeChartVisualSpec(viewConfig),
     interaction: {
@@ -635,6 +607,19 @@ function diagnostic(
 export function validateChartSpec(spec: ChartSpec): ChartValidationResult {
   const diagnostics: ChartDiagnostic[] = [];
   const measureIds = new Set(spec.measures.map((measure) => measure.id));
+  const seenMeasureIds = new Set<string>();
+
+  for (const measure of spec.measures) {
+    if (seenMeasureIds.has(measure.id)) {
+      diagnostics.push(diagnostic(
+        spec,
+        'MEASURE_ID_DUPLICATE',
+        `图表指标 ID“${measure.id}”重复`,
+        measure.id,
+      ));
+    }
+    seenMeasureIds.add(measure.id);
+  }
 
   for (const measure of spec.measures) {
     if (measure.kind !== 'ratio') continue;
@@ -648,6 +633,18 @@ export function validateChartSpec(spec: ChartSpec): ChartValidationResult {
     }
   }
 
+  if (
+    Object.prototype.hasOwnProperty.call(spec.encodings, 'size')
+    && !cleanText(spec.encodings.size)
+  ) {
+    diagnostics.push(diagnostic(
+      spec,
+      'ENCODING_MEASURE_MISSING',
+      '图表大小编码必须引用有效指标',
+      'encodings.size',
+    ));
+  }
+
   const encodedMeasureIds = uniqueText([
     ...(spec.encodings.y || []),
     ...(spec.encodings.bar || []),
@@ -655,6 +652,7 @@ export function validateChartSpec(spec: ChartSpec): ChartValidationResult {
     ...(spec.encodings.metrics || []),
     spec.encodings.value,
     spec.encodings.target,
+    spec.encodings.size,
   ]);
   for (const id of encodedMeasureIds) {
     if (!measureIds.has(id)) {

@@ -139,15 +139,10 @@ assert.match(
   /chartPlotContainer[\s\S]*width:\s*observedPlotSize\.value\?\.width[\s\S]*height:\s*observedPlotSize\.value\?\.height/,
   'Runtime 2.0 图表必须消费共享 renderer 测得的真实 plot 尺寸',
 );
-assert.match(
+assert.doesNotMatch(
   chartComponentSource,
-  /dashboardOverridesThemeRole[\s\S]*dashboardOverrides\.themeRole[\s\S]*dashboardVisualOverrides\.themeRole/,
-  '图表运行时应让 dashboardOverrides.themeRole 优先于快照和迁移默认值',
-);
-assert.match(
-  chartComponentSource,
-  /themeRole:\s*dashboardOverridesThemeRole\.value/,
-  'ChartSpec.visual.themeRole 必须显式采用看板侧主题角色覆盖',
+  /themeRole|dashboardOverridesThemeRole/,
+  '看板图表运行时不得再读取用户主题角色决定 ChartSpec 或容器语义',
 );
 for (const [name, source] of [
   ['chart', chartComponentSource],

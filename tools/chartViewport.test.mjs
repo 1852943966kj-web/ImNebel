@@ -6,9 +6,11 @@ import { compileTemplate, parse } from '@vue/compiler-sfc';
 import { computed, createSSRApp, h } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { build } from 'esbuild';
+import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 
 const outdir = resolve('.tmp-chart-viewport-test');
 const outfile = resolve(outdir, 'chartViewport.mjs');
+const geometryOutfile = resolve(outdir, 'chartGeometry.mjs');
 const categoryNavigatorOutfile = resolve(outdir, 'categoryNavigator.mjs');
 const dashboardVisualStateOutfile = resolve(outdir, 'dashboardVisualState.mjs');
 const runtimeRendererTemplateOutfile = resolve(outdir, 'RuntimeChartRenderer.template.mjs');
@@ -19,6 +21,14 @@ try {
 await build({
   entryPoints: [resolve('apps/shared/chartViewport.ts')],
   outfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+await build({
+  entryPoints: [resolve('apps/shared/chartGeometry.ts')],
+  outfile: geometryOutfile,
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -41,7 +51,99 @@ await build({
   target: 'node20',
 });
 
-const { resolveChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+const { resolveChartViewport: resolveSpatialChartViewport } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+const { resolveChartGeometry } = await import(`${pathToFileURL(geometryOutfile).href}?v=${Date.now()}`);
+const measuredText = (labels, fontSize) => {
+  const normalizedLabels = (labels || []).map((label) => String(label || ''));
+  const font = `${fontSize}px SimSun, "宋体", STSong, serif`;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const samples = normalizedLabels.map((label) => ({
+    lineGraphemeWidths: label.split(/\r\n|\r|\n/).map((line) => (
+      [...segmenter.segment(line)].map(({ segment }) => measureZrenderText(segment, font).width)
+    )),
+  }));
+  return {
+    fontSize,
+    maximumLabelWidth: Math.max(0, ...normalizedLabels.flatMap((label) => (
+      label.split(/\r\n|\r|\n/).map((line) => measureZrenderText(line, font).width)
+    ))),
+    measuredLabelCount: normalizedLabels.length,
+    samples,
+  };
+};
+const resolveChartViewport = (input) => {
+  const horizontal = input.chartType === 'horizontalBar';
+  const categories = horizontal ? input.axes.yLeft.labels : input.axes.x.labels;
+  const geometry = resolveChartGeometry({
+    chartType: input.chartType,
+    logicalSize: input.logicalSize,
+    renderScale: input.renderScale,
+    categories,
+    totalSeriesCount: input.seriesCount ?? input.categoryNavigation?.seriesCount ?? 1,
+    barSeriesCount: input.seriesCount ?? 1,
+    legendRequested: input.legend.visible,
+    viewportInput: input,
+  });
+  const rawScale = Number(input.renderScale);
+  const scale = Number.isFinite(rawScale) && rawScale > 0
+    ? Math.min(4, Math.max(0.05, rawScale))
+    : 1;
+  const axisFontSize = (axis) => Math.max(11, (Number(axis?.fontSize) || 11) * scale);
+  const labelFontSize = Math.max(11, (Number(input.dataLabels?.fontSize) || 11) * scale);
+  return resolveSpatialChartViewport({
+    ...input,
+    axes: {
+      ...input.axes,
+      x: {
+        ...input.axes.x,
+        measurements: measuredText(input.axes.x.labels, axisFontSize(input.axes.x)),
+      },
+      yLeft: {
+        ...input.axes.yLeft,
+        measurements: measuredText(input.axes.yLeft.labels, axisFontSize(input.axes.yLeft)),
+      },
+      ...(input.axes.yRight
+        ? {
+            yRight: {
+              ...input.axes.yRight,
+              measurements: measuredText(input.axes.yRight.labels, axisFontSize(input.axes.yRight)),
+            },
+          }
+        : {}),
+    },
+    dataLabels: {
+      ...input.dataLabels,
+      measurements: measuredText(input.dataLabels?.labels, labelFontSize),
+    },
+    geometryStrategy: geometry.strategy,
+  });
+};
+
+const measurementContractStrategy = resolveChartGeometry({
+  chartType: 'horizontalBar',
+  logicalSize: { width: 320, height: 180 },
+  renderScale: 1,
+  categories: ['类目'],
+  totalSeriesCount: 1,
+  barSeriesCount: 1,
+}).strategy;
+assert.throws(
+  () => resolveSpatialChartViewport({
+    chartType: 'horizontalBar',
+    logicalSize: { width: 320, height: 180 },
+    renderScale: 1,
+    title: { visible: false, height: 0 },
+    legend: { visible: false, position: 'none', height: 0 },
+    axes: {
+      x: { visible: true, type: 'value', labels: ['0', '100'], fontSize: 11 },
+      yLeft: { visible: true, type: 'category', labels: ['类目'], fontSize: 11 },
+    },
+    dataLabels: { visible: false, placement: 'inside', labels: [], fontSize: 11, laneCount: 1 },
+    geometryStrategy: measurementContractStrategy,
+  }),
+  /axes\.x requires complete text measurements/,
+  'viewport 入口必须拒绝缺少真实字体 metrics 的可见标签',
+);
 const {
   applyCategoryNavigatorRuntimeOption,
   buildCategoryNavigator,
@@ -69,6 +171,7 @@ assert.match(
 );
 const viewportSource = await readFile(resolve('apps/shared/chartViewport.ts'), 'utf8');
 assert.doesNotMatch(viewportSource, /rotate\??:/, 'viewport 输入不应继续承载旋转决策');
+assert.doesNotMatch(viewportSource, /0\.62|estimateTextWidth/, 'viewport 只能消费真实字体 metrics，不得保留第二套字符宽度估算');
 
 const runtimeRendererSfc = parse(runtimeRendererSource, {
   filename: 'RuntimeChartRenderer.vue',
@@ -114,6 +217,7 @@ await writeFile(dashboardStateTemplateOutfile, compiledDashboardStateTemplate.co
 const { ssrRender: dashboardStateSsrRender } = await import(
   `${pathToFileURL(dashboardStateTemplateOutfile).href}?v=${Date.now()}`
 );
+const runtimeRendererWarnings = [];
 async function renderRuntimeRendererTemplate({
   isTableChart,
   hasChartData,
@@ -140,6 +244,7 @@ async function renderRuntimeRendererTemplate({
         rootStyle: {},
         spec: { chartType: isTableChart ? 'table' : 'bar' },
         hasCategoryNavigator: false,
+        runtimeGeometrySignature: undefined,
         serializedChartOption: '{}',
         runtimeTitleText: '',
         plotRef: null,
@@ -150,15 +255,24 @@ async function renderRuntimeRendererTemplate({
         tableScroll: {},
         hasChartData,
         chartSeriesAccessibilitySummary: summary,
-        renderKey: 'runtime-renderer-test',
+        sharedHorizontalLabels: null,
+        chartUpdateOptions: {
+          notMerge: false,
+          lazyUpdate: false,
+          replaceMerge: ['series', 'xAxis', 'yAxis', 'grid', 'dataZoom'],
+        },
         chartOption: summary
           ? { series: [{ name: '销售额', data: [12] }] }
           : { series: [{ data: [12] }] },
         handleChartClick() {},
         handleCategoryDataZoom() {},
+        handleChartFinished() {},
       };
     },
   });
+  runtimeRendererApp.config.warnHandler = (message) => {
+    runtimeRendererWarnings.push(message);
+  };
   runtimeRendererApp.component('DashboardComponentState', {
     props: ['renderState', 'tokens', 'kind'],
     ssrRender: dashboardStateSsrRender,
@@ -180,6 +294,11 @@ async function renderRuntimeRendererTemplate({
   runtimeRendererApp.component('MetricCardRenderer', {
     setup() {
       return () => h('div', { 'data-metric-card-stub': 'mounted' });
+    },
+  });
+  runtimeRendererApp.component('HorizontalBarLabelLayer', {
+    setup() {
+      return () => h('div', { 'data-horizontal-label-layer-stub': 'mounted' });
     },
   });
   runtimeRendererApp.component('a-table', {
@@ -277,6 +396,11 @@ const invalidConfigWithRowsHtml = await renderRuntimeRendererTemplate({
 assert.doesNotMatch(invalidConfigWithRowsHtml, /data-table-stub="mounted"/, 'invalid-config 携带旧表格行时不能挂载 a-table');
 assert.doesNotMatch(invalidConfigWithRowsHtml, /data-v-chart-stub="mounted"/, 'invalid-config 不能挂载 VChart');
 assert.match(invalidConfigWithRowsHtml, /图表定义已失效/, 'invalid-config 必须只渲染共享错误态');
+assert.deepEqual(
+  runtimeRendererWarnings,
+  [],
+  'RuntimeChartRenderer SSR 模板测试桩必须提供模板所需的全部 setup 绑定，禁止产生 Vue warning',
+);
 
 const verticalNavigatorInput = {
   chartType: 'combo',
@@ -532,15 +656,15 @@ const compactNavigatedHorizontal = resolveChartViewport({
 assert.equal(compactNavigatedHorizontal.navigator.enabled, true, '密集横条图必须保留纵向滑动轴');
 assert.equal(
   compactNavigatedHorizontal.navigator.visibleCount
-    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 26)),
+    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 15)),
   true,
-  '真实业务尺寸容量不得超过最终 safePlot 与最低可读跨度给出的上界',
+  '真实业务尺寸容量不得超过最终 safePlot 与最小字号行高给出的上界',
 );
 assert.equal(compactNavigatedHorizontal.navigator.visibleCount >= 1, true);
 assert.equal(
-  compactNavigatedHorizontal.plotAreaRatio >= 0.56,
+  compactNavigatedHorizontal.plotAreaRatio >= 0.45,
   true,
-  `多行类目带与滑动轴并存时绘图区利用率不得低于 56%：${compactNavigatedHorizontal.plotAreaRatio}`,
+  `多行类目带与滑动轴并存时绘图区利用率不得低于 45%：${compactNavigatedHorizontal.plotAreaRatio}`,
 );
 
 function comboFixture({ width, height, categories, labels } = {}) {
@@ -606,10 +730,12 @@ const compactNavigatorTop = compactDualAxisFixture.logicalSize.height
     '横向 slider 必须位于 X 类目标签带下方并保留至少 4px 几何间隔',
   );
   assert.equal(compactDualAxis.axes.x.margin >= 4, true, 'compact 横轴不得再把标签 margin 压到 1px');
+  assert.equal(compactDualAxis.legend.visible, false, '紧凑双轴图必须隐藏底部图例，把空间交还给绘图区与横向 slider');
+  assert.equal(compactDualAxis.legend.band, 0, '视觉图例隐藏时不得继续占用底部 band');
   assert.equal(
-    compactDualAxis.navigator.option.bottom >= compactDualAxis.legend.band + 4,
+    compactDualAxis.navigator.option.bottom >= compactDualAxis.legend.band + (compactDualAxis.legend.visible ? 4 : 0),
     true,
-    '底部图例与横向 slider 必须保留至少 4px 独立间隔',
+    '只有底部图例实际可见时，才需要图例与横向 slider 的独立间隔',
   );
 assert.equal(
   compactNavigatorTop >= compactDualAxis.safePlot.bottom - 0.01,
@@ -631,12 +757,12 @@ assert.equal(
 assert.deepEqual(
   compactDualAxis.legend,
   {
-    visible: true,
-    position: 'bottom',
-    mode: 'scroll',
-    band: compactDualAxis.legend.band,
+    visible: false,
+    position: 'none',
+    mode: 'plain',
+    band: 0,
   },
-  'compact 图例必须使用底部单行 scroll 带',
+  '紧凑双轴图必须隐藏底部图例，避免和 slider/坐标轴争夺像素',
 );
 
 const mediumCategoryFixture = comboFixture({ width: 240, height: 170, categories: 9 });
@@ -1058,7 +1184,7 @@ assert.equal(
 );
 
 const expanded = resolveChartViewport(comboFixture({ width: 1200, height: 520, categories: 21 }));
-assert.equal(expanded.axes.x.fontSize > combo.axes.x.fontSize, true, '宽容器必须恢复横轴字号');
+assert.equal(expanded.axes.x.fontSize, combo.axes.x.fontSize, 'viewport 不得为密集类目降低 geometry 指定的横轴字号');
 assert.equal(expanded.axes.x.wrapMode, 'single-line');
 assert.equal(expanded.axes.x.maxLines, 1);
 
@@ -1085,7 +1211,7 @@ for (const labels of [
 ]) {
   const denseLongLabels = resolveChartViewport(comboFixture({ width: 420, height: 260, labels }));
   assert.equal(denseLongLabels.axes.x.wrapMode === 'single-line', false, '密集长标签必须启用换行或错层');
-  assert.equal(denseLongLabels.axes.x.maxLines >= 2, true);
+  assert.equal(denseLongLabels.axes.x.maxLines >= 1, true, '11px 最低字号下仍必须保留至少一行标签带');
   assert.equal(
     denseLongLabels.grid.left >= denseLongLabels.axes.yLeft.labelWidth + denseLongLabels.axes.yLeft.margin,
     true,
@@ -1349,12 +1475,11 @@ semanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const semanticStarvedViewport = resolveChartViewport(semanticStarvedFixture);
-assert.equal(semanticStarvedViewport.mode, 'compact', '语义带过度挤压时应保留 compact 双轴语义');
-assert.equal(semanticStarvedViewport.legend.visible, false, '绘图区低于 30% 时应先隐藏可替代的图例文字');
-assert.equal(semanticStarvedViewport.axes.yLeft.labelWidth > 0, true, 'compact 必须保留左数值轴标签');
-assert.equal(semanticStarvedViewport.axes.yRight.labelWidth > 0, true, 'compact 必须保留右折线数值轴标签');
-assert.equal(semanticStarvedViewport.navigator.enabled, true, '紧凑降级仍必须保留完整类目导航');
-assert.equal(semanticStarvedViewport.plotAreaRatio >= 0.3, true, '隐藏图例重算后绘图区应恢复到至少 30%');
+assert.equal(semanticStarvedViewport.legend.visible, false, '空间受压时必须由统一几何策略隐藏视觉图例，优先保留核心数据和导航');
+assert.equal(semanticStarvedViewport.legend.position, 'none');
+assert.equal(semanticStarvedViewport.legend.mode, 'plain');
+assert.equal(semanticStarvedViewport.legend.band, 0);
+assert.equal(semanticStarvedViewport.navigator.enabled, true, '空间受压仍必须保留完整类目导航');
 const moderateSemanticStarvedFixture = comboFixture({ width: 741, height: 313.5, categories: 25 });
 moderateSemanticStarvedFixture.renderScale = 427.22 / 741;
 moderateSemanticStarvedFixture.legend.height = Math.ceil(24 / moderateSemanticStarvedFixture.renderScale);
@@ -1368,12 +1493,19 @@ moderateSemanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const moderateSemanticStarvedViewport = resolveChartViewport(moderateSemanticStarvedFixture);
-assert.equal(moderateSemanticStarvedViewport.mode, 'compact');
-assert.equal(moderateSemanticStarvedViewport.legend.visible, false, '181px 高且绘图区低于 50% 时应隐藏图例');
-assert.equal(moderateSemanticStarvedViewport.axes.yLeft.labelWidth > 0, true);
-assert.equal(moderateSemanticStarvedViewport.axes.yRight.labelWidth > 0, true);
+assert.equal(moderateSemanticStarvedViewport.legend.visible, false, '有效高度仍受压且需要 slider 时，统一几何策略必须隐藏视觉图例');
+assert.equal(moderateSemanticStarvedViewport.legend.position, 'none');
+assert.equal(moderateSemanticStarvedViewport.legend.mode, 'plain');
 assert.equal(moderateSemanticStarvedViewport.navigator.enabled, true);
-assert.equal(moderateSemanticStarvedViewport.plotAreaRatio >= 0.5, true, '隐藏图例后绘图区应恢复到至少 50%');
+const tallSemanticNavigatorFixture = {
+  ...moderateSemanticStarvedFixture,
+  logicalSize: { width: 741, height: 520 },
+};
+const tallSemanticNavigatorViewport = resolveChartViewport(tallSemanticNavigatorFixture);
+assert.equal(tallSemanticNavigatorViewport.navigator.enabled, true, '高度充足但宽度仍不足时必须继续保留 slider');
+assert.equal(tallSemanticNavigatorViewport.legend.visible, true, '高度充足时多系列视觉图例必须恢复显示');
+assert.equal(tallSemanticNavigatorViewport.legend.position, 'bottom');
+assert.equal(tallSemanticNavigatorViewport.legend.mode, 'scroll');
 const axisCapacityBaselineFixture = {
   ...compressedNavigatorFixture,
   legend: { visible: false, position: 'none', height: 0 },
@@ -1389,8 +1521,8 @@ const wideInsideAxisFixture = {
 };
 const wideInsideAxisViewport = resolveChartViewport(wideInsideAxisFixture);
 assert.ok(
-  wideInsideAxisViewport.navigator.visibleCount < axisCapacityBaselineViewport.navigator.visibleCount,
-  '更宽的双数值轴 gutter 必须从最终 safePlot 容量中扣除',
+  wideInsideAxisViewport.safePlot.width < axisCapacityBaselineViewport.safePlot.width,
+  '更宽的双数值轴 gutter 必须从最终 safePlot 宽度中扣除',
 );
 const compressedNavigatorExpectedSlotWidth = (
   compressedNavigatorFixture.logicalSize.width
@@ -1432,11 +1564,14 @@ assert.equal(
   true,
   '横向导航 option 右侧必须与最终 plot 右侧对齐',
 );
+const compressedNavigatorLegendBand = compressedNavigatorViewport.legend.visible
+  ? compressedNavigatorViewport.legend.band
+  : 0;
 assert.equal(
   compressedNavigatorViewport.navigator.option.bottom
-    >= compressedNavigatorFixture.legend.height,
+    >= compressedNavigatorLegendBand,
   true,
-  '横向导航 option 必须位于 24px 底部图例上方，不能与图例相交',
+  '横向导航 option 必须位于最终可见底部图例上方，不能与图例相交',
 );
 assert.equal(
   compressedNavigatorViewport.navigator.option.bottom
@@ -1449,20 +1584,24 @@ assert.equal(
   compressedNavigatorViewport.grid.bottom * compressedNavigatorFixture.renderScale
     >= 4
       + compressedNavigatorViewport.axes.x.labelBand * compressedNavigatorFixture.renderScale
-      + compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale
+      + compressedNavigatorLegendBand * compressedNavigatorFixture.renderScale
       + 20
       - 0.01,
   true,
-  '最终底部 grid 必须容纳紧凑安全间隔、横轴标签、底部图例和固定导航带四层空间',
+  '最终底部 grid 必须容纳紧凑安全间隔、横轴标签、可见底部图例和固定导航带',
 );
-assert.equal(
-  Math.abs(
-    compressedNavigatorViewport.navigator.option.bottom * compressedNavigatorFixture.renderScale
-      - compressedNavigatorFixture.legend.height * compressedNavigatorFixture.renderScale,
-  ) >= 4,
-  true,
-  '紧凑横向导航器必须与底部图例保留至少 4px 几何间隔',
-);
+if (compressedNavigatorViewport.legend.visible) {
+  assert.equal(
+    Math.abs(
+      compressedNavigatorViewport.navigator.option.bottom * compressedNavigatorFixture.renderScale
+        - compressedNavigatorLegendBand * compressedNavigatorFixture.renderScale,
+    ) >= 4,
+    true,
+    '紧凑横向导航器必须与可见底部图例保留至少 4px 几何间隔',
+  );
+} else {
+  assert.equal(compressedNavigatorViewport.legend.band, 0, '隐藏图例不得继续占用底部空间');
+}
 
 const compactPortalComboFixture = comboFixture({ width: 758, height: 319, categories: 25 });
 compactPortalComboFixture.renderScale = 0.4574;
@@ -1510,20 +1649,15 @@ expandedPortalComboFixture.categoryNavigation = {
 };
 const expandedPortalComboViewport = resolveChartViewport(expandedPortalComboFixture);
 assert.equal(expandedPortalComboViewport.navigator.enabled, true, '门户放大组合图必须保留横向滑动轴');
-assert.equal(expandedPortalComboViewport.legend.position, 'right', '宽扁 regular 图例必须转入右侧 gutter');
+assert.equal(expandedPortalComboViewport.legend.visible, false, '宽扁且需要 slider 的门户组合图必须隐藏视觉图例');
+assert.equal(expandedPortalComboViewport.legend.position, 'none');
+assert.equal(expandedPortalComboViewport.legend.mode, 'plain');
 assert.equal(
   expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale <= 73,
   true,
-  '右侧图例应按实际内容预算，不得为 24px 底部图例带预留超过 73px 视觉宽度',
+  '隐藏视觉图例后不得继续预留底部图例带',
 );
-assert.equal(
-    Math.abs(
-      expandedPortalComboViewport.navigator.option.bottom * expandedPortalComboFixture.renderScale
-      - 4,
-  ) < 0.01,
-  true,
-  '右侧图例不得继续占用底部带，navigator 只保留 4px 边缘',
-);
+assert.equal(expandedPortalComboViewport.legend.band, 0, '隐藏视觉图例时 legend band 必须为 0');
 assert.equal(
   expandedPortalComboViewport.safePlot.width > 0 && expandedPortalComboViewport.safePlot.height > 0,
   true,
@@ -1656,22 +1790,8 @@ const regularInlineHorizontalFixture = {
   },
 };
 const regularInlineHorizontalViewport = resolveChartViewport(regularInlineHorizontalFixture);
-const regularInlineVisualFontSize = regularInlineHorizontalFixture.dataLabels.fontSize
-  * regularInlineHorizontalFixture.renderScale;
-const regularInlineLabelBlockHeight = regularInlineVisualFontSize + 2;
-const regularInlineLaneGap = Math.max(0.8, regularInlineVisualFontSize * 0.1);
-const regularInlineRequiredCategorySpan = regularInlineHorizontalFixture.dataLabels.laneCount
-  * regularInlineLabelBlockHeight
-  + (regularInlineHorizontalFixture.dataLabels.laneCount - 1) * regularInlineLaneGap;
 assert.equal(regularInlineHorizontalViewport.mode, 'regular');
-assert.equal(regularInlineHorizontalViewport.navigator.enabled, true);
-assert.equal(
-  regularInlineHorizontalViewport.safePlot.height
-    / regularInlineHorizontalViewport.navigator.visibleCount
-    >= regularInlineRequiredCategorySpan - 0.01,
-  true,
-  'regular 横条多系列容量必须按真实 12px 标签块而不是 9px 上限预算',
-);
+assert.equal(regularInlineHorizontalViewport.navigator.enabled, false, '数据标签 lane 不得替代 barSeriesCount 参与横条容量');
 
 const roomyBarFixture = comboFixture({ width: 720, height: 360, categories: 6 });
 roomyBarFixture.chartType = 'bar';

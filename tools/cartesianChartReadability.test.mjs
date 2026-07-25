@@ -46,8 +46,22 @@ await build({
 });
 const {
   createCartesianLabelLayoutSolver,
+  estimateCartesianLabelTextWidth,
   resolveHorizontalBarLabelPlacement,
 } = await import(`${pathToFileURL(labelLayoutOutfile).href}?v=${Date.now()}`);
+
+const geometryOutfile = resolve(outdir, 'chartGeometry.mjs');
+await build({
+  entryPoints: [resolve('apps/shared/chartGeometry.ts')],
+  outfile: geometryOutfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { CHART_FONT_FAMILY, measureCategoryMetrics } = await import(
+  `${pathToFileURL(geometryOutfile).href}?v=${Date.now()}`
+);
 
 const presentationOutfile = resolve(outdir, 'chartPresentation.mjs');
 await build({
@@ -97,6 +111,74 @@ const rows = Array.from({ length: 18 }, (_, index) => ({
 }));
 
 const horizontalLabelPlot = { left: 40, right: 300, top: 10, bottom: 180 };
+
+test('geometry and label estimators pass the shared font family into text measurement', () => {
+  const categoryCalls = [];
+  measureCategoryMetrics(['宋体测量'], 12, (text, fontSize, fontFamily) => {
+    categoryCalls.push({ text, fontSize, fontFamily });
+    return 72;
+  });
+  assert.deepEqual(categoryCalls, [{ text: '宋体测量', fontSize: 12, fontFamily: CHART_FONT_FAMILY }]);
+
+  const labelCalls = [];
+  const width = estimateCartesianLabelTextWidth(
+    '123.45',
+    12,
+    CHART_FONT_FAMILY,
+    (text, fontSize, fontFamily) => {
+      labelCalls.push({ text, fontSize, fontFamily });
+      return 61;
+    },
+  );
+  assert.equal(width, 61);
+  assert.deepEqual(labelCalls, [{ text: '123.45', fontSize: 12, fontFamily: CHART_FONT_FAMILY }]);
+});
+
+test('runtime preserves distinct business measure ids for duplicate field aggregations in real ECharts SSR', () => {
+  const duplicateFieldRows = [
+    { category: '华东', revenue: 120 },
+    { category: '华南', revenue: 180 },
+  ];
+  const option = buildRuntimeChartOption({
+    spec: {
+      id: 'duplicate-field-measures',
+      version: 2,
+      chartType: 'bar',
+      title: '重复字段业务指标',
+      dataSource: { kind: 'analysis', analysisTableId: '1' },
+      dimensions: [{ id: 'category', field: 'category', displayName: '区域' }],
+      measures: [
+        { id: 'measure-a', kind: 'value', field: 'revenue', displayName: '收入A', aggregation: 'SUM' },
+        { id: 'measure-b', kind: 'value', field: 'revenue', displayName: '收入B', aggregation: 'SUM' },
+      ],
+      encodings: { x: ['category'], y: ['measure-a', 'measure-b'] },
+      visual: { themeRole: 'panel', label: { visible: true } },
+      interaction: { tooltip: true, legend: true, clickBehavior: 'none' },
+    },
+    result: {
+      state: 'ready',
+      rows: duplicateFieldRows,
+      categories: duplicateFieldRows.map((row) => row.category),
+      series: [],
+      diagnostics: [],
+      sourceFingerprint: 'duplicate-field-measures',
+    },
+    renderTokens: tokens,
+    container: { width: 400, height: 240, role: 'panel', density: 'normal', renderScale: 1 },
+  });
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 400, height: 240 });
+  try {
+    assert.doesNotThrow(() => chart.setOption(option), '合法业务 measure id 不得触发 ECharts id duplicates');
+    assert.deepEqual(
+      option.series.map((series) => series.id),
+      ['measure:measure-a', 'measure:measure-b'],
+      '相同 field+aggregation 的合法业务 measure id 必须分别保留',
+    );
+    assert.equal(new Set(option.series.map((series) => series.id)).size, 2);
+  } finally {
+    chart.dispose();
+  }
+});
 
 test('horizontal bar labels use outside-end for short bars and inside-end for long bars', () => {
   const outside = resolveHorizontalBarLabelPlacement({
@@ -161,7 +243,7 @@ test('a label wider than its short horizontal bar uses available outside space',
 
 test('a horizontal bar label near the right plot boundary falls back inside without overflow', () => {
   const placement = resolveHorizontalBarLabelPlacement({
-    rect: { x: 250, y: 116, width: 42, height: 18 },
+    rect: { x: 230, y: 116, width: 62, height: 18 },
     labelRect: { width: 48, height: 12 },
     plot: horizontalLabelPlot,
     distance: 4,
@@ -172,6 +254,50 @@ test('a horizontal bar label near the right plot boundary falls back inside with
   assert.equal(placement.x, 288);
   assert.equal(placement.x - 48 >= horizontalLabelPlot.left, true);
   assert.equal(placement.x <= horizontalLabelPlot.right, true);
+});
+
+test('horizontal labels use a safe band when neither outside nor the bar interior can contain them', () => {
+  const positive = resolveHorizontalBarLabelPlacement({
+    rect: { x: 82, y: 116, width: 12, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: { left: 40, right: 100, top: 10, bottom: 180 },
+    distance: 4,
+    value: 25,
+  });
+  assert.equal(positive.placement, 'safe-band');
+  assert.equal(positive.align, 'right');
+  assert.equal(positive.x - 48 >= 40, true);
+  assert.equal(positive.x <= 100, true);
+
+  const negative = resolveHorizontalBarLabelPlacement({
+    rect: { x: 46, y: 140, width: 12, height: 18 },
+    labelRect: { width: 48, height: 12 },
+    plot: { left: 40, right: 100, top: 10, bottom: 180 },
+    distance: 4,
+    value: -25,
+  });
+  assert.equal(negative.placement, 'safe-band');
+  assert.equal(negative.align, 'left');
+  assert.equal(negative.x >= 40, true);
+  assert.equal(negative.x + 48 <= 100, true);
+});
+
+test('zero and oversized horizontal labels return finite safe-plot geometry in a narrow plot', () => {
+  const plot = { left: 10, right: 34, top: 20, bottom: 42 };
+  for (const value of [0, 999999999999, -999999999999]) {
+    const placement = resolveHorizontalBarLabelPlacement({
+      rect: { x: 21, y: 18, width: value === 0 ? 0 : 2, height: 2 },
+      labelRect: { width: 240, height: 80 },
+      plot,
+      distance: 4,
+      value,
+    });
+    assert.equal(placement.placement, 'safe-band');
+    assert.equal(Number.isFinite(placement.x), true);
+    assert.equal(Number.isFinite(placement.y), true);
+    assert.equal(placement.x >= plot.left && placement.x <= plot.right, true);
+    assert.equal(placement.y >= plot.top && placement.y <= plot.bottom, true);
+  }
 });
 
 test('horizontal bar labels at navigator window endpoints stay inside vertical plot bounds', () => {
@@ -226,7 +352,7 @@ test('combo roles own exactly one axis and right-axis formatting belongs to line
   assert.equal(option.yAxis[0].axisLabel.formatter(820000), '82万');
 });
 
-test('renderScale=0.4 keeps Cartesian text at the 9px visual floor in external value-axis gutters', () => {
+test('renderScale=0.4 preserves axis and themed data-label visual sizes in external value-axis gutters', () => {
   const renderScale = 0.4;
   const option = buildAxisChartOption({
     config: {
@@ -252,9 +378,11 @@ test('renderScale=0.4 keeps Cartesian text at the 9px visual floor in external v
     labelRect: { x: 330, y: 145, width: 40, height: 12 },
   }).fontSize);
 
-  [...logicalAxisFontSizes, ...logicalDataLabelFontSizes, ...layoutFontSizes].forEach((fontSize) => {
-    const visualFontSize = fontSize * renderScale;
-    assert.equal(visualFontSize >= 9 && visualFontSize <= 11, true, `视觉字号 ${visualFontSize}px 必须落在 9..11px`);
+  logicalAxisFontSizes.forEach((fontSize) => {
+    assert.equal(fontSize * renderScale, 11, '坐标轴必须保持 11px 视觉字号');
+  });
+  [...logicalDataLabelFontSizes, ...layoutFontSizes].forEach((fontSize) => {
+    assert.equal(fontSize * renderScale, 12, '数据标签必须保持主题配置的 12px 视觉字号');
   });
   assert.equal(option.grid.left * renderScale > 10, true, '左数值轴必须使用独立外部 gutter');
   assert.equal(option.grid.right * renderScale > 10, true, '右数值轴必须使用独立外部 gutter');
@@ -1495,6 +1623,7 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
       marks,
       categoryTexts,
       categoryTextSpans: categoryTexts.flatMap((text) => text.spans),
+      valueAxisRect: collectComponentRect(chart, 'xAxis', 0),
       navigatorRect: option.dataZoom?.length ? collectComponentRect(chart, 'dataZoom', 0) : null,
     };
   } finally {
@@ -1622,7 +1751,7 @@ test('real SVG keeps every visible 84/163 combo label complete, locally bound, a
         );
       });
       const overlaps = overlappingLabelPairs(evidence.labels);
-      assert.equal(overlaps.length, 0, `${categoryCount} 类目当前窗口数据标签不得相交: ${JSON.stringify(overlaps)}`);
+      assert.equal(overlaps.length, 0, `${categoryCount} 类目当前窗口数据标签不得相交: ${JSON.stringify({ size, visibleCount, plotRect: evidence.plotRect, overlaps })}`);
       denseNavigatorEvidence.push({
         chartType: 'combo',
         categoryCount,
@@ -1752,7 +1881,7 @@ function horizontalPositionEvidence(labelPosition) {
   const labels = evidence.labels.slice().sort((left, right) => left.dataIndex - right.dataIndex);
   assert.equal(labels.length, 2, `${labelPosition} 必须渲染两个完整数据标签`);
   assert.equal(labels.every((label) => label.paintedText === label.sourceText), true);
-  return { labels };
+  return { ...evidence, labels };
 }
 
 function horizontalGeometry(label) {
@@ -1764,7 +1893,7 @@ function horizontalGeometry(label) {
 }
 
 test('real SVG auto horizontal labels place a short bar outside and a long bar inside', () => {
-  const { labels } = horizontalPositionEvidence('auto');
+  const { labels, plotRect } = horizontalPositionEvidence('auto');
   const [shortLabel, longLabel] = labels;
   const shortBarRight = shortLabel.markRect.x + shortLabel.markRect.width;
   const longBarRight = longLabel.markRect.x + longLabel.markRect.width;
@@ -1779,6 +1908,66 @@ test('real SVG auto horizontal labels place a short bar outside and a long bar i
     true,
     `auto 长条标签必须实际位于条内: ${JSON.stringify(horizontalGeometry(longLabel))}`,
   );
+  for (const label of labels) {
+    assert.equal(label.labelRect.x >= plotRect.x - 0.5, true);
+    assert.equal(label.labelRect.y >= plotRect.y - 0.5, true);
+    assert.equal(label.labelRect.x + label.labelRect.width <= plotRect.x + plotRect.width + 0.5, true);
+    assert.equal(label.labelRect.y + label.labelRect.height <= plotRect.y + plotRect.height + 0.5, true);
+  }
+});
+
+test('real SVG resolves mixed positive negative and zero horizontal labels per datum across series', () => {
+  const size = { width: 620, height: 360 };
+  const rows = [
+    { category: '正短条', actual: 12, target: 18 },
+    { category: '正长条', actual: 100, target: 88 },
+    { category: '负短条', actual: -12, target: -18 },
+    { category: '负长条', actual: -100, target: -88 },
+    { category: '零值', actual: 0, target: 0 },
+  ];
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [
+        { field: 'actual', displayName: '实际值' },
+        { field: 'target', displayName: '目标值' },
+      ],
+      labelPosition: 'auto',
+    },
+    rows,
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  assert.equal(evidence.labels.length, rows.length * 2, '两个 series 的正负零数据标签都必须实际绘制');
+  const placementsBySeries = new Map();
+  for (const label of evidence.labels) {
+    const plotRight = evidence.plotRect.x + evidence.plotRect.width;
+    const plotBottom = evidence.plotRect.y + evidence.plotRect.height;
+    assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    assert.equal(label.labelRect.x + label.labelRect.width <= plotRight + 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    assert.equal(label.labelRect.y + label.labelRect.height <= plotBottom + 0.5, true, JSON.stringify(horizontalGeometry(label)));
+    const barLeft = label.markRect.x;
+    const barRight = label.markRect.x + label.markRect.width;
+    const labelLeft = label.labelRect.x;
+    const labelRight = label.labelRect.x + label.labelRect.width;
+    const inside = labelLeft >= barLeft - 0.5 && labelRight <= barRight + 0.5;
+    const outside = label.dataIndex === 2
+      ? labelRight <= barLeft - 0.5
+      : label.dataIndex === 0 || label.dataIndex === 4
+        ? labelLeft >= barRight + 0.5
+        : false;
+    const placements = placementsBySeries.get(label.seriesIndex) || new Set();
+    if (inside) placements.add('inside');
+    if (outside) placements.add('outside');
+    placementsBySeries.set(label.seriesIndex, placements);
+  }
+  for (const [seriesIndex, placements] of placementsBySeries) {
+    assert.equal(placements.has('outside'), true, `series ${seriesIndex} 至少一个 datum 必须位于条外`);
+    assert.equal(placements.has('inside'), true, `series ${seriesIndex} 至少一个 datum 必须位于条内`);
+  }
 });
 
 function compactInlineMultiSeriesOption(labelPosition) {
@@ -2070,7 +2259,7 @@ test('minimum readable multi-series right labels give every series a complete no
       const range = { startValue: expectedIndex, endValue: expectedIndex };
       const evidence = collectActualCartesianLabels(option, size, range);
       const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
-      assert.equal(labels.length, seriesCount, `${seriesCount} 系列窗口 ${expectedIndex} 必须绘制全部标签`);
+      assert.equal(labels.length, seriesCount, `${seriesCount} 系列窗口 ${expectedIndex} 必须绘制全部标签: ${JSON.stringify({ grid: option.grid, navigator, shows: option.series.map((series) => series.label.show), summary: option.__dashboardAccessibleSummary })}`);
       labels.forEach((label) => {
         if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
           failures.push({ type: 'incomplete-series-label', seriesCount, expectedIndex, label });
@@ -2112,6 +2301,97 @@ test('minimum readable multi-series right labels give every series a complete no
   assert.deepEqual(failures, [], '显式 right 多系列标签必须保留完整外部语义并使用互不相交的确定性 lanes');
 });
 
+test('180x160 right labels use measured Song typeface widths for a wide ASCII suffix', () => {
+  const size = { width: 180, height: 160 };
+  const wideSuffixTokens = structuredClone(tokens);
+  wideSuffixTokens.chart.label.fontSize = 11;
+  const measures = Array.from({ length: 3 }, (_, seriesIndex) => ({
+    field: `value${seriesIndex + 1}`,
+    displayName: `销售额${seriesIndex + 1}`,
+    decimalPlaces: 2,
+    unitSuffix: 'WWWWWWWW',
+  }));
+  const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+    category: `类目-${dataIndex + 1}`,
+    ...Object.fromEntries(measures.map((measure, seriesIndex) => [
+      measure.field,
+      9999999999999 - seriesIndex * 111111111111 - dataIndex,
+    ])),
+  }));
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: measures,
+      labelPosition: 'right',
+    },
+    rows,
+    renderTokens: wideSuffixTokens,
+    size,
+  });
+  const expectedIndex = Math.floor(rows.length / 2);
+  const evidence = collectActualCartesianLabels(option, size, {
+    startValue: expectedIndex,
+    endValue: expectedIndex,
+  });
+  const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
+
+  assert.equal(labels.length, measures.length, '三个宽 ASCII 后缀值必须全部进入真实 SVG');
+  labels.forEach((label) => {
+    assert.equal(label.paintedText.replaceAll('\n', ''), label.sourceText, '宋体实测换行不得损失字符');
+    assert.equal(label.fontSize >= 11, true, '真实 SVG 标签不得低于 11px');
+    assert.equal(Object.values(label.labelRect).every(Number.isFinite), true, '真实标签 bbox 必须有限');
+    assert.equal(rectInsideCanvas(label.labelRect, size), true, `真实标签不得越过画布: ${JSON.stringify(label)}`);
+    assert.equal(
+      rectIntersection(label.labelRect, evidence.navigatorRect).width <= 0.5
+        || rectIntersection(label.labelRect, evidence.navigatorRect).height <= 0.5,
+      true,
+      '宽 ASCII 后缀标签不得侵入 slider',
+    );
+  });
+  assert.deepEqual(overlappingLabelPairs(labels), [], '宋体真实宽度下三个 right lanes 不得互叠');
+});
+
+test('140x60 two-series right labels honor forced newlines without lane overlap', () => {
+  const size = { width: 140, height: 60 };
+  const measures = Array.from({ length: 2 }, (_, seriesIndex) => ({
+    field: `value${seriesIndex + 1}`,
+    displayName: `销售额${seriesIndex + 1}`,
+    decimalPlaces: 0,
+    unitSuffix: 'X\nY',
+  }));
+  const rows = Array.from({ length: 21 }, (_, dataIndex) => ({
+    category: `类目-${dataIndex + 1}`,
+    value1: 10 + dataIndex,
+    value2: 20 + dataIndex,
+  }));
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: measures,
+      labelPosition: 'right',
+    },
+    rows,
+    renderTokens: tokens,
+    size,
+  });
+  const expectedIndex = Math.floor(rows.length / 2);
+  const evidence = collectActualCartesianLabels(option, size, {
+    startValue: expectedIndex,
+    endValue: expectedIndex,
+  });
+  const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
+
+  assert.equal(labels.length, 2, '两个强制换行值必须进入真实 SVG');
+  assert.equal(
+    labels.every((label) => label.labelRect.height >= 21.5 && label.paintedText.split('\n').length === 2),
+    true,
+    `11px 宋体两行标签必须保留约 22px 真实高度: ${JSON.stringify(labels)}`,
+  );
+  assert.deepEqual(overlappingLabelPairs(labels), [], '强制换行后的两个 right lane 不得产生约 9.9px 重叠');
+});
+
 function explicitRightMultiSeriesOption(seriesCount, size) {
   const measures = Array.from({ length: seriesCount }, (_, seriesIndex) => ({
     field: `value${seriesIndex + 1}`,
@@ -2143,78 +2423,84 @@ function explicitRightMultiSeriesOption(seriesCount, size) {
   };
 }
 
-test('100x100 six-series right labels enter accessible micro mode without dropping marks or source text', () => {
+test('100x100 six-series explicit right keeps every core value visibly readable', () => {
   const size = { width: 100, height: 100 };
   const { measures, rows, option } = explicitRightMultiSeriesOption(6, size);
-  const visibleCount = navigatorVisibleCount(option);
-  const starts = [0, Math.floor((rows.length - visibleCount) / 2), rows.length - visibleCount];
+  const expectedIndex = Math.floor(rows.length / 2);
   const failures = [];
-  const ariaDescription = String(option.aria?.label?.description || '');
 
-  assert.equal(option.yAxis.data.length, rows.length, 'accessible micro 必须保留全部类目源数组');
-  assert.equal(option.series.length, measures.length, 'accessible micro 不得限制 yFields 或删除系列');
+  assert.equal(option.yAxis.data.length, rows.length, '极小图必须保留全部类目源数组');
+  assert.equal(option.series.length, measures.length, '极小图不得限制 yFields 或删除系列');
   assert.equal(option.series.every((series) => series.data.length === rows.length), true, '每个系列必须保留全部源值');
-  if (!option.series.every((series) => series.label.show === false)) {
-    failures.push({ type: 'micro-labels-still-visible', shows: option.series.map((series) => series.label.show) });
+  if (!option.series.every((series) => series.label.show === true)) {
+    failures.push({ type: 'core-labels-hidden', shows: option.series.map((series) => series.label.show) });
   }
-  if (!option.series.every((series) => series.__dashboardCartesianLabelsRequired === false)) {
-    failures.push({ type: 'micro-label-contract-still-required' });
+  if (!option.series.every((series) => series.__dashboardCartesianLabelsRequired === true)) {
+    failures.push({ type: 'visible-label-contract-disabled' });
   }
-  if (option.aria?.enabled !== true || ariaDescription.length === 0) {
-    failures.push({ type: 'missing-echarts-aria-description', aria: option.aria });
-  }
-  rows.forEach((row, dataIndex) => {
-    if (!ariaDescription.includes(row.category)) {
-      failures.push({ type: 'aria-missing-category', dataIndex, category: row.category });
-    }
-    measures.forEach((measure, seriesIndex) => {
-      const expectedValue = option.series[seriesIndex].label.formatter({ value: row[measure.field] });
-      if (!ariaDescription.includes(option.series[seriesIndex].name) || !ariaDescription.includes(expectedValue)) {
-        failures.push({ type: 'aria-missing-series-value', dataIndex, seriesIndex, expectedValue });
-      }
-    });
+  const evidence = collectActualCartesianLabels(option, size, {
+    startValue: expectedIndex,
+    endValue: expectedIndex,
   });
-
-  for (const startValue of starts) {
-    const endValue = startValue + visibleCount - 1;
-    const expectedIndexes = Array.from({ length: visibleCount }, (_, offset) => startValue + offset);
-    const evidence = collectActualCartesianLabels(option, size, { startValue, endValue });
-    const tooltipText = option.tooltip.formatter(option.series.map((series, seriesIndex) => ({
-      axisValueLabel: rows[startValue].category,
-      name: rows[startValue].category,
-      seriesIndex,
-      seriesName: series.name,
-      value: series.data[startValue],
-    })));
-    if (!evidence.navigatorRect) failures.push({ type: 'missing-slider', startValue, endValue });
-    if (evidence.labels.length !== 0) {
-      failures.push({
-        type: 'infeasible-visible-labels',
-        startValue,
-        endValue,
-        labels: evidence.labels.map((label) => ({ seriesIndex: label.seriesIndex, dataIndex: label.dataIndex, rect: label.labelRect })),
-      });
-    }
-    const expectedMarkCount = visibleCount * measures.length;
-    if (evidence.marks.length !== expectedMarkCount) {
-      failures.push({ type: 'missing-bar-marks', startValue, endValue, expectedMarkCount, marks: evidence.marks });
-    }
-    for (const expectedIndex of expectedIndexes) {
-      if (evidence.marks.filter((mark) => mark.dataIndex === expectedIndex).length !== measures.length) {
-        failures.push({ type: 'window-source-index-unreachable', startValue, endValue, expectedIndex, marks: evidence.marks });
-      }
-    }
-    if (!tooltipText.includes(rows[startValue].category)) {
-      failures.push({ type: 'tooltip-missing-category', startValue, tooltipText });
-    }
-    measures.forEach((measure, seriesIndex) => {
-      const expectedValue = option.series[seriesIndex].label.formatter({ value: rows[startValue][measure.field] });
-      if (!tooltipText.includes(option.series[seriesIndex].name) || !tooltipText.includes(expectedValue)) {
-        failures.push({ type: 'tooltip-missing-series-value', startValue, seriesIndex, expectedValue, tooltipText });
-      }
-    });
+  const labels = evidence.labels.filter((label) => label.dataIndex === expectedIndex);
+  if (!evidence.navigatorRect) failures.push({ type: 'missing-slider' });
+  if (labels.length !== measures.length) {
+    failures.push({ type: 'missing-visible-values', expected: measures.length, actual: labels.length });
   }
-  assert.deepEqual(failures, [], '不可行的六系列 micro 图必须切换到显式可访问标签状态');
+  labels.forEach((label) => {
+    if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
+      failures.push({ type: 'lossy-wrap', label });
+    }
+    if (label.fontSize < 11) failures.push({ type: 'below-11px', label });
+    if (!Object.values(label.labelRect).every(Number.isFinite)) failures.push({ type: 'non-finite-bbox', label });
+    if (!rectInsideCanvas(label.labelRect, size)) failures.push({ type: 'outside-canvas', label });
+    if (label.labelRect.x < label.markRect.x + label.markRect.width - 0.5) {
+      failures.push({ type: 'outside-right-band', label });
+    }
+    for (const obstacle of [evidence.navigatorRect, evidence.valueAxisRect, ...evidence.categoryTexts.map((text) => text.rect)]) {
+      if (!obstacle) continue;
+      const intersection = rectIntersection(label.labelRect, obstacle);
+      if (intersection.width > 0.5 && intersection.height > 0.5) {
+        failures.push({ type: 'label-obstacle-overlap', label, obstacle, intersection });
+      }
+    }
+  });
+  const overlaps = overlappingLabelPairs(labels);
+  if (overlaps.length > 0) failures.push({ type: 'visible-lanes-overlap', overlaps, labels });
+  assert.deepEqual(failures, [], '100x100 六系列 right 标签必须在真实 SVG 中完整可见');
+});
+
+test('100x100 zero bar keeps a 57-character label inside the real safe plot', () => {
+  const size = { width: 100, height: 100 };
+  const longLabel = 'W'.repeat(57);
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'horizontalBar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '零值' }],
+    },
+    rows: [{ category: '零值', value: 0 }],
+    renderTokens: tokens,
+    size,
+    formatValue: () => longLabel,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+
+  assert.equal(evidence.labels.length, 1, '零长度柱的长标签必须进入真实 SVG');
+  const [label] = evidence.labels;
+  assert.equal(label.paintedText.replaceAll('\n', ''), longLabel, '57 个字符必须通过无损换行完整绘制');
+  assert.equal(label.fontSize >= 11, true, '真实 tspan 不得低于 11px');
+  assert.equal(Object.values(label.labelRect).every(Number.isFinite), true, '真实 tspan bbox 必须有限');
+  assert.equal(rectInsideCanvas(label.labelRect, size), true, `真实 tspan 不得越过画布: ${JSON.stringify(label)}`);
+  assert.equal(
+    label.labelRect.x >= evidence.plotRect.x - 0.5
+      && label.labelRect.y >= evidence.plotRect.y - 0.5
+      && label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5
+      && label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5,
+    true,
+    `真实 tspan 必须位于 safe plot: ${JSON.stringify({ plotRect: evidence.plotRect, label })}`,
+  );
+  assert.equal(overlappingLabelPairs(evidence.labels).length, 0, '单一长标签不得产生重叠块');
 });
 
 test('five and six series stay in visible 9px right lanes without changing source arrays', () => {
@@ -2966,7 +3252,7 @@ test('ECharts keeps non-empty minimum 100x100 labels in bounds while preserving 
   const evidence = collectActualCartesianLabels(option, { width: 100, height: 100 });
   assert.equal(evidence.labels.length, 3, '三系列都必须进入实际渲染树');
   evidence.labels.forEach((label) => {
-    assert.equal(label.paintedText, label.sourceText, '有限像素内必须绘制完整格式化原值');
+    assert.equal(label.paintedText.replaceAll('\n', ''), label.sourceText, '有限像素内允许换行但必须绘制完整格式化原值');
     assert.equal(label.fontSize >= 9, true, '实际渲染字号不得低于 9px 最小可读字号');
     assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5 && label.labelRect.y >= evidence.plotRect.y - 0.5, true, `实际标签不得越过左上边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
     assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `实际标签不得越过右边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);

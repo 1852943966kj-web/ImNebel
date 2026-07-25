@@ -471,16 +471,9 @@
                   </div>
                   <div v-else class="style-row" style="color:#bfbfbf;font-size:12px;">仅折线图和组合图支持此设置</div>
                 </div>
-                <div v-if="stepConfig.chart.chartType === 'bar' || stepConfig.chart.chartType === 'combo'" class="config-section">
+                <div v-if="['bar', 'horizontalBar', 'combo'].includes(stepConfig.chart.chartType)" class="config-section">
                   <div class="config-section-title">柱形间距</div>
-                  <div class="style-row">
-                    <span>同类柱间距</span>
-                    <a-input-number :value="percentToNumber(stepConfig.chart.barGap, 30)" :min="-100" :max="100" size="small" style="width:112px;" addon-after="%" @change="setBarGapPercent" />
-                  </div>
-                  <div class="style-row" style="margin-top:6px;">
-                    <span>类目间距</span>
-                    <a-input-number :value="percentToNumber(stepConfig.chart.barCategoryGap, 20)" :min="0" :max="80" size="small" style="width:112px;" addon-after="%" @change="setBarCategoryGapPercent" />
-                  </div>
+                  <ChartBarGeometryControls v-model="barGeometryModel" :bar-series-count="barSeriesCount" />
                 </div>
                 <div class="config-section">
                   <div class="config-section-title">数据标签</div>
@@ -581,7 +574,6 @@
               :table-scroll="{ x: 'max-content', y: 360 }"
               :metric="analysisRuntimeMetricPayload"
               :presentation="analysisRuntimePresentation"
-              render-key="analysis-editor-chart-preview"
             >
               <template #empty>
                 <div class="canvas-placeholder">
@@ -1147,7 +1139,6 @@
                   <BarChartOutlined v-else-if="step.stepType === 'chart'" />
                 </span>
                 <span class="pipeline-step-type">{{ stepTypeLabel(step.stepType) }}</span>
-                <span v-if="step.stepType === 'chart'" class="pipeline-step-chart-type">{{ chartStepTypeLabel(step) }}</span>
                 <span class="pipeline-step-summary">{{ stepSummary(step) }}</span>
                 <a-button type="link" size="small" danger @click.stop="removeStep(index)" class="pipeline-step-del">x</a-button>
                 <a-select
@@ -1796,8 +1787,8 @@ import { ref, computed, onMounted, nextTick, watch, h, onBeforeUnmount } from 'v
 import { useRouter, useRoute } from 'vue-router';
 import { PlusOutlined, FilterOutlined, ApartmentOutlined, FieldNumberOutlined, FunctionOutlined, BarChartOutlined, DeleteOutlined, CaretRightOutlined, LinkOutlined, EditOutlined, SearchOutlined, ArrowLeftOutlined, ClockCircleOutlined } from '@ant-design/icons-vue';
 import { message, Modal } from 'ant-design-vue';
-import { buildChartDataResult, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
-import type { ChartDataResult, ChartDataSource, ChartSpec, ChartThemeRole } from '@sanqingqi/schemas';
+import { buildChartDataResult, chartVisualSpecForNewWrite, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
+import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec } from '@sanqingqi/schemas';
 import { get, put, post } from '@/utils/request';
 import { getDatasetFields, getDatasetPreview, listDatasets } from '@/services/dataCenter';
 import { defaultFieldFormat, defaultNumberFormat, formatFieldValue } from '@/utils/fieldFormat';
@@ -1809,7 +1800,15 @@ import { resolveDashboardThemeRuntime } from '@shared/dashboardThemes';
 import { resolveDashboardComponentRenderState } from '@shared/dashboardVisualState';
 import { resolveMetricDisplayParts } from '@shared/dashboardValueFormat';
 import { createRenderMetrics } from '@shared/renderMetrics';
+import {
+  barGeometryModelFromVisual,
+  barVisualOverridesFromViewConfig,
+  mergeBarVisualGeometry,
+  mergeChartVisual,
+  normalizeBarGeometryModel,
+} from '@shared/chartVisualConfig';
 import ComputedFieldModal from './ComputedFieldModal.vue';
+import ChartBarGeometryControls from '@/components/chart/ChartBarGeometryControls.vue';
 import {
   appendAnalysisMetricItem,
   buildRatioFormulaPreview,
@@ -2327,7 +2326,7 @@ interface StepConfig {
   computedField: { fieldName: string; expression: string };
   timeCompare: { dateField: string; granularity: Exclude<GroupFieldGranularity, 'none'>; measureFields: TimeCompareMeasure[]; partitionFields: string[]; compareTypes: string[]; resultName?: string };
   dataMerge: { relations: MergeRelation[]; resultName?: string };
-  chart: { chartType: string; title: string; roles: ChartRoles; metricItems: ChartMeasure[]; metricCardLayout: MetricCardLayout; metricCardSchemaVersion?: 2; sortOrder: string; sortField?: string; lineSmooth: boolean; showLabel: boolean; showXAxisLabels?: boolean; showGridLines: boolean; labelPosition?: string; maxValue?: number | null; gaugeDisplayMode?: 'value' | 'percent' | 'both'; gaugePercentLabel?: string; filters?: ChartFilter[]; barGap?: string; barCategoryGap?: string };
+  chart: { chartType: string; title: string; roles: ChartRoles; metricItems: ChartMeasure[]; metricCardLayout: MetricCardLayout; metricCardSchemaVersion?: 2; bubbleSizeField?: string; sortOrder: string; sortField?: string; lineSmooth: boolean; showLabel: boolean; showXAxisLabels?: boolean; showGridLines: boolean; labelPosition?: string; maxValue?: number | null; gaugeDisplayMode?: 'value' | 'percent' | 'both'; gaugePercentLabel?: string; filters?: ChartFilter[]; visual: ChartVisualSpec };
 }
 
 interface ProcessingStep {
@@ -2435,7 +2434,7 @@ const currentStep = computed(() => {
 type AnalysisRuntimeContainerContext = {
   width: number;
   height: number;
-  role: ChartThemeRole;
+  role: 'panel' | 'table' | 'metric';
   density: 'compact' | 'normal' | 'roomy';
 };
 function shouldFilterPreviewColumns(): boolean {
@@ -2713,12 +2712,19 @@ function normalizeChartConfig(raw: any = {}) {
     normalizedRoles.tableFields = [...new Set((roles.tableFields || []).filter(Boolean))];
   }
 
+  const savedVisual = chartVisualSpecForNewWrite(raw.visual);
+  const legacyBar = barVisualOverridesFromViewConfig(raw);
+  const mergedBarVisual = mergeChartVisual(
+    legacyBar ? { bar: legacyBar } : undefined,
+    savedVisual,
+  ).bar;
   return {
     chartType,
     title: raw.title || '',
     roles: normalizedRoles,
     metricItems: chartType === 'metricCard' ? normalizedMetricItems : [],
     metricCardLayout: normalizedMetricCard.metricCardLayout,
+    bubbleSizeField: String(raw.bubbleSizeField || '').trim() || undefined,
     ...(normalizedMetricCard.schemaVersion === 2 ? { metricCardSchemaVersion: 2 as const } : {}),
     sortOrder: raw.sortOrder || 'none',
     sortField: raw.sortField || '',
@@ -2730,8 +2736,13 @@ function normalizeChartConfig(raw: any = {}) {
     maxValue: raw.maxValue ?? null,
     gaugeDisplayMode: raw.gaugeDisplayMode || 'value',
     gaugePercentLabel: raw.gaugePercentLabel || '完成率',
-    barGap: raw.barGap ?? '30%',
-    barCategoryGap: raw.barCategoryGap ?? '20%',
+    visual: {
+      ...savedVisual,
+      bar: mergeBarVisualGeometry(
+        mergedBarVisual,
+        barGeometryModelFromVisual(mergedBarVisual),
+      ),
+    },
     filters: normalizeChartFilters(raw.filters || []),
   };
 }
@@ -2748,6 +2759,26 @@ function isNormalizedChartConfig(raw: any): raw is StepConfig['chart'] {
     && Array.isArray(raw.roles.tableFields)
     && Array.isArray(raw.metricItems)
     && comboRolesReady
+    && raw.visual
+    && typeof raw.visual === 'object'
+    && raw.visual.bar
+    && typeof raw.visual.bar === 'object'
+    && (raw.visual.bar.widthMode === 'auto' || raw.visual.bar.widthMode === 'fixed')
+    && typeof raw.visual.bar.categoryGapPercent === 'number'
+    && Number.isFinite(raw.visual.bar.categoryGapPercent)
+    && raw.visual.bar.categoryGapPercent >= 0
+    && raw.visual.bar.categoryGapPercent <= 80
+    && typeof raw.visual.bar.seriesGapPercent === 'number'
+    && Number.isFinite(raw.visual.bar.seriesGapPercent)
+    && raw.visual.bar.seriesGapPercent >= 0
+    && raw.visual.bar.seriesGapPercent <= 100
+    && (raw.visual.bar.fixedWidth === undefined
+      || (typeof raw.visual.bar.fixedWidth === 'number'
+        && Number.isFinite(raw.visual.bar.fixedWidth)
+        && raw.visual.bar.fixedWidth >= 8
+        && raw.visual.bar.fixedWidth <= 96))
+    && (raw.visual.bar.widthMode !== 'fixed'
+      || typeof raw.visual.bar.fixedWidth === 'number')
     && !Object.prototype.hasOwnProperty.call(raw, 'xField')
     && !Object.prototype.hasOwnProperty.call(raw, 'yFields');
 }
@@ -2755,7 +2786,7 @@ function isNormalizedChartConfig(raw: any): raw is StepConfig['chart'] {
 function ensureCurrentChartConfig(): StepConfig['chart'] {
   const step = currentStep.value;
   if (!step || step.stepType !== 'chart') {
-    return { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%' };
+    return { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, visual: { bar: normalizeBarGeometryModel(undefined) } };
   }
   if (isNormalizedChartConfig(step.config)) {
     return step.config;
@@ -2773,7 +2804,7 @@ const stepConfig = computed(() => {
     computedField: { fieldName: '', expression: '' },
     timeCompare: { dateField: '', granularity: 'month', measureFields: [], partitionFields: [], compareTypes: ['mom', 'yoy'], resultName: '' },
     dataMerge: { relations: [], resultName: '' },
-    chart: { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, barGap: '30%', barCategoryGap: '20%' },
+    chart: { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, visual: { bar: normalizeBarGeometryModel(undefined) } },
   };
   if (!currentStep.value) return defaultConfig;
   const s = currentStep.value;
@@ -2792,28 +2823,6 @@ const stepConfig = computed(() => {
 function stepTypeLabel(type: string): string {
   const map: Record<string, string> = { filter: '筛选', groupBy: '分类汇总', fieldSetting: '字段设置', computedField: '计算字段', timeCompare: '同环比', dataMerge: '数据合并', chart: '图表' };
   return map[type] || type;
-}
-
-function chartStepTypeLabel(step: ProcessingStep): string {
-  if (step.stepType !== 'chart') return '';
-  const chartType = String((step.config as any)?.chartType || 'bar');
-  const labels: Record<string, string> = {
-    bar: '柱状图',
-    line: '折线图',
-    area: '面积趋势图',
-    pie: '饼图',
-    funnel: '漏斗图',
-    scatter: '散点图',
-    bubble: '气泡图',
-    horizontalBar: '条形图',
-    combo: '柱折组合图',
-    miniTrend: '迷你趋势图',
-    gauge: '进度环',
-    gaugeFull: '刻度盘',
-    metricCard: '指标卡',
-    table: '表格',
-  };
-  return labels[chartType] || chartType;
 }
 
 function chartStepDataChartType(step: ProcessingStep): string {
@@ -2976,8 +2985,7 @@ function commitChartConfig() {
     maxValue: cfg.maxValue ?? null,
     gaugeDisplayMode: cfg.gaugeDisplayMode || 'value',
     gaugePercentLabel: cfg.gaugePercentLabel || '完成率',
-    barGap: cfg.barGap ?? '30%',
-    barCategoryGap: cfg.barCategoryGap ?? '20%',
+    visual: cfg.visual,
     filters: normalizeChartFilters(chartFilters.value),
   } as any;
 }
@@ -3009,6 +3017,27 @@ const isCartesianChart = computed(() => cartesianChartTypes.includes(stepConfig.
 const isGaugeChart = computed(() => ['gauge', 'gaugeFull'].includes(stepConfig.value.chart.chartType));
 const isSortableChart = computed(() => ['bar', 'line', 'area', 'horizontalBar', 'combo', 'funnel', 'scatter', 'bubble', 'miniTrend', 'table'].includes(stepConfig.value.chart.chartType));
 const chartRoles = computed(() => stepConfig.value.chart.roles);
+const barSeriesCount = computed(() => {
+  const cfg = stepConfig.value.chart;
+  if (cfg.chartType === 'combo') return cfg.roles.barMeasures?.length || 0;
+  return cfg.chartType === 'bar' || cfg.chartType === 'horizontalBar'
+    ? cfg.roles.measures?.length || 0
+    : 0;
+});
+const barGeometryModel = computed({
+  get() {
+    const cfg = stepConfig.value.chart;
+    return barGeometryModelFromVisual(cfg.visual?.bar, cfg as unknown as Record<string, unknown>);
+  },
+  set(model) {
+    const cfg = stepConfig.value.chart;
+    cfg.visual = {
+      ...(cfg.visual || {}),
+      bar: mergeBarVisualGeometry(cfg.visual?.bar, model),
+    };
+    refreshChartIfReady();
+  },
+});
 const hasMixedAxisUnits = computed(() => {
   const cfg = stepConfig.value.chart;
   const unitKey = (measure: ChartMeasure) => String(measure.unitSuffix || measure.unit || '').trim();
@@ -3017,25 +3046,6 @@ const hasMixedAxisUnits = computed(() => {
   return hasMixed(cfg.roles.measures || []);
 });
 
-function percentToNumber(value: string | number | undefined | null, fallback: number): number {
-  const numeric = Number(String(value ?? '').replace('%', ''));
-  return Number.isFinite(numeric) ? numeric : fallback;
-}
-
-function setPercentConfig(key: 'barGap' | 'barCategoryGap', value: unknown, min: number, max: number) {
-  const raw = Number(value);
-  const safe = Number.isFinite(raw) ? Math.max(min, Math.min(max, raw)) : key === 'barGap' ? 30 : 20;
-  stepConfig.value.chart[key] = safe + '%';
-  refreshChartIfReady();
-}
-
-function setBarGapPercent(value: unknown) {
-  setPercentConfig('barGap', value, -100, 100);
-}
-
-function setBarCategoryGapPercent(value: unknown) {
-  setPercentConfig('barCategoryGap', value, 0, 80);
-}
 const effectiveVisibleFields = computed(() => {
   const cfg = stepConfig.value.fieldSetting;
   if (!cfg.visibleFieldsInitialized) return availableFields.value.map((f) => f.code);
@@ -5180,11 +5190,12 @@ const analysisRuntimeChartSpec = computed<ChartSpec>(() => {
     },
     visual: {
       ...migrated.visual,
-      themeRole: chartType === 'table' ? 'table' : chartType === 'metricCard' ? 'metric' : 'panel',
+      ...cfg.visual,
       axis: {
         ...(migrated.visual.axis || {}),
         xLabelsVisible: cfg.showXAxisLabels !== false,
       },
+      bar: cfg.visual?.bar || migrated.visual.bar,
       showLabel: cfg.showLabel,
       labelPosition: cfg.labelPosition || 'auto',
       showGridLines: cfg.showGridLines,
@@ -5224,7 +5235,7 @@ const analysisRuntimeTableRows = computed(() =>
 function analysisRuntimeContainerForMode(
   activeChartKind: ChartSpec['chartType'] = analysisRuntimeChartSpec.value.chartType,
 ): AnalysisRuntimeContainerContext {
-  const roleForMode = (fallback: ChartThemeRole): ChartThemeRole => {
+  const roleForMode = (fallback: AnalysisRuntimeContainerContext['role']): AnalysisRuntimeContainerContext['role'] => {
     if (activeChartKind === 'metricCard') return 'metric';
     if (activeChartKind === 'table') return 'table';
     return fallback;
@@ -5368,7 +5379,7 @@ function createProcessingStep(type: string): ProcessingStep {
       : type === 'fieldSetting' ? { visibleFields: availableFields.value.map((field) => field.code), fieldAliases: { ...fieldAliases.value }, fieldTypes: Object.fromEntries(availableFields.value.map((field) => [field.code, field.type])), fieldFormats: Object.fromEntries(availableFields.value.map((field) => [field.code, field.displayFormat || field.numberFormat || '']).filter((item) => item[1])), autoSelectNewFields: true, visibleFieldsInitialized: true }
       : type === 'dataMerge' ? { relations: [] as any[] }
       : type === 'timeCompare' ? { dateField: '', granularity: 'month', measureFields: [] as TimeCompareMeasure[], partitionFields: [] as string[], compareTypes: ['mom', 'yoy'], resultName: '' }
-      : type === 'chart' ? { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, gaugeDisplayMode: 'value', gaugePercentLabel: '完成率', barGap: '30%', barCategoryGap: '20%' }
+      : type === 'chart' ? { chartType: 'bar', title: '', roles: createDefaultChartRoles(), metricItems: [], metricCardLayout: 'hero-support', sortOrder: 'none', sortField: '', lineSmooth: true, showLabel: true, showXAxisLabels: true, showGridLines: true, labelPosition: 'auto', maxValue: null, gaugeDisplayMode: 'value', gaugePercentLabel: '完成率', visual: { bar: normalizeBarGeometryModel(undefined) } }
       : { fieldName: '', expression: '' },
   };
   return newStep;
@@ -6991,8 +7002,6 @@ onBeforeUnmount(() => {
 .pipeline-step-active { background: var(--analysis-editor-selected-background); border-color: var(--product-color-primary); }
 .pipeline-step-icon { color: var(--product-color-primary); font-size: 13px; width: 18px; text-align: center; }
 .pipeline-step-type { font-weight: 500; color: var(--product-color-primary); font-size: 11px; white-space: nowrap; }
-.pipeline-step-chart-type { grid-column: 2; grid-row: 2; max-width: 82px; padding: 1px 5px; border: 1px solid var(--analysis-editor-accent-border); border-radius: 999px; background: var(--analysis-editor-accent-soft); color: var(--analysis-editor-accent); font-size: 10px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pipeline-step-chart-type + .pipeline-step-summary { grid-column: 3; grid-row: 1 / span 2; }
 .pipeline-step-summary { min-width: 0; color: #8c8c8c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .pipeline-step-del { opacity: 0; transition: opacity 0.15s; padding: 0; min-width: 16px; }
 .pipeline-step:hover .pipeline-step-del { opacity: 1; }
@@ -7533,7 +7542,6 @@ onBeforeUnmount(() => {
 .mapping-slot-card-primary,
 .slot-field-pill-measure,
 .merge-mode-icon,
-.pipeline-step-chart-type,
 .slot-field-pill {
   border-color: var(--product-border-strong);
   background: var(--product-surface-selected);

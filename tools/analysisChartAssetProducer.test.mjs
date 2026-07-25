@@ -1,9 +1,121 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const outdir = new URL('../.tmp-analysis-chart-asset-producer-test/', import.meta.url);
+await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+const syncOutfile = new URL('dashboard-sync.mjs', outdir);
+await build({
+  entryPoints: ['packages/schemas/src/dashboard-sync.ts'],
+  outfile: fileURLToPath(syncOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { normalizeAnalysisChartDefinition } = await import(
+  pathToFileURL(fileURLToPath(syncOutfile)).href
+);
 
 const editor = await readFile('apps/admin/src/views/analysis/AnalysisTableEditorView.vue', 'utf8');
 const dataCenterService = await readFile('apps/admin/src/services/dataCenter.ts', 'utf8');
 const syncSchema = await readFile('packages/schemas/src/dashboard-sync.ts', 'utf8');
+
+const normalizedBarAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-geometry',
+  analysisStepId: 'chart-geometry',
+  datasetId: 'dataset-geometry',
+  step: {
+    nodeId: 'chart-geometry',
+    nodeType: 'chart',
+    inputNodeId: 'source-geometry',
+    config: {
+      chartType: 'bar',
+      roles: {
+        dimension: 'month',
+        measures: [{ field: 'sales', aggregation: 'SUM' }],
+      },
+      visual: {
+        bar: {
+          categoryGapPercent: 60,
+          seriesGapPercent: 80,
+          widthMode: 'fixed',
+          fixedWidth: 72,
+        },
+      },
+    },
+  },
+});
+assert.deepEqual(normalizedBarAsset.analysisVisualDefaults.bar, {
+  categoryGapPercent: 60,
+  seriesGapPercent: 80,
+  widthMode: 'fixed',
+  fixedWidth: 72,
+});
+
+const normalizedLegacyBarAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-legacy-geometry',
+  analysisStepId: 'chart-legacy-geometry',
+  datasetId: 'dataset-geometry',
+  step: {
+    nodeId: 'chart-legacy-geometry',
+    nodeType: 'chart',
+    inputNodeId: 'source-geometry',
+    config: {
+      chartType: 'bar',
+      roles: {
+        dimension: 'month',
+        measures: [{ field: 'sales', aggregation: 'SUM' }],
+      },
+      barGap: '140%',
+      barCategoryGap: '-10%',
+      barWidthMode: 'fixed',
+      customStyle: {
+        barRadius: -5,
+        barMaxWidth: 120,
+        barFillMode: 'glass',
+      },
+    },
+  },
+});
+assert.deepEqual(normalizedLegacyBarAsset.analysisVisualDefaults.bar, {
+  radius: 0,
+  seriesGapPercent: 100,
+  categoryGapPercent: 0,
+  widthMode: 'fixed',
+  fixedWidth: 96,
+  fillMode: 'glass',
+});
+for (const legacyKey of ['barGap', 'barCategoryGap', 'barWidthMode', 'barMaxWidth']) {
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(normalizedLegacyBarAsset.analysisVisualDefaults, legacyKey),
+    false,
+    `分析图表资产不得继续生成 legacy ${legacyKey}`,
+  );
+}
+
+const normalizedRetiredThemeRoleAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-legacy-theme-role',
+  analysisStepId: 'chart-legacy-theme-role',
+  datasetId: 'dataset-geometry',
+  step: {
+    nodeId: 'chart-legacy-theme-role',
+    nodeType: 'chart',
+    config: {
+      chartType: 'bar',
+      visual: {
+        themeRole: 'hero',
+        label: { visible: true },
+      },
+    },
+  },
+});
+assert.deepEqual(normalizedRetiredThemeRoleAsset.analysisVisualDefaults, {
+  label: { visible: true },
+}, '分析图表新资产不得继续写入旧主题角色');
+assert.doesNotMatch(editor, /themeRole/, '分析编辑器生产与运行时 spec 不得显式写入旧主题角色');
 
 function assertLiteralContains(source, literalName, expectedValues) {
   const match = source.match(new RegExp(`${literalName}\\s*=\\s*(?:new Set<[^>]+>\\()?\\[([\\s\\S]*?)\\]`));
@@ -35,10 +147,36 @@ assertLiteralContains(editor, 'axisChartTypes', ['bar', 'line', 'horizontalBar',
 assertLiteralContains(editor, 'runtimeChartTypes', ['bar', 'horizontalBar', 'line', 'area', 'combo', 'pie', 'funnel', 'scatter', 'bubble', 'gauge', 'gaugeFull', 'metricCard', 'table', 'miniTrend']);
 
 assert.match(editor, /const cartesianChartTypes\s*=\s*\[[^\]]*'bar'[^\]]*'horizontalBar'[^\]]*'line'[^\]]*'area'[^\]]*'combo'/s, '分析表编辑器必须明确识别笛卡尔图标签硬契约');
-assert.match(editor, /<div v-if="!isCartesianChart" class="style-row">\s*<span>显示标签<\/span>\s*<a-switch v-model:checked="stepConfig\.chart\.showLabel"/, '笛卡尔图不得显示关闭数据标签入口');
-assert.match(editor, /<div v-if="stepConfig\.chart\.chartType === 'horizontalBar'" class="style-row"[^>]*>\s*<span>显示横轴刻度<\/span>\s*<a-switch v-model:checked="stepConfig\.chart\.showXAxisLabels"/, '分析表条形图必须提供独立横轴刻度开关');
+assert.doesNotMatch(editor, /v-if="isCartesianChart"[^>]*>[\s\S]{0,160}v-model:checked="stepConfig\.chart\.showLabel"/, '笛卡尔图不得显示关闭数据标签入口');
 assert.match(editor, /showXAxisLabels:\s*raw\.showXAxisLabels\s*!==\s*false/, '分析表配置归一化必须默认显示横轴标签');
 assert.match(editor, /xLabelsVisible:\s*cfg\.showXAxisLabels\s*!==\s*false/, '分析表生成 ChartSpec 时必须传递横轴标签开关');
+assert.match(
+  editor,
+  /<ChartBarGeometryControls[\s\S]*v-model="barGeometryModel"[\s\S]*:bar-series-count="barSeriesCount"/,
+  '分析表编辑器必须使用共享柱形几何控件和共享规范 model',
+);
+assert.match(editor, /import ChartBarGeometryControls from ['"]@\/components\/chart\/ChartBarGeometryControls\.vue['"]/, '分析表编辑器必须导入共享柱形几何控件');
+assert.doesNotMatch(editor, /function setPercentConfig|function setBarGapPercent|function setBarCategoryGapPercent/, '分析表编辑器不得保留端侧柱形间距 setter');
+assert.match(editor, /visual:\s*cfg\.visual/, '分析表步骤保存对象必须持久化 ChartVisualSpec.visual');
+assert.match(editor, /bar:\s*cfg\.visual\?\.bar/, '分析表运行 ChartSpec 必须直接消费规范 ChartVisualSpec.bar');
+assert.match(editor, /raw\.visual\.bar\.widthMode/, '旧版嵌套柱形字段不得绕过分析表规范化');
+assert.match(editor, /raw\.visual\.bar\.seriesGapPercent/, '分析表已规范化判断必须锁定规范组内间距字段');
+assert.match(
+  editor,
+  /function normalizeChartConfig[\s\S]*mergeChartVisual\([\s\S]*legacyBar[\s\S]*savedVisual[\s\S]*mergeBarVisualGeometry/,
+  '分析表必须先合并 legacy 转换结果与局部 canonical bar，再结构保留式覆盖几何字段',
+);
+assert.match(
+  editor,
+  /const barGeometryModel = computed\([\s\S]*mergeBarVisualGeometry/,
+  '分析表共享控件 setter 必须基于现有 canonical bar 仅覆盖几何字段',
+);
+assert.match(
+  editor,
+  /raw\.visual\.bar\.fixedWidth === undefined[\s\S]*raw\.visual\.bar\.fixedWidth >= 8[\s\S]*raw\.visual\.bar\.fixedWidth <= 96/,
+  '自动模式保留的固定宽度记忆值也必须通过 8..96 规范化门禁',
+);
+assert.match(syncSchema, /config\.visual[\s\S]*structuredClone/, '图表资产同步必须保留规范 ChartVisualSpec.visual');
 
 assert.match(
   editor,
