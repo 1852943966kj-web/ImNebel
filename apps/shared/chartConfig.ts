@@ -1124,9 +1124,6 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
         color: isHorizontal
           ? (input.renderTokens?.text.primary ?? '#172433')
           : (labelToken?.color ?? input.renderTokens?.text.secondary),
-        backgroundColor: isHorizontal && labelPosition === 'auto'
-          ? (input.renderTokens?.tooltip.background ?? '#ffffff')
-          : undefined,
         textBorderWidth: 0,
         textShadowBlur: 0,
         fontSize: isHorizontal && labelPosition !== 'right'
