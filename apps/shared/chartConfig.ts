@@ -1365,6 +1365,7 @@ export function buildAxisChartOption(input: AxisOptionInput): any {
   return withUnifiedChartTypography({
     __dashboardAdaptiveMode: viewport.mode,
     __dashboardAccessibleSummary: accessibleSummary,
+    __dashboardGeometrySignature: geometry.signature,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },
@@ -1710,6 +1711,7 @@ function buildScatterChartOption(input: AxisOptionInput, config: NormalizedChart
     : undefined;
   return {
     __dashboardAccessibleSummary: accessibleSummary,
+    __dashboardGeometrySignature: geometry.signature,
     backgroundColor: input.renderTokens?.surface?.plot,
     color: colors,
     title: { show: false },

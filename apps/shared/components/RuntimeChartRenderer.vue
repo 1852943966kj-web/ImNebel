@@ -711,7 +711,9 @@ const sharedHorizontalLabels = computed(() => {
 });
 
 const runtimeGeometrySignature = computed(() =>
-  finalGeometry.value?.signature || undefined,
+  finalGeometry.value?.signature
+  || String(chartOption.value.__dashboardGeometrySignature || '').trim()
+  || undefined,
 );
 
 function handleCategoryDataZoom(event: any) {

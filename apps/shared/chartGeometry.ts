@@ -709,7 +709,6 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
     plot,
     rendered: input.rendered
       ? {
-          generation: input.rendered.generation,
           visibleWindow: input.rendered.visibleWindow,
           marks: input.rendered.marks,
           labels: input.rendered.labels,

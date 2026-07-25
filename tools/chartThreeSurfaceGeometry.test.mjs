@@ -41,6 +41,11 @@ assert.match(
   /:data-geometry-signature="runtimeGeometrySignature"/,
   'RuntimeChartRenderer must expose the final shared geometry signature for browser QA parity checks',
 );
+assert.match(
+  renderer,
+  /__dashboardGeometrySignature/,
+  'RuntimeChartRenderer must fall back to shared runtime option geometry signature for non-measured chart types',
+);
 assert.doesNotMatch(
   renderer,
   /\b(surfaceName|surfaceId|surfaceRole)\b/,
@@ -49,6 +54,7 @@ assert.doesNotMatch(
 
 const outdir = resolve('.tmp-chart-three-surface-geometry-test');
 const outfile = resolve(outdir, 'chartGeometry.mjs');
+const chartConfigOutfile = resolve(outdir, 'chartConfig.mjs');
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
 
@@ -61,8 +67,17 @@ try {
     format: 'esm',
     target: 'node20',
   });
+  await build({
+    entryPoints: [resolve('apps/shared/chartConfig.ts')],
+    outfile: chartConfigOutfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+  });
 
   const { resolveChartGeometry } = await import(`${pathToFileURL(outfile).href}?v=${Date.now()}`);
+  const { buildDashboardChartOption } = await import(`${pathToFileURL(chartConfigOutfile).href}?v=${Date.now()}`);
   const sharedFixture = {
     chartType: 'horizontalBar',
     fontFamily: 'SimSun, "宋体", STSong, serif',
@@ -124,6 +139,63 @@ try {
     resolveChartGeometry(sharedFixture).signature,
   );
   assert.deepEqual(signatures, [signatures[0], signatures[0], signatures[0]]);
+
+  const changedGenerationSignature = resolveChartGeometry({
+    ...sharedFixture,
+    rendered: {
+      ...sharedFixture.rendered,
+      generation: 'g-next-render-same-geometry',
+    },
+  }).signature;
+  assert.equal(
+    changedGenerationSignature,
+    signatures[0],
+    'geometry signature must ignore runtime measurement generation when geometry facts are unchanged',
+  );
+
+  const renderTokens = {
+    text: { primary: '#1f2329', secondary: '#596E67', muted: '#5D726B' },
+    border: { subtle: '#DDE9E4' },
+    surface: { plot: 'transparent' },
+    chart: { axis: '#BFD0CA', grid: '#E5EFEB', palette: ['#4D87C7', '#0d9488'], barRadius: 6 },
+    tooltip: { background: '#F8FCFA', text: '#18352E', border: '#DDE9E4' },
+  };
+  const rows = [
+    { category: '华东', revenue: 120, profit: 32, rate: 0.23, x: 12 },
+    { category: '华南', revenue: 96, profit: 18, rate: 0.18, x: 18 },
+    { category: '华北', revenue: 132, profit: 42, rate: 0.31, x: 24 },
+  ];
+  const cartesianConfig = {
+    xField: ['category'],
+    yFields: [{ field: 'revenue', displayName: '收入', aggregation: 'SUM' }],
+  };
+  for (const [chartType, config] of [
+    ['bar', { ...cartesianConfig, chartType: 'bar' }],
+    ['line', { ...cartesianConfig, chartType: 'line' }],
+    ['combo', {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [{ field: 'revenue', displayName: '收入', aggregation: 'SUM' }],
+      lineMeasures: [{ field: 'rate', displayName: '利润率', aggregation: 'SUM' }],
+    }],
+    ['scatter', {
+      chartType: 'scatter',
+      xField: ['x'],
+      yFields: [{ field: 'profit', displayName: '利润', aggregation: 'SUM' }],
+    }],
+  ]) {
+    const option = buildDashboardChartOption({
+      config,
+      rows,
+      size: { width: 600, height: 320 },
+      renderTokens,
+    });
+    assert.match(
+      String(option.__dashboardGeometrySignature || ''),
+      /^\{/,
+      `${chartType} runtime option must carry a shared geometry signature for DOM QA`,
+    );
+  }
 } finally {
   await rm(outdir, { recursive: true, force: true });
 }
