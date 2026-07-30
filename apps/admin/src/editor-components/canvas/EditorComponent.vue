@@ -4,17 +4,18 @@
     class="editor-component"
     :class="{ 'is-active': isActive, 'is-dragging': isDragging, 'is-resizing': isResizing }"
     :data-component-id="element.id || element.componentCode"
+    :data-dashboard-logical-frame="logicalFrameEvidence"
     data-runtime-state="ready"
     tabindex="0"
     role="group"
     :aria-label="componentAriaLabel"
     :style="componentStyle"
     @mousedown.stop="handleMouseDown"
-    @keydown.enter.space.prevent="selectComponent"
+    @keydown="handleKeyDown"
   >
     <!-- 内部组件内容 -->
     <div class="comp-content">
-      <component :is="innerComp" :element="element" :render-scale="scale" v-bind="innerComponentThemeProps" />
+      <component :is="innerComp" :element="element" v-bind="innerComponentProps" />
     </div>
 
   </div>
@@ -64,6 +65,7 @@ import {
   type DashboardThemeRuntime,
 } from "@shared/dashboardThemes";
 import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
+import { resolveDashboardComponentFrame } from "@shared/dashboardCanvasPresentation";
 import {
   bindPointerTransformListeners,
   bindScreenGeometryTracking,
@@ -77,6 +79,7 @@ import {
   type ResizeDirection,
   type ScreenRect,
 } from "./componentResize";
+import { isEditorInteractiveTarget } from "./editorInteraction";
 
 // ---- 组件映射 ----
 const COMPONENT_MAP: Record<string, () => Promise<Component>> = {
@@ -115,17 +118,35 @@ const componentThemeRuntime = computed(() => deriveDashboardComponentThemeRuntim
   props.themeRuntime,
   componentVisualOverrides.value,
 ));
-const innerComponentThemeProps = computed(() =>
-  ['chart', 'metricCard', 'filter', 'text', 'group'].includes(props.element.innerType)
+const logicalFrame = computed(() => resolveDashboardComponentFrame(props.element, props.gridSize));
+const innerComponentProps = computed(() => ({
+  ...(['chart', 'metricCard', 'filter', 'text', 'group'].includes(props.element.innerType)
     ? { themeRuntime: componentThemeRuntime.value }
-    : {},
-);
+    : {}),
+  ...(props.element.innerType === 'chart'
+    ? {
+        editorViewportScale: props.scale,
+        runtimeContainer: {
+          width: logicalFrame.value.width,
+          height: logicalFrame.value.height,
+          density: 'normal' as const,
+        },
+      }
+    : { renderScale: props.scale }),
+}));
 const componentAriaLabel = computed(() =>
   `选择看板组件：${props.element.label || props.element.name || props.element.componentCode || '未命名组件'}`,
 );
 
 function selectComponent() {
   emit("select", props.element);
+}
+
+function handleKeyDown(event: KeyboardEvent) {
+  if (event.target !== event.currentTarget || isEditorInteractiveTarget(event.target)) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  selectComponent();
 }
 
 // ---- 动态加载内部组件 ----
@@ -256,10 +277,11 @@ const resizePreviewOverlay = computed(() => {
   };
 });
 
+const logicalFrameEvidence = computed(() => JSON.stringify(logicalFrame.value));
+
 const componentStyle = computed(() => {
   const el = props.element;
-  const gs = props.gridSize;
-  const pxPerUnit = gs * 2;
+  const frame = logicalFrame.value;
   const theme = componentThemeRuntime.value;
   const tokens = theme.tokens;
   const surface = resolveDashboardComponentSurface({
@@ -270,10 +292,10 @@ const componentStyle = computed(() => {
     borderStyle: el.style.borderStyle || "solid",
   });
   return {
-    left: `${el.x * pxPerUnit}px`,
-    top: `${el.y * pxPerUnit}px`,
-    width: `${el.sizeX * pxPerUnit}px`,
-    height: `${el.sizeY * pxPerUnit}px`,
+    left: `${frame.left}px`,
+    top: `${frame.top}px`,
+    width: `${frame.width}px`,
+    height: `${frame.height}px`,
     opacity: el.style.opacity,
     borderRadius: `${theme.component.radius}px`,
     border: surface.border,
@@ -412,6 +434,8 @@ function listenForPointerTransform(onMove: (event: MouseEvent) => void, onUp: ()
 }
 
 function handleMouseDown(e: MouseEvent) {
+  if (isEditorInteractiveTarget(e.target)) return;
+
   selectComponent();
 
   if (props.element.attr?.isLock) return;

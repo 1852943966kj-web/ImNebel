@@ -35,6 +35,12 @@ const blockProtectedContent = computed(() => shouldBlockProtectedContent({
 }));
 const currentRouteName = computed(() => String(route.meta.navKey || route.name || ''));
 const currentTitle = computed(() => (route.meta.title as string) || '看板目录');
+const isDashboardReadingRoute = computed(() => route.name === 'PortalDashboard');
+const portalLayoutClass = computed(() => [
+  'portal-layout',
+  'product-glass-shell',
+  { 'portal-layout--reading': isDashboardReadingRoute.value },
+]);
 const headerSearchValue = ref('');
 const portalNavItems = [
   { key: 'PortalHome', to: '/dashboards', label: '看板目录', icon: DashboardOutlined },
@@ -104,10 +110,10 @@ function handleSessionExpiredLogin(): void {
     v-else-if="blockProtectedContent"
     @login="handleSessionExpiredLogin"
   />
-  <main v-else-if="isLoginPage" id="main-content" class="portal-login-shell" tabindex="-1">
+  <main v-else-if="isLoginPage" id="main-content" class="portal-login-shell portal-content--login" tabindex="-1">
     <router-view />
   </main>
-  <section v-else class="portal-layout product-glass-shell">
+  <section v-else :class="portalLayoutClass">
     <a href="#main-content" class="skip-link">跳到主要内容</a>
     <header class="portal-header product-glass-header">
       <div class="portal-header__brand">
@@ -216,6 +222,11 @@ function handleSessionExpiredLogin(): void {
   min-height: 100dvh;
 }
 
+.portal-content--login {
+  padding: 0;
+  background: transparent;
+}
+
 .portal-layout {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -226,6 +237,16 @@ function handleSessionExpiredLogin(): void {
   margin: 0;
   padding: 12px 16px 16px;
   background: transparent;
+}
+
+.portal-layout--reading {
+  --portal-reading-outer-background: #f6f8fb;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  height: 100dvh;
+  min-height: 100dvh;
+  padding: 0;
+  background: var(--portal-reading-outer-background);
 }
 
 .product-glass-main,
@@ -267,6 +288,36 @@ function handleSessionExpiredLogin(): void {
   border-radius: var(--product-glass-radius-shell);
   background: var(--product-glass-shell-background);
   box-shadow: var(--product-glass-shadow-panel);
+}
+
+.portal-layout--reading .portal-header {
+  display: none;
+}
+
+.portal-layout--reading .portal-main-shell {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.portal-layout--reading .portal-main-shell::before {
+  display: none;
+}
+
+.portal-layout--reading .portal-content {
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .portal-header__brand {

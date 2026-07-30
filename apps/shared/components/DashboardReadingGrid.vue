@@ -27,9 +27,11 @@ const gridStyle = computed(() => ({
 }));
 
 function itemStyle(item: AdaptiveDashboardLayoutItem) {
+  const height = `${item.minHeight}px`;
   return {
     gridColumn: `span ${Math.min(props.layout.columns, Math.max(1, item.columnSpan))}`,
-    minHeight: `${item.minHeight}px`,
+    minHeight: height,
+    height,
   };
 }
 </script>
@@ -51,6 +53,7 @@ function itemStyle(item: AdaptiveDashboardLayoutItem) {
   display: flex;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .dashboard-reading-grid__item > :slotted(*) {

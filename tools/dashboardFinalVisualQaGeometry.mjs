@@ -188,6 +188,14 @@ export function createDashboardFinalVisualQaGeometry() {
       );
       const label = labelVisible ? textEvidence.rect : null;
       const shape = labelHost ? toEvidenceRect(labelHost, metrics) : null;
+      const guideLine = labelHost?.getTextGuideLine?.();
+      const guideLinePoints = guideLine?.shape?.points;
+      const hasGuideLine = Boolean(
+        Array.isArray(guideLinePoints)
+        && guideLinePoints.length >= 2
+        && !guideLine?.ignore
+        && !guideLine?.invisible
+      );
       items.push({
         dataIndex: rawDataIndex,
         insideDataIndex,
@@ -195,6 +203,7 @@ export function createDashboardFinalVisualQaGeometry() {
         expectedText,
         label,
         shape,
+        hasGuideLine,
       });
     }
     return {
@@ -298,7 +307,7 @@ export function createDashboardFinalVisualQaGeometry() {
               fontSize: Number(item.label.fontSize || 0),
             };
             localLabelPairs.push(pair);
-            if (Math.abs(centerOffset) > categorySlotWidth * 0.48 + 0.02) {
+            if (!item.hasGuideLine && Math.abs(centerOffset) > categorySlotWidth * 0.48 + 0.02) {
               issues.push(`系列 ${seriesIndex} 数据 ${item.dataIndex} 标签离开所属类目邻域`);
             }
             if (!(pair.fontSize >= 9)) {

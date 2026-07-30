@@ -3,6 +3,10 @@ import {
   type CategoryNavigator,
   type CategoryNavigatorInput,
 } from './categoryNavigator';
+import {
+  CATEGORY_AXIS_HORIZONTAL_CROSS_RATIO,
+  CATEGORY_AXIS_MAX_CROSS_RATIO,
+} from './categoryAxisLayout';
 const CORE_LABEL_PRIORITY_VISUAL_LIMIT = 100.5;
 export type ChartViewportMode = 'regular' | 'compact' | 'micro';
 
@@ -19,7 +23,16 @@ export type ChartViewportGeometryStrategy = {
     titleFontSize: number;
     minimumVisualFontSize?: number;
   };
-  axis: { valueSplitNumber: number; showNames: boolean; reserveOutsideLabels: boolean };
+  axis: {
+    valueSplitNumber: number;
+    showNames: boolean;
+    reserveOutsideLabels: boolean;
+    categoryLabel: {
+      rotation: 0 | 45 | 90;
+      maxLines: 1 | 2;
+      overflow: 'breakAll' | 'truncate';
+    };
+  };
   legend: { visible: boolean; position: 'bottom' | 'none'; mode: 'plain' | 'scroll' };
   bar: { autoWidth: true; targetOccupancy: number; minimumWidth: number };
   navigator: {
@@ -72,6 +85,7 @@ export type ChartViewportCategoryNavigation = {
   longestCategoryWidth: number;
   longestValueLabelWidth: number;
   labelHeight: number;
+  maximumVisibleCount?: number;
 };
 
 export type ChartViewportInput = {
@@ -101,6 +115,7 @@ export type ChartViewport = {
   axes: {
     x: {
       labelBand: number;
+      crossSpanBudget: number;
       margin: number;
       fontSize: number;
       slotWidth: number;
@@ -280,6 +295,7 @@ function visualAxisFontSize(
 
 type VisualXAxisMetrics = {
   labelBand: number;
+  crossSpanBudget: number;
   margin: number;
   fontSize: number;
   slotWidth: number;
@@ -300,6 +316,7 @@ function resolveVisualXAxisMetrics(input: {
   compact: boolean;
   legendBand: number;
   legendPosition: ChartViewport['legend']['position'];
+  categoryLabel: ChartViewportGeometryStrategy['axis']['categoryLabel'];
 }): VisualXAxisMetrics {
   const labelCount = Math.max(1, normalizedCategoryCount(input.labelCount));
   const slotWidth = Math.max(1, input.plotWidth) / labelCount;
@@ -314,33 +331,51 @@ function resolveVisualXAxisMetrics(input: {
   const widestLabel = widestVisualLabel(input.axis, fontSize);
   const margin = input.compact ? 4 : 5;
   const lineHeight = fontSize * 1.18;
+  const rotation = input.axis.type === 'category' ? input.categoryLabel.rotation : 0;
+  const crossRatio = rotation === 0
+    ? CATEGORY_AXIS_HORIZONTAL_CROSS_RATIO
+    : CATEGORY_AXIS_MAX_CROSS_RATIO;
+  const requestedCategoryBand = input.axis.type === 'category' && rotation === 0
+    ? margin + lineHeight * input.categoryLabel.maxLines
+    : 0;
   const bandBudget = Math.max(
     fontSize + margin,
-    input.visualHeight * 0.22 - (input.legendPosition === 'bottom' ? input.legendBand : 0),
+    requestedCategoryBand,
+    input.visualHeight * crossRatio
+      - (input.legendPosition === 'bottom' ? input.legendBand : 0),
   );
   const singleLine = input.axis.type !== 'category'
     || labelCount === 1
+    || rotation !== 0
     || widestLabel <= slotWidth * 0.96;
   const wrapMode: VisualXAxisMetrics['wrapMode'] = singleLine
     ? 'single-line'
     : slotWidth < fontSize * 1.1
       ? 'staggered-wrap'
       : 'character-wrap';
-  const staggeredOffsetLines = wrapMode === 'staggered-wrap' ? 1 : 0;
+  const staggeredOffsetLines = rotation === 0 && wrapMode === 'staggered-wrap' ? 1 : 0;
   const availableContentLines = Math.max(
     1,
     Math.floor((bandBudget - margin) / lineHeight) - staggeredOffsetLines,
   );
-  const maxLines = singleLine ? 1 : Math.min(2, availableContentLines);
+  const maxLines = rotation === 0
+    ? singleLine ? 1 : Math.min(input.categoryLabel.maxLines, availableContentLines)
+    : 1;
+  const rotatedTextHeight = rotation === 90
+    ? widestLabel
+    : rotation === 45
+      ? (widestLabel + fontSize) / Math.SQRT2
+      : lineHeight * (maxLines + staggeredOffsetLines);
   const labelBand = !input.axis.visible
     ? 0
     : Math.min(
         bandBudget,
-        margin + lineHeight * (maxLines + staggeredOffsetLines),
+        margin + rotatedTextHeight,
       );
 
   return {
     labelBand,
+    crossSpanBudget: Math.max(0, bandBudget - margin),
     margin,
     fontSize,
     slotWidth,
@@ -828,6 +863,7 @@ function resolveChartViewportWithGeometryStrategy(
     ? Math.max(0, finitePositive(input.legend.height, 0) * scale)
     : 0;
   const bottomLegendBand = legendPosition === 'bottom' ? requestedLegendBand : 0;
+  const reserveValueAxisOutside = geometryStrategy.axis.reserveOutsideLabels;
 
   const leftAxis = input.axes.yLeft;
   const rightAxis = input.axes.yRight;
@@ -866,7 +902,7 @@ function resolveChartViewportWithGeometryStrategy(
     : widestVisualLabel(rightAxis, rightAxisFontSize);
 
   let left = edge + (
-    !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value' && leftLabelWidth > 0
+    reserveValueAxisOutside && !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value' && leftLabelWidth > 0
       ? leftLabelWidth + axisGap
       : 0
   );
@@ -879,7 +915,7 @@ function resolveChartViewportWithGeometryStrategy(
     ? Math.min(left, edge + axisGap + leftAxisFontSize)
     : Math.min(left, edge);
   const fixedRight = edge
-    + (!isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
+    + (reserveValueAxisOutside && !isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
       && rightLabelWidth > 0
       ? rightLabelWidth + axisGap
       : 0)
@@ -910,6 +946,7 @@ function resolveChartViewportWithGeometryStrategy(
     compact,
     legendBand,
     legendPosition,
+    categoryLabel: geometryStrategy.axis.categoryLabel,
   });
 
   const titleBand = input.title.visible
@@ -918,7 +955,13 @@ function resolveChartViewportWithGeometryStrategy(
   const topOverlayBand = input.topOverlay?.visible
     ? Math.max(0, finitePositive(input.topOverlay.height, 0) * scale)
     : 0;
-  let top = edge
+  const verticalValueAxisEndpointClearance = !isHorizontalBar
+    ? Math.max(
+        leftAxis.visible && leftAxis.type === 'value' ? leftAxisFontSize * 1.18 / 2 : 0,
+        rightAxis?.visible && rightAxis.type === 'value' ? rightAxisFontSize * 1.18 / 2 : 0,
+      )
+    : 0;
+  let top = Math.max(edge, verticalValueAxisEndpointClearance)
     + titleBand
     + topOverlayBand;
   const requestedTop = top;
@@ -934,9 +977,11 @@ function resolveChartViewportWithGeometryStrategy(
   let plotVisualWidth = Math.max(0, visualWidth - left - right);
   const plotVisualHeight = Math.max(0, visualHeight - top - bottom);
   const leftBoundaryClearance = !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value'
+    && reserveValueAxisOutside
     ? leftLabelWidth + axisGap
     : 0;
   const rightBoundaryClearance = !isHorizontalBar && rightAxis?.visible && rightAxis.type === 'value'
+    && reserveValueAxisOutside
     ? rightLabelWidth + axisGap
     : 0;
   const buildNavigator = (resolvedPlotWidth: number, minimumCategorySpan: number) => (
@@ -948,6 +993,10 @@ function resolveChartViewportWithGeometryStrategy(
           plotHeight: plotVisualHeight,
           longestValueLabelWidth: navigation.longestValueLabelWidth,
           minimumCategorySpan,
+          minimumVisibleCategories: geometryStrategy.minimumVisibleCategories,
+          maximumVisibleCount: navigation.maximumVisibleCount,
+          seriesCount: navigation.seriesCount,
+          valueLabelsVisible: input.dataLabels.visible,
           leftBoundaryClearance,
           rightBoundaryClearance,
         })
@@ -1055,6 +1104,7 @@ function resolveChartViewportWithGeometryStrategy(
     compact,
     legendBand,
     legendPosition,
+    categoryLabel: geometryStrategy.axis.categoryLabel,
   });
   let navigatorEdge = edge;
   if (navigator.enabled && navigator.orientation === 'horizontal') {
@@ -1112,6 +1162,7 @@ function resolveChartViewportWithGeometryStrategy(
     axes: {
       x: {
         labelBand: logicalMeasurement(xMetrics.labelBand, scale),
+        crossSpanBudget: logicalMeasurement(xMetrics.crossSpanBudget, scale),
         margin: logicalMeasurement(xMetrics.margin, scale),
         fontSize: logicalMeasurement(xMetrics.fontSize, scale),
         slotWidth: logicalMeasurement(xMetrics.slotWidth, scale),
@@ -1124,12 +1175,12 @@ function resolveChartViewportWithGeometryStrategy(
       yLeft: {
         labelWidth: logicalMeasurement(horizontalCategoryLabelWidth, scale),
         margin: logicalMeasurement(axisGap, scale),
-        inside: false,
+        inside: !reserveValueAxisOutside && !isHorizontalBar && leftAxis.visible && leftAxis.type === 'value',
       },
       yRight: {
         labelWidth: logicalMeasurement(rightLabelWidth, scale),
         margin: logicalMeasurement(axisGap, scale),
-        inside: false,
+        inside: !reserveValueAxisOutside && !isHorizontalBar && Boolean(rightAxis?.visible) && rightAxis?.type === 'value',
       },
     },
     navigator: logicalNavigator(

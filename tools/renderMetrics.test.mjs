@@ -24,6 +24,7 @@ const metricProjected = createRenderMetrics({ width: 340, height: 320 }, 0.7, 1)
 const logicalLayout = solveMetricCardLayout({ layout: 'hero-support-2', itemCount: 3, metrics: metricLogical, spacing: 12 });
 const doubleScaledLayout = solveMetricCardLayout({ layout: 'hero-support-2', itemCount: 3, metrics: metricProjected, spacing: 12 });
 assert.equal(logicalLayout.resolvedMode, 'hero-2');
-assert.equal(doubleScaledLayout.resolvedMode, 'stacked-overflow');
+assert.equal(doubleScaledLayout.resolvedMode, 'stacked-fit');
+assert.equal(doubleScaledLayout.overflow, 'none');
 assert.equal(visualPxToLogicalCssPx(14, metricProjected), 20);
 console.log('render metrics tests passed');

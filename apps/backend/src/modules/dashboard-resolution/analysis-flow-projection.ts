@@ -1,6 +1,7 @@
 import { stableFingerprint } from '@sanqingqi/schemas';
 
-export type AnalysisInputProjection = { chartStep: Record<string, unknown>; inputNodeId: string; upstreamNodeIds: string[]; nodeFingerprints: Record<string, string>; outputFields: string[]; datasetIds: string[]; frozenFlowSnapshot: unknown };
+export type AnalysisSourceProjection = { inputNodeId: string; upstreamNodeIds: string[]; nodeFingerprints: Record<string, string>; outputFields: string[]; outputFieldsComplete: boolean; datasetIds: string[]; frozenFlowSnapshot: unknown };
+export type AnalysisInputProjection = AnalysisSourceProjection & { chartStep: Record<string, unknown> };
 
 type NormalizedFlowNode = {
   id: string;
@@ -119,57 +120,75 @@ function timeCompareOutputFields(fields: string[], config: Record<string, unknow
   return appendFields(fields, generated);
 }
 
-function projectFields(closure: NormalizedFlowNode[]): string[] {
+function projectFields(closure: NormalizedFlowNode[]): { fields: string[]; complete: boolean } {
   let fields: string[] = [];
+  let fieldsComplete = false;
   const fieldsByNode = new Map<string, string[]>();
-  const fieldsForInput = (inputNodeId: string): string[] => {
-    if (!inputNodeId) return fields;
-    return fieldsByNode.get(inputNodeId) ?? [];
+  const completenessByNode = new Map<string, boolean>();
+  const stateForInput = (inputNodeId: string): { fields: string[]; complete: boolean } => {
+    if (!inputNodeId) return { fields, complete: fieldsComplete };
+    return {
+      fields: fieldsByNode.get(inputNodeId) ?? [],
+      complete: completenessByNode.get(inputNodeId) ?? false,
+    };
   };
-  const rememberFields = (node: NormalizedFlowNode, outputFields: string[]) => {
+  const rememberFields = (node: NormalizedFlowNode, outputFields: string[], complete: boolean) => {
     fields = outputFields;
+    fieldsComplete = complete;
     fieldsByNode.set(node.id, outputFields);
+    completenessByNode.set(node.id, complete);
     if (node.outputNodeId) fieldsByNode.set(node.outputNodeId, outputFields);
+    if (node.outputNodeId) completenessByNode.set(node.outputNodeId, complete);
   };
 
   for (const node of closure) {
     const config = node.config;
-    const inputFields = fieldsForInput(node.inputNodeId);
+    const inputState = stateForInput(node.inputNodeId);
+    const inputFields = inputState.fields;
     let outputFields = inputFields;
+    let outputFieldsComplete = inputState.complete;
     if (node.type === 'source') {
       const direct = sourceFields(node);
       outputFields = direct.length ? direct : [];
+      outputFieldsComplete = direct.length > 0;
     } else if (node.type === 'computedField') {
       outputFields = appendFields(inputFields, [stringValue(config.fieldName) || stringValue(config.name) || stringValue(config.outputName)]);
     } else if (node.type === 'fieldSetting') {
       const visible = fieldList(config.visibleFields);
       outputFields = visible.length ? visible : inputFields;
+      outputFieldsComplete = visible.length > 0 || inputState.complete;
     } else if (node.type === 'dataMerge') {
       const relations = Array.isArray(config.relations) ? config.relations : [config];
       let mergedFields = inputFields;
+      let mergedComplete = inputState.complete;
       for (const relation of relations) {
         const rel = objectValue(relation);
         const aliases = selectedAliases(Array.isArray(rel.selectedFields) ? rel.selectedFields : rel.fields, rel.fieldAliases);
-        const rightFields = fieldsForInput(stringValue(rel.rightInputNodeId));
-        if (String(rel.mergeMode || config.mergeMode || '').toLowerCase() === 'updown' && aliases.length) mergedFields = aliases;
-        else mergedFields = appendFields(mergedFields, aliases.length ? aliases : rightFields);
+        const rightState = stateForInput(stringValue(rel.rightInputNodeId));
+        if (String(rel.mergeMode || config.mergeMode || '').toLowerCase() === 'updown' && aliases.length) {
+          mergedFields = aliases;
+          mergedComplete = true;
+        } else {
+          mergedFields = appendFields(mergedFields, aliases.length ? aliases : rightState.fields);
+          if (!aliases.length) mergedComplete = mergedComplete && rightState.complete;
+        }
       }
       outputFields = mergedFields;
+      outputFieldsComplete = mergedComplete;
     } else if (node.type === 'groupBy') {
       const grouped = groupOutputFields(config);
       outputFields = grouped.length ? grouped : inputFields;
+      outputFieldsComplete = grouped.length > 0 || inputState.complete;
     } else if (node.type === 'timeCompare') {
       outputFields = timeCompareOutputFields(inputFields, config);
     }
-    rememberFields(node, outputFields);
+    rememberFields(node, outputFields, outputFieldsComplete);
   }
-  return fields;
+  return { fields, complete: fieldsComplete };
 }
 
-export function projectAnalysisInput(flowConfig: unknown, analysisStepId: string): AnalysisInputProjection {
+export function projectAnalysisInputNode(flowConfig: unknown, requestedInputNodeId: string): AnalysisSourceProjection {
   const { root, nodes, isV2 } = normalizeNodes(flowConfig);
-  const chart = nodes.find((node) => node.id === analysisStepId && (!node.type || node.type === 'chart'));
-  if (!chart) throw Object.assign(new Error('analysis step missing'), { code: 'STEP_MISSING' });
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const byOutput = new Map(nodes.map((node) => [node.outputNodeId, node]));
   const closure: NormalizedFlowNode[] = [];
@@ -194,10 +213,13 @@ export function projectAnalysisInput(flowConfig: unknown, analysisStepId: string
     closure.push(node);
   };
 
-  collectInput(chart.inputNodeId);
+  const inputNodeId = stringValue(requestedInputNodeId);
+  if (!inputNodeId) throw Object.assign(new Error('analysis input missing'), { code: 'SOURCE_REQUIRED' });
+  collectInput(inputNodeId);
 
   const upstreamNodeIds = closure.map((node) => node.id);
-  const outputFields = projectFields(closure);
+  const projectedFields = projectFields(closure);
+  const outputFields = projectedFields.fields;
   const datasetIds = [...new Set(closure.flatMap((node) => [
     stringValue(node.raw.datasetId),
     stringValue(node.config.datasetId),
@@ -205,14 +227,25 @@ export function projectAnalysisInput(flowConfig: unknown, analysisStepId: string
       .map((relation) => stringValue(objectValue(relation).rightDatasetId))),
   ].filter(Boolean)))];
   const closureNodes = closure.map((node) => ({ ...node.raw, nodeId: node.id, nodeType: node.type, inputNodeId: node.inputNodeId || undefined, outputNodeId: node.outputNodeId, config: node.config }));
-  const chartStep = { ...chart.raw, nodeId: chart.id, nodeType: chart.type, inputNodeId: chart.inputNodeId, outputNodeId: chart.outputNodeId, config: chart.config };
   return {
-    chartStep,
-    inputNodeId: chart.inputNodeId,
+    inputNodeId,
     upstreamNodeIds,
     nodeFingerprints: Object.fromEntries(closureNodes.map((node) => [String(node.nodeId), stableFingerprint(node)])),
     outputFields,
+    outputFieldsComplete: projectedFields.complete,
     datasetIds,
-    frozenFlowSnapshot: isV2 ? { flowVersion: root.flowVersion, nodes: [...closureNodes, chartStep] } : [...closureNodes, chartStep],
+    frozenFlowSnapshot: isV2 ? { flowVersion: root.flowVersion, nodes: closureNodes } : closureNodes,
   };
+}
+
+export function projectAnalysisInput(flowConfig: unknown, analysisStepId: string): AnalysisInputProjection {
+  const { root, nodes, isV2 } = normalizeNodes(flowConfig);
+  const chart = nodes.find((node) => node.id === analysisStepId && (!node.type || node.type === 'chart'));
+  if (!chart) throw Object.assign(new Error('analysis step missing'), { code: 'STEP_MISSING' });
+  const source = projectAnalysisInputNode(flowConfig, chart.inputNodeId);
+  const chartStep = { ...chart.raw, nodeId: chart.id, nodeType: chart.type, inputNodeId: chart.inputNodeId, outputNodeId: chart.outputNodeId, config: chart.config };
+  const frozenFlowSnapshot = isV2
+    ? { ...objectValue(source.frozenFlowSnapshot), flowVersion: root.flowVersion, nodes: [...(objectValue(source.frozenFlowSnapshot).nodes as unknown[] ?? []), chartStep] }
+    : [...(Array.isArray(source.frozenFlowSnapshot) ? source.frozenFlowSnapshot : []), chartStep];
+  return { ...source, chartStep, frozenFlowSnapshot };
 }

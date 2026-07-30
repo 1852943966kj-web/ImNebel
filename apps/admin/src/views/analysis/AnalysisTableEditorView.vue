@@ -551,6 +551,7 @@
             <a-button size="small" type="link" @click="clearChartFilter" v-if="chartFilters.length" style="padding:0 4px;">清除</a-button>
           </div>
           <div
+            ref="analysisChartHostRef"
             class="canvas-chart-area chart-canvas-host"
             :style="analysisRuntimePreviewStyle"
             @drop.stop.prevent="onCanvasDrop"
@@ -570,8 +571,6 @@
               :format-value="analysisRuntimeFormatValue"
               :table-rows="analysisRuntimeTableRows"
               :table-columns="analysisRuntimeTableColumns"
-              :table-pagination="{ pageSize: 50, size: 'small' }"
-              :table-scroll="{ x: 'max-content', y: 360 }"
               :metric="analysisRuntimeMetricPayload"
               :presentation="analysisRuntimePresentation"
             >
@@ -1124,6 +1123,7 @@
               <div
                 :class="['pipeline-step', { 'pipeline-step-active': currentStepIndex === index }]"
                 :data-step-index="index"
+                :data-step-id="step.stepId"
                 :data-step-type="step.stepType"
                 :data-chart-type="step.stepType === 'chart' ? chartStepDataChartType(step) : undefined"
                 :data-chart-title="step.stepType === 'chart' ? chartStepDataTitle(step) : undefined"
@@ -1787,12 +1787,13 @@ import { ref, computed, onMounted, nextTick, watch, h, onBeforeUnmount } from 'v
 import { useRouter, useRoute } from 'vue-router';
 import { PlusOutlined, FilterOutlined, ApartmentOutlined, FieldNumberOutlined, FunctionOutlined, BarChartOutlined, DeleteOutlined, CaretRightOutlined, LinkOutlined, EditOutlined, SearchOutlined, ArrowLeftOutlined, ClockCircleOutlined } from '@ant-design/icons-vue';
 import { message, Modal } from 'ant-design-vue';
-import { buildChartDataResult, chartVisualSpecForNewWrite, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
+import { buildChartDataResult, buildChartQueryPlan, chartVisualSpecForNewWrite, migrateLegacyChartConfigToSpec } from '@sanqingqi/schemas';
 import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec } from '@sanqingqi/schemas';
 import { get, put, post } from '@/utils/request';
 import { getDatasetFields, getDatasetPreview, listDatasets } from '@/services/dataCenter';
 import { defaultFieldFormat, defaultNumberFormat, formatFieldValue } from '@/utils/fieldFormat';
 import { buildAvailableFlowSourceNodes, makeFlowSourceNodeId } from '@/utils/analysisFlow';
+import { isRequestCanceled } from '@shared/apiError';
 import { splitComboMeasures } from '@shared/chartConfig';
 import { consumeFocusReturnContext } from '@shared/productNavigation';
 import RuntimeChartRenderer from '@shared/components/RuntimeChartRenderer.vue';
@@ -2718,6 +2719,13 @@ function normalizeChartConfig(raw: any = {}) {
     legacyBar ? { bar: legacyBar } : undefined,
     savedVisual,
   ).bar;
+  const sortableChartTypes = ['bar', 'line', 'area', 'horizontalBar', 'combo', 'funnel', 'scatter', 'bubble', 'miniTrend', 'table'];
+  const normalizedSortOrder = sortableChartTypes.includes(chartType) && (raw.sortOrder === 'asc' || raw.sortOrder === 'desc')
+    ? raw.sortOrder
+    : 'none';
+  const normalizedSortField = normalizedSortOrder === 'none'
+    ? ''
+    : (raw.sortField || (chartType === 'table' ? normalizedRoles.tableFields[0] : '') || '');
   return {
     chartType,
     title: raw.title || '',
@@ -2726,8 +2734,8 @@ function normalizeChartConfig(raw: any = {}) {
     metricCardLayout: normalizedMetricCard.metricCardLayout,
     bubbleSizeField: String(raw.bubbleSizeField || '').trim() || undefined,
     ...(normalizedMetricCard.schemaVersion === 2 ? { metricCardSchemaVersion: 2 as const } : {}),
-    sortOrder: raw.sortOrder || 'none',
-    sortField: raw.sortField || '',
+    sortOrder: normalizedSortOrder,
+    sortField: raw.sortOrder === 'none' ? '' : normalizedSortField,
     lineSmooth: raw.lineSmooth !== false,
     showLabel: raw.showLabel !== false,
     showXAxisLabels: raw.showXAxisLabels !== false,
@@ -2969,6 +2977,9 @@ function commitChartConfig() {
   if (!currentStep.value || currentStep.value.stepType !== 'chart') return;
   ensureCurrentChartConfig();
   const cfg = stepConfig.value.chart;
+  const persistedSortField = cfg.sortOrder === 'none'
+    ? ''
+    : (cfg.sortField || (cfg.chartType === 'table' ? cfg.roles.tableFields[0] : '') || '');
   currentStep.value.config = {
     chartType: cfg.chartType,
     title: cfg.title,
@@ -2976,7 +2987,7 @@ function commitChartConfig() {
     metricItems: cfg.metricItems,
     metricCardLayout: cfg.metricCardLayout,
     sortOrder: cfg.sortOrder,
-    sortField: cfg.sortField || '',
+    sortField: cfg.sortOrder === 'none' ? '' : persistedSortField,
     lineSmooth: cfg.lineSmooth,
     showLabel: cfg.showLabel,
     showXAxisLabels: cfg.showXAxisLabels !== false,
@@ -4994,6 +5005,7 @@ function getChartMeasures(cfg: StepConfig['chart']): ChartMeasure[] {
   if (axisChartTypes.includes(cfg.chartType)) return (roles.measures || []).filter((m) => m.field);
   if (cfg.chartType === 'pie') return roles.value?.field ? [roles.value] : [];
   if (cfg.chartType === 'metricCard') return (cfg.metricItems || []).filter((item) => item.field);
+  if (cfg.chartType === 'table') return (roles.tableFields || []).filter(Boolean).map((field) => ({ field, aggregation: 'RAW' as any }));
   if (['gauge', 'gaugeFull'].includes(cfg.chartType)) {
     const result: ChartMeasure[] = [];
     if (roles.currentValue?.field) result.push(roles.currentValue);
@@ -5044,7 +5056,30 @@ const runtimeChartTypes = new Set<ChartSpec['chartType']>([
   'table',
   'miniTrend',
 ]);
-const analysisPreviewSize = { width: 760, height: 420 };
+const ANALYSIS_RUNTIME_FALLBACK_SIZE = { width: 760, height: 420 };
+const analysisChartHostRef = ref<HTMLElement | null>(null);
+const analysisRuntimeSize = ref({ ...ANALYSIS_RUNTIME_FALLBACK_SIZE });
+let analysisChartResizeObserver: ResizeObserver | null = null;
+
+function commitAnalysisRuntimeSize(width: number, height: number) {
+  const next = {
+    width: Math.max(1, Math.round(Number(width) || 0)),
+    height: Math.max(1, Math.round(Number(height) || 0)),
+  };
+  if (next.width === analysisRuntimeSize.value.width && next.height === analysisRuntimeSize.value.height) return;
+  analysisRuntimeSize.value = next;
+}
+
+watch(analysisChartHostRef, (element) => {
+  analysisChartResizeObserver?.disconnect();
+  analysisChartResizeObserver = null;
+  if (!element || typeof ResizeObserver === 'undefined') return;
+  analysisChartResizeObserver = new ResizeObserver(([entry]) => {
+    if (!entry) return;
+    commitAnalysisRuntimeSize(entry.contentRect.width, entry.contentRect.height);
+  });
+  analysisChartResizeObserver.observe(element);
+}, { flush: 'post' });
 
 function normalizeRuntimeChartType(value: unknown): ChartSpec['chartType'] {
   const text = String(value || 'bar').trim() as ChartSpec['chartType'];
@@ -5240,21 +5275,20 @@ function analysisRuntimeContainerForMode(
     if (activeChartKind === 'table') return 'table';
     return fallback;
   };
-  return { ...analysisPreviewSize, role: roleForMode('panel'), density: 'normal' };
+  return { ...analysisRuntimeSize.value, role: roleForMode('panel'), density: 'normal' };
 }
 
 const analysisRuntimeContainer = computed(() => analysisRuntimeContainerForMode());
 const analysisRuntimePresentation = computed(() => ({
   enabled: true,
-  renderScale: 1,
   fontWeight: 650,
 } as const));
 
 const analysisRenderMetrics = computed(() =>
   createRenderMetrics(
     {
-      width: analysisRuntimeContainer.value.width || analysisPreviewSize.width,
-      height: analysisRuntimeContainer.value.height || analysisPreviewSize.height,
+      width: analysisRuntimeContainer.value.width || ANALYSIS_RUNTIME_FALLBACK_SIZE.width,
+      height: analysisRuntimeContainer.value.height || ANALYSIS_RUNTIME_FALLBACK_SIZE.height,
     },
     1,
     typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1,
@@ -5305,7 +5339,7 @@ const analysisMetricRenderItems = computed(() => {
 const analysisMetricTypography = computed(() =>
   solveMetricTypography({
     metrics: analysisRenderMetrics.value,
-    itemRects: analysisMetricLayout.value.itemRects,
+    layout: analysisMetricLayout.value,
     items: analysisMetricRenderItems.value.map((item) => ({
       label: item.label,
       fullText: item.displayParts.fullText,
@@ -6496,7 +6530,7 @@ async function refreshPreview(options: { keepPage?: boolean } = {}) {
     }
     refreshPreviewFieldMetaCache();
   } catch (e: any) {
-    if (isCanceledChartQuery(e) || requestId !== previewRequestSeq) return;
+    if (isRequestCanceled(e) || requestId !== previewRequestSeq) return;
     message.error(e?.message || '预览失败');
     previewRows.value = [];
     previewColumns.value = [];
@@ -6563,13 +6597,6 @@ function cancelActiveChartQuery() {
     chartRequestController.abort();
   }
   chartRequestController = null;
-}
-
-function isCanceledChartQuery(error: unknown): boolean {
-  const candidate = error as { name?: unknown; code?: unknown; message?: unknown };
-  return candidate?.name === 'CanceledError' ||
-    candidate?.code === 'ERR_CANCELED' ||
-    String(candidate?.message || '').toLowerCase().includes('canceled');
 }
 
 // ===== 图表数据查询（全量聚合） =====
@@ -6652,15 +6679,23 @@ async function fetchChartData() {
     if (activeFilters.length > 0) {
       payload.filters = activeFilters;
     }
+    let runtimeSort: { field: string; direction: string } | undefined;
     if (cfg.sortOrder && cfg.sortOrder !== 'none') {
-      const sortField = cfg.chartType === 'table' ? tableFields[0] : (cfg.sortField || measures[0]?.field);
+      const sortField = cfg.chartType === 'table' ? (cfg.sortField || tableFields[0]) : (cfg.sortField || measures[0]?.field);
       if (cfg.sortField && !activeFieldCodes.has(cfg.sortField)) {
         cfg.sortField = '';
         cfg.sortOrder = 'none';
         currentStep.value.config = cfg as any;
       } else if (sortField && activeFieldCodes.has(sortField)) {
-        payload.orderBy = [{ field: sortField, direction: cfg.sortOrder }];
+        runtimeSort = { field: sortField, direction: cfg.sortOrder };
       }
+    }
+    const queryPlan = buildChartQueryPlan(analysisRuntimeChartSpec.value, {
+      filters: activeFilters,
+      sort: runtimeSort,
+    });
+    if (queryPlan.orderBy.length > 0) {
+      payload.orderBy = queryPlan.orderBy;
     }
     const cacheKey = chartQueryCacheKey(payload);
     const cachedRows = readChartQueryCache(cacheKey);
@@ -6689,7 +6724,7 @@ async function fetchChartData() {
     chartDataRows.value = rows;
     rememberChartQueryCache(cacheKey, rows);
   } catch (e: any) {
-    if (isCanceledChartQuery(e)) return;
+    if (isRequestCanceled(e)) return;
     console.error('图表数据查询失败:', e);
     if (seq !== chartQuerySeq) return;
   } finally {
@@ -6855,6 +6890,8 @@ watch(currentStepIndex, () => {
 });
 
 onBeforeUnmount(() => {
+  analysisChartResizeObserver?.disconnect();
+  analysisChartResizeObserver = null;
   previewRequestSeq++;
   previewRequestController.value?.abort();
   previewRequestController.value = null;

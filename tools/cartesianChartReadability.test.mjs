@@ -59,8 +59,21 @@ await build({
   format: 'esm',
   target: 'node20',
 });
-const { CHART_FONT_FAMILY, measureCategoryMetrics } = await import(
+const { CHART_FONT_FAMILY, measureCategoryMetrics, resolveChartGeometry } = await import(
   `${pathToFileURL(geometryOutfile).href}?v=${Date.now()}`
+);
+
+const renderedMeasurementOutfile = resolve(outdir, 'chartRenderedMeasurement.mjs');
+await build({
+  entryPoints: [resolve('apps/shared/chartRenderedMeasurement.ts')],
+  outfile: renderedMeasurementOutfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { collectChartRenderedAxisTextBounds, collectChartRenderedMeasurement } = await import(
+  `${pathToFileURL(renderedMeasurementOutfile).href}?v=${Date.now()}`
 );
 
 const presentationOutfile = resolve(outdir, 'chartPresentation.mjs');
@@ -83,7 +96,7 @@ await build({
   format: 'esm',
   target: 'node20',
 });
-const { buildRuntimeChartOption } = await import(`${pathToFileURL(runtimeOutfile).href}?v=${Date.now()}`);
+const { applyRuntimeChartSelectionAtIndex, buildRuntimeChartOption } = await import(`${pathToFileURL(runtimeOutfile).href}?v=${Date.now()}`);
 
 const tokens = {
   mode: 'light',
@@ -348,13 +361,13 @@ test('combo roles own exactly one axis and right-axis formatting belongs to line
     '全量折线数据标签必须显式创建 symbol 宿主，不能用 undefined 覆盖 ECharts 默认值',
   );
   assert.equal(option.yAxis.length, 2);
-  assert.equal(option.yAxis[1].axisLabel.formatter(0.82), '0.820%');
+  assert.equal(option.yAxis[1].axisLabel.formatter(0.82), '1%');
+  assert.equal(option.series[2].label.formatter({ value: 0.82, dataIndex: 0 }), '0.820%');
   assert.equal(option.yAxis[0].axisLabel.formatter(820000), '82万');
 });
 
-test('renderScale=0.4 preserves axis and themed data-label visual sizes in external value-axis gutters', () => {
-  const renderScale = 0.4;
-  const option = buildAxisChartOption({
+test('external render scale does not alter logical axis typography gutters or label layout', () => {
+  const buildOption = (renderScale) => buildAxisChartOption({
     config: {
       chartType: 'combo',
       xField: ['month'],
@@ -366,28 +379,39 @@ test('renderScale=0.4 preserves axis and themed data-label visual sizes in exter
     renderScale,
     size: { width: 720, height: 360 },
   });
-  const logicalAxisFontSizes = [
-    option.xAxis.axisLabel.fontSize,
-    ...option.yAxis.map((axis) => axis.axisLabel.fontSize),
-  ];
-  const logicalDataLabelFontSizes = option.series.map((series) => series.label.fontSize);
-  const layoutFontSizes = option.series.map((series, seriesIndex) => series.labelLayout({
+  const options = [0.4, 1].map(buildOption);
+  const labelLayoutInput = (seriesIndex) => ({
     seriesIndex,
     dataIndex: 1,
     rect: { x: 340, y: 160, width: 20, height: 80 },
     labelRect: { x: 330, y: 145, width: 40, height: 12 },
-  }).fontSize);
+  });
+  const logicalSignatures = options.map((option) => JSON.parse(JSON.stringify({
+    grid: option.grid,
+    legend: option.legend,
+    dataZoom: option.dataZoom,
+    xAxis: option.xAxis,
+    yAxis: option.yAxis,
+    series: option.series.map((series, seriesIndex) => ({
+      type: series.type,
+      yAxisIndex: series.yAxisIndex,
+      label: series.label,
+      labelLayout: series.labelLayout(labelLayoutInput(seriesIndex)),
+    })),
+    sharedLayout: option.__dashboardCartesianLabelLayout,
+  })));
 
-  logicalAxisFontSizes.forEach((fontSize) => {
-    assert.equal(fontSize * renderScale, 11, '坐标轴必须保持 11px 视觉字号');
-  });
-  [...logicalDataLabelFontSizes, ...layoutFontSizes].forEach((fontSize) => {
-    assert.equal(fontSize * renderScale, 12, '数据标签必须保持主题配置的 12px 视觉字号');
-  });
-  assert.equal(option.grid.left * renderScale > 10, true, '左数值轴必须使用独立外部 gutter');
-  assert.equal(option.grid.right * renderScale > 10, true, '右数值轴必须使用独立外部 gutter');
-  assert.equal(option.yAxis[0].axisLabel.inside, false);
-  assert.equal(option.yAxis[1].axisLabel.inside, false);
+  assert.deepEqual(logicalSignatures[0], logicalSignatures[1]);
+  assert.deepEqual(
+    [options[0].xAxis.axisLabel.fontSize, ...options[0].yAxis.map((axis) => axis.axisLabel.fontSize)],
+    [12, 12, 12],
+    '逻辑坐标轴字号只由组件尺寸和语义角色决定',
+  );
+  assert.deepEqual(options[0].series.map((series) => series.label.fontSize), [12, 12]);
+  assert.equal(options[0].grid.left > 10, true, '左数值轴必须使用独立逻辑 gutter');
+  assert.equal(options[0].grid.right > 10, true, '右数值轴必须使用独立逻辑 gutter');
+  assert.equal(options[0].yAxis[0].axisLabel.inside, false);
+  assert.equal(options[0].yAxis[1].axisLabel.inside, false);
 });
 
 test('scaled 163-category axis keeps complete source labels behind one horizontal navigator', () => {
@@ -503,7 +527,8 @@ test('runtime encodings remain the source of truth for combo-axis ownership', ()
     ['完成率', 'line', 1],
   ]);
   assert.equal(option.yAxis.length, 2);
-  assert.equal(option.yAxis[1].axisLabel.formatter(0.82), '0.820%');
+  assert.equal(option.yAxis[1].axisLabel.formatter(0.82), '1%');
+  assert.equal(option.series[1].label.formatter({ value: 0.82, dataIndex: 0 }), '0.820%');
 });
 
 test('runtime ratio measures infer percent formatting without a saved unit', () => {
@@ -548,7 +573,7 @@ test('runtime ratio measures infer percent formatting without a saved unit', () 
     ['实际销售额', 'bar', 0],
     ['完成率', 'line', 1],
   ]);
-  assert.equal(option.yAxis[1].axisLabel.formatter(82.45), '82.45%');
+  assert.equal(option.yAxis[1].axisLabel.formatter(82.45), '82%');
   assert.equal(option.series[1].label.formatter({ value: 82.45, dataIndex: 0 }), '82.45%');
 });
 
@@ -577,10 +602,11 @@ test('ratio measures with multiplier 100 infer a percent suffix and format zero 
     size: { width: 560, height: 360 },
   });
 
-  assert.equal(option.yAxis[0].axisLabel.formatter(0), '0.00万');
-  assert.equal(option.yAxis[0].axisLabel.formatter(-12000), '-1.20万');
-  assert.equal(option.yAxis[1].axisLabel.formatter(0), '0.00%');
-  assert.equal(option.yAxis[1].axisLabel.formatter(-12.5), '-12.50%');
+  assert.equal(option.yAxis[0].axisLabel.formatter(0), '0万');
+  assert.equal(option.yAxis[0].axisLabel.formatter(-12000), '-1万');
+  assert.equal(option.yAxis[1].axisLabel.formatter(0), '0%');
+  assert.equal(option.yAxis[1].axisLabel.formatter(-12.5), '-12%');
+  assert.equal(option.series[0].label.formatter({ value: 0, dataIndex: 0 }), '0.00万');
   assert.equal(option.series[1].label.formatter({ value: 0, dataIndex: 0 }), '0.00%');
   assert.equal(option.series[1].label.formatter({ value: -12.5, dataIndex: 1 }), '-12.50%');
 });
@@ -598,7 +624,8 @@ test('ratio measures use the default multiplier contract when no saved unit exis
     size: { width: 560, height: 360 },
   });
 
-  assert.equal(option.yAxis[1].axisLabel.formatter(82.4), '82.4%');
+  assert.equal(option.yAxis[1].axisLabel.formatter(82.4), '82%');
+  assert.equal(option.series[1].label.formatter({ value: 82.4, dataIndex: 0 }), '82.4%');
 });
 
 test('ratio measures with an explicit custom unit do not infer a percent suffix', () => {
@@ -622,7 +649,7 @@ test('ratio measures with an explicit custom unit do not infer a percent suffix'
     size: { width: 560, height: 360 },
   });
 
-  assert.equal(option.yAxis.axisLabel.formatter(82), '82.00');
+  assert.equal(option.yAxis.axisLabel.formatter(82), '82');
   assert.equal(option.series[0].label.formatter({ value: 82, dataIndex: 0 }), '82.00');
   const tooltip = option.tooltip.formatter([{
     axisValueLabel: '一月',
@@ -654,8 +681,10 @@ test('an axis with mixed factors or suffixes does not apply a single formatter',
     size: { width: 560, height: 360 },
   });
 
-  assert.equal(option.yAxis[0].axisLabel.formatter, undefined);
-  assert.equal(option.yAxis[1].axisLabel.formatter, undefined);
+  assert.equal(typeof option.yAxis[0].axisLabel.formatter, 'function');
+  assert.equal(typeof option.yAxis[1].axisLabel.formatter, 'function');
+  assert.doesNotMatch(option.yAxis[0].axisLabel.formatter(12000), /\./);
+  assert.doesNotMatch(option.yAxis[1].axisLabel.formatter(82.4), /\./);
 });
 
 test('a combo without line measures stays on one left value axis', () => {
@@ -711,14 +740,24 @@ for (const chartType of ['bar', 'horizontalBar', 'line', 'area', 'combo']) {
       size: { width: 720, height: 360 },
     });
 
-    assert.equal(visibleOption.series.every((series) => series.label.show === true), true);
-    assert.equal(
-      visibleOption.series.every((series) => rows.every((_, dataIndex) => (
-        series.label.formatter({ value: series.data[dataIndex], dataIndex }) !== ''
-      ))),
-      true,
-    );
-    assert.equal(option.series.every((series) => series.label.show === true), true);
+    if (chartType === 'horizontalBar') {
+      assert.equal(visibleOption.series.every((series) => series.__dashboardSharedHorizontalBarLabels === true), true);
+      assert.equal(visibleOption.series.every((series) => series.__dashboardHorizontalBarLabelTexts.length === rows.length), true);
+    } else {
+      assert.equal(visibleOption.series.every((series) => series.label.show === true), true);
+      assert.equal(
+        visibleOption.series.every((series) => rows.every((_, dataIndex) => (
+          series.label.formatter({ value: series.data[dataIndex], dataIndex }) !== ''
+        ))),
+        true,
+      );
+    }
+    if (chartType === 'horizontalBar') {
+      assert.equal(option.series.every((series) => series.__dashboardSharedHorizontalBarLabels === true), true);
+      assert.equal(option.series.every((series) => series.__dashboardHorizontalBarLabelTexts.length === rows.length), true);
+    } else {
+      assert.equal(option.series.every((series) => series.label.show === true), true);
+    }
     assert.equal(option.series.every((series) => series.data.length === rows.length), true);
   });
 }
@@ -785,7 +824,7 @@ test('category labels stay visible without sampling', () => {
   assert.equal(option.xAxis.axisLabel.hideOverlap, false);
 });
 
-test('21, 84, and 163 category charts retain every source value behind one system navigator', () => {
+test('category charts use available width before adding one system navigator', () => {
   for (const count of [21, 84, 163]) {
     const denseRows = Array.from({ length: count }, (_, index) => ({
       category: `类目-${index + 1}`,
@@ -816,19 +855,25 @@ test('21, 84, and 163 category charts retain every source value behind one syste
       ['line', 1],
     ]);
     assert.equal(option.series.every((series) => series.label.show === true), true);
-    assert.equal(option.yAxis[0].axisLabel.formatter(12000), '1.20万');
-    assert.equal(option.yAxis[1].axisLabel.formatter(426.65), '426.65%');
+    assert.equal(option.yAxis[0].axisLabel.formatter(12000), '1万');
+    assert.equal(option.yAxis[1].axisLabel.formatter(426.65), '427%');
+    assert.equal(option.series[0].label.formatter({ value: 12000, dataIndex: 0 }), '1.20万');
+    assert.equal(option.series[2].label.formatter({ value: 426.65, dataIndex: 0 }), '426.65%');
     assert.equal(option.xAxis.axisLabel.interval, 0);
     assert.equal(option.xAxis.axisLabel.hideOverlap, false);
-    assert.equal(option.dataZoom?.length, 1);
-    assert.equal(option.dataZoom?.[0]?.id, 'dashboard-category-navigator');
-    assert.equal(option.dataZoom?.[0]?.type, 'slider');
-    assert.equal(option.dataZoom?.[0]?.orient, 'horizontal');
-    assert.equal(option.dataZoom?.[0]?.xAxisIndex, 0);
-    assert.equal(option.dataZoom?.[0]?.startValue, 0);
-    assert.equal(option.dataZoom?.[0]?.endValue >= 1 && option.dataZoom?.[0]?.endValue < count - 1, true);
-    assert.equal(option.dataZoom?.[0]?.showDetail, false);
-    assert.equal(option.dataZoom?.[0]?.zoomLock, true);
+    assert.equal(option.__dashboardCartesianLabelLayout?.complete, true);
+    assert.equal(option.__dashboardCartesianLabelLayout?.overlapCount, 0);
+    if (option.dataZoom) {
+      assert.equal(option.dataZoom?.length, 1);
+      assert.equal(option.dataZoom?.[0]?.id, 'dashboard-category-navigator');
+      assert.equal(option.dataZoom?.[0]?.type, 'slider');
+      assert.equal(option.dataZoom?.[0]?.orient, 'horizontal');
+      assert.equal(option.dataZoom?.[0]?.xAxisIndex, 0);
+      assert.equal(option.dataZoom?.[0]?.startValue, 0);
+      assert.equal(option.dataZoom?.[0]?.endValue >= 1 && option.dataZoom?.[0]?.endValue < count - 1, true);
+      assert.equal(option.dataZoom?.[0]?.showDetail, false);
+      assert.equal(option.dataZoom?.[0]?.zoomLock, true);
+    }
     denseRows.forEach((row, index) => {
       assert.equal(
         String(option.xAxis.axisLabel.formatter(row.category, index)).replace(/\n/g, ''),
@@ -837,6 +882,241 @@ test('21, 84, and 163 category charts retain every source value behind one syste
       );
     });
   }
+});
+
+test('measured diagonal category labels stay identifiable and long labels use one readable navigator', () => {
+  const shortCategories = Array.from({ length: 10 }, (_, index) => `${String.fromCharCode(65 + index)}${index}`);
+  const shortOption = buildAxisChartOption({
+    config: {
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '数值' }],
+    },
+    rows: shortCategories.map((category, index) => ({ category, value: 100 + index })),
+    renderTokens: tokens,
+    size: { width: 250, height: 300 },
+  });
+  assert.equal(shortOption.xAxis.axisLabel.rotate, 45);
+  assert.equal((shortOption.dataZoom?.length ?? 0) <= 1, true);
+  assert.equal(shortOption.__dashboardCartesianLabelLayout?.complete, true);
+  assert.equal(shortOption.__dashboardCartesianLabelLayout?.overlapCount, 0);
+
+  const longCategories = Array.from({ length: 10 }, (_, index) => `Long category label ${String(index + 1).padStart(2, '0')}`);
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '数值' }],
+    },
+    rows: longCategories.map((category, index) => ({ category, value: 100 + index })),
+    renderTokens: tokens,
+    size: { width: 250, height: 300 },
+  });
+  assert.equal(option.xAxis.data.length, longCategories.length);
+  assert.equal(option.series[0].data.length, longCategories.length);
+  assert.equal(option.dataZoom?.length, 1);
+  assert.equal(option.dataZoom?.[0]?.orient, 'horizontal');
+
+  const collectXAxisLabels = (chart) => {
+    const labels = [];
+    const model = chart.getModel().getComponent('xAxis', 0);
+    chart.getViewOfComponentModel(model)?.group?.traverse?.((item) => {
+      const text = String(item?.style?.text ?? '').trim();
+      if (item?.type !== 'text' || !text || item.ignore || item.invisible) return;
+      labels.push({ text: text.replace(/\n/g, ''), rect: transformedRect(item) });
+    });
+    return labels.sort((left, right) => left.rect.x - right.rect.x);
+  };
+  const assertReadableWindow = (labels, expected) => {
+    assert.deepEqual(labels.map((item) => item.text), expected);
+    assert.equal(new Set(labels.map((item) => item.text)).size, expected.length);
+    assert.deepEqual(overlappingRects(labels), []);
+    assert.equal(labels.every(({ rect }) => (
+      rect.x >= -0.5
+      && rect.y >= -0.5
+      && rect.x + rect.width <= 250.5
+      && rect.y + rect.height <= 300.5
+    )), true);
+  };
+
+  shortOption.animation = false;
+  const shortChart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 250, height: 300 });
+  try {
+    shortChart.setOption(shortOption);
+    const shortVisibleCount = shortOption.dataZoom?.length
+      ? navigatorVisibleCount(shortOption)
+      : shortCategories.length;
+    assertReadableWindow(collectXAxisLabels(shortChart), shortCategories.slice(0, shortVisibleCount));
+  } finally {
+    shortChart.dispose();
+  }
+
+  option.animation = false;
+  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 250, height: 300 });
+  try {
+    chart.setOption(option);
+    const navigator = option.dataZoom[0];
+    const visibleCount = Number(navigator.endValue) - Number(navigator.startValue) + 1;
+    assertReadableWindow(collectXAxisLabels(chart), longCategories.slice(0, visibleCount));
+    chart.dispatchAction({
+      type: 'dataZoom',
+      dataZoomId: navigator.id,
+      startValue: longCategories.length - visibleCount,
+      endValue: longCategories.length - 1,
+    });
+    assertReadableWindow(collectXAxisLabels(chart), longCategories.slice(-visibleCount));
+  } finally {
+    chart.dispose();
+  }
+});
+
+test('real SVG keeps long category axis text inside 200x150 360x240 and 720x360 canvases', () => {
+  const categories = Array.from(
+    { length: 24 },
+    (_, index) => `Long category identity ${String(index + 1).padStart(2, '0')}`,
+  );
+  for (const size of [
+    { width: 200, height: 150 },
+    { width: 360, height: 240 },
+    { width: 720, height: 360 },
+  ]) {
+    const option = buildAxisChartOption({
+      config: {
+        chartType: 'bar',
+        xField: ['category'],
+        yFields: [{ field: 'value', displayName: '数值' }],
+      },
+      rows: categories.map((category, index) => ({ category, value: 100 + index })),
+      renderTokens: tokens,
+      size,
+    });
+    assert.equal(option.dataZoom?.length, 1, `${size.width}x${size.height} 长类目必须启用共享导航器`);
+    option.animation = false;
+    const chart = echarts.init(null, null, {
+      renderer: 'svg',
+      ssr: true,
+      width: size.width,
+      height: size.height,
+    });
+    const navigator = option.dataZoom[0];
+    const visibleCount = Number(navigator.endValue) - Number(navigator.startValue) + 1;
+    const assertWindow = (expectedCategories) => {
+      const measurement = collectChartRenderedAxisTextBounds(chart);
+      const xAxisTexts = measurement.items
+        .filter((item) => item.axis === 'xAxis')
+        .map((item) => item.text.replace(/\n/g, ''));
+      assert.deepEqual(
+        [...xAxisTexts].sort(),
+        [...expectedCategories].sort(),
+        `${size.width}x${size.height} 可见窗口必须保留完整类目身份`,
+      );
+      assert.equal(measurement.items.length > 0, true, `${size.width}x${size.height} 必须产生真实轴标签 bbox`);
+      assert.equal(
+        measurement.items.every(({ rect }) => (
+          rect.x >= -0.5
+          && rect.y >= -0.5
+          && rect.x + rect.width <= measurement.canvasRect.width + 0.5
+          && rect.y + rect.height <= measurement.canvasRect.height + 0.5
+        )),
+        true,
+        `${size.width}x${size.height} 真实轴标签不得越出画布: ${JSON.stringify(measurement)}`,
+      );
+    };
+    try {
+      chart.setOption(option);
+      assertWindow(categories.slice(0, visibleCount));
+      chart.dispatchAction({
+        type: 'dataZoom',
+        dataZoomId: navigator.id,
+        startValue: categories.length - visibleCount,
+        endValue: categories.length - 1,
+      });
+      assertWindow(categories.slice(-visibleCount));
+    } finally {
+      chart.dispose();
+    }
+  }
+});
+
+function renderedAxisBoundsViolations(option, size) {
+  option.animation = false;
+  const chart = echarts.init(null, null, {
+    renderer: 'svg',
+    ssr: true,
+    width: size.width,
+    height: size.height,
+  });
+  try {
+    chart.setOption(option);
+    const measurement = collectChartRenderedAxisTextBounds(chart);
+    const canvasRight = measurement.canvasRect.x + measurement.canvasRect.width;
+    const canvasBottom = measurement.canvasRect.y + measurement.canvasRect.height;
+    return measurement.items.filter(({ rect }) => (
+      rect.x < measurement.canvasRect.x - 0.5
+      || rect.y < measurement.canvasRect.y - 0.5
+      || rect.x + rect.width > canvasRight + 0.5
+      || rect.y + rect.height > canvasBottom + 0.5
+    ));
+  } finally {
+    chart.dispose();
+  }
+}
+
+test('real 200x125 plot reserves the final wrapped x-axis label height', () => {
+  const size = { width: 200, height: 125 };
+  const rows = [
+    { category: '三青漆旗舰店', sales: 12_000, rate: 0.72 },
+    { category: '三青旗舰店', sales: 10_000, rate: 0.63 },
+    { category: '三青漆优庭专卖店', sales: 8_000, rate: 0.51 },
+  ];
+  for (const chartType of ['line', 'area', 'combo']) {
+    const option = buildAxisChartOption({
+      config: chartType === 'combo'
+        ? {
+            chartType,
+            xField: ['category'],
+            yFields: [{ field: 'sales', displayName: '销售额' }, { field: 'rate', displayName: '完成率' }],
+            barMeasures: [{ field: 'sales', displayName: '销售额' }],
+            lineMeasures: [{ field: 'rate', displayName: '完成率' }],
+          }
+        : {
+            chartType,
+            xField: ['category'],
+            yFields: [{ field: 'sales', displayName: '销售额' }],
+          },
+      rows,
+      renderTokens: tokens,
+      size,
+    });
+    assert.deepEqual(
+      renderedAxisBoundsViolations(option, size),
+      [],
+      `${chartType} 必须按最终换行结果为横轴留出高度`,
+    );
+  }
+});
+
+test('real 200x125 scatter plot keeps endpoint value-axis labels inside the canvas', () => {
+  const size = { width: 200, height: 125 };
+  const option = buildDashboardChartOption({
+    config: {
+      chartType: 'scatter',
+      xField: ['x', 'category'],
+      yFields: [{ field: 'sales', displayName: '销售额' }],
+    },
+    rows: [
+      { x: 1, category: '项1', sales: 127_862_414.74 },
+      { x: 2, category: '项2', sales: 36_060_595.94 },
+      { x: 3, category: '项3', sales: 8_340_586.29 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  assert.deepEqual(
+    renderedAxisBoundsViolations(option, size),
+    [],
+    '散点图必须为数值轴端点文字留出半行边界',
+  );
 });
 
 for (const chartType of ['pie', 'funnel', 'scatter']) {
@@ -967,6 +1247,1373 @@ test('vertical data labels use deterministic local lanes without expanding the g
   assert.equal(firstTargetCenterY, thirdTargetCenterY, '同一系列和数据点的局部 lane 必须确定且无历史状态');
   assert.equal(Math.min(firstTargetCenterY, thirdTargetCenterY) >= labelRect.height / 2, true, '标签错位不得越过容器顶部');
   assert.equal(Math.max(firstTargetCenterY, thirdTargetCenterY) <= 360 - labelRect.height / 2, true, '局部布局不得越过容器底部');
+});
+
+test('vertical data label without collision stays at its observed position without a guide line', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 240,
+    height: 160,
+    categoryCount: 3,
+    seriesCount: 1,
+    estimatedLabelWidth: 36,
+    estimatedLabelHeight: 14,
+    fontSize: 12,
+    minimumFontSize: 9,
+  });
+  const labelRect = { x: 92, y: 36, width: 36, height: 14 };
+  const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' })({
+    seriesIndex: 0,
+    dataIndex: 1,
+    rect: { x: 100, y: 58, width: 20, height: 70 },
+    labelRect,
+  });
+  const bounds = cartesianLayoutBounds(layout, labelRect);
+
+  assert.equal(bounds.centerX, labelRect.x + labelRect.width / 2);
+  assert.equal(bounds.centerY, labelRect.y + labelRect.height / 2);
+  assert.equal(layout.labelLinePoints, undefined, '无重叠、无越界时不得生成引导线');
+});
+
+test('boundary clamping alone does not create a vertical guide line', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 120,
+    height: 60,
+    categoryCount: 1,
+    seriesCount: 1,
+    estimatedLabelWidth: 24,
+    estimatedLabelHeight: 10,
+    fontSize: 10,
+    minimumFontSize: 9,
+  });
+  const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'line' })({
+    seriesIndex: 0,
+    dataIndex: 0,
+    rect: { x: 58, y: 10, width: 4, height: 4 },
+    labelRect: { x: 48, y: -5, width: 24, height: 10 },
+  });
+
+  assert.equal(layout.y, 5, 'the label must still be clamped inside the plot');
+  assert.equal(layout.labelLinePoints, undefined, 'boundary correction is not a label collision');
+});
+
+test('real SVG vertical data label without collision does not create a TextGuideLine', () => {
+  const size = { width: 200, height: 140 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: [{ field: 'value', displayName: '数值' }],
+    },
+    rows: [{ category: 'A', value: 42 }],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+
+  assert.equal(evidence.labels.length, 1);
+  assert.equal(evidence.labels[0].hasGuideLine, false, '无冲突标签不得由 ECharts 自动生成 TextGuideLine');
+});
+
+test('grouped same-value vertical bars do not create guide graphics when labels are already separated', () => {
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: ['a', 'b', 'c'].map((field) => ({ field, displayName: field.toUpperCase() })),
+    },
+    rows: [{ category: '边界', a: 100, b: 100, c: 100 }],
+    renderTokens: tokens,
+    size: { width: 220, height: 160 },
+  });
+  const graphics = Array.isArray(option.graphic) ? option.graphic : [];
+  assert.equal(graphics.length, 0, '分组柱横向已分离时不得因为数值相同而生成引导线');
+});
+
+test('grouped different-value vertical bars do not create guide graphics when real labels are horizontally separated', () => {
+  const size = { width: 220, height: 160 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'bar',
+      xField: ['category'],
+      yFields: ['a', 'b', 'c'].map((field) => ({ field, displayName: field.toUpperCase() })),
+    },
+    rows: [{ category: '边界', a: 100, b: 101, c: 102 }],
+    renderTokens: tokens,
+    size,
+  });
+  const graphics = Array.isArray(option.graphic) ? option.graphic : [];
+  const evidence = collectActualCartesianLabels(option, size);
+
+  assert.equal(overlappingLabelPairs(evidence.labels).length, 0, '分组柱三个真实标签本身已经横向分离');
+  assert.equal(graphics.length, 0, '横向已分离的不同值分组柱不得用类目中心估算误画 guide graphic');
+  assert.equal(
+    evidence.labels.every((label) => label.hasGuideLine === false),
+    true,
+    `无真实位移标签不得生成原生引导线: ${JSON.stringify(evidence.labels.map((label) => ({
+      seriesIndex: label.seriesIndex,
+      text: label.text,
+      labelRect: label.labelRect,
+      markRect: label.markRect,
+      guideLinePoints: label.guideLinePoints,
+    })))}`,
+  );
+});
+
+test('same-point line collisions render solver-owned guide graphics without native label lines', () => {
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'line',
+      xField: ['category'],
+      yFields: ['a', 'b', 'c'].map((field) => ({ field, displayName: field.toUpperCase() })),
+    },
+    rows: [{ category: '边界', a: 100, b: 100, c: 100 }],
+    renderTokens: tokens,
+    size: { width: 220, height: 160 },
+  });
+  const evidence = collectActualCartesianLabels(option, { width: 220, height: 160 });
+  const displacedLabels = evidence.labels.filter((label) => label.hasGuideLine);
+  const expectedGuideIds = (option.__dashboardCartesianLabelLayout?.placements || [])
+    .filter((placement) => placement.guide)
+    .map((placement) => `dashboard-label-guide:${placement.id}`)
+    .sort();
+  const renderedGuideIds = (option.graphic || []).map((item) => item.id).sort();
+
+  assert.equal(displacedLabels.length >= 2, true, '同点折线被错开的低优先级标签必须有可见来源线');
+  assert.deepEqual(renderedGuideIds, expectedGuideIds, '所有必要来源线必须由共享求解点位显式渲染');
+  assert.equal(
+    option.series.every((series) => series.data.every((datum) => datum?.labelLine?.show !== true)),
+    true,
+    '数据项不得重新启用 ECharts 原生 labelLine 几何',
+  );
+  assertExplicitGuideParity(option, evidence, '同点折线');
+});
+
+test('multi-category same-point line collisions expose guide lines only for displaced labels', () => {
+  const size = { width: 360, height: 240 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'line',
+      xField: ['category'],
+      yFields: ['a', 'b'].map((field) => ({ field, displayName: field.toUpperCase() })),
+    },
+    rows: [
+      { category: '同点', a: 100, b: 100 },
+      { category: '分离', a: 10, b: 80 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const separated = bySeriesAndData.get('1:1');
+
+  assert.equal(evidence.labels.length, 4, '两类目两折线必须渲染四个完整标签');
+  assert.equal(
+    separated?.hasGuideLine,
+    false,
+    `同一系列中未碰撞、未位移的类目不得因为系列级 labelLine 打开而出现默认短线: ${JSON.stringify({
+      separated,
+      allLabels: evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assertExplicitGuideParity(option, evidence, '多类目同点折线');
+});
+
+test('multi-category near-value line collisions expose guide lines only for displaced labels', () => {
+  const size = { width: 420, height: 260 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'line',
+      xField: ['category'],
+      yFields: ['a', 'b'].map((field) => ({ field, displayName: field.toUpperCase() })),
+    },
+    rows: [
+      { category: '低位', a: 0, b: 20 },
+      { category: '近值', a: 50, b: 51 },
+      { category: '高位', a: 100, b: 80 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const lowSeparated = bySeriesAndData.get('1:0');
+
+  assert.equal(evidence.labels.length, 6, '三类目两折线必须渲染六个完整标签');
+  assert.equal(
+    lowSeparated?.hasGuideLine,
+    false,
+    '同一 series 中未碰撞、未位移的低位类目不得因为候选放宽而出现默认短线',
+  );
+  assertExplicitGuideParity(option, evidence, '多类目近值折线');
+
+  const semanticChart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: size.width, height: size.height });
+  try {
+    semanticChart.setOption({ ...option, animation: false });
+    const secondSeries = semanticChart.getModel().getSeries()[1];
+    const params = secondSeries.getDataParams(1);
+    assert.equal(params.value, 51, 'datum 级 guide 包装不得改变 ECharts 事件/tooltip 暴露的数值 value');
+    assert.equal(secondSeries.getData().getRawIndex(1), 1, 'datum 级 guide 包装不得改变 raw index/source index');
+  } finally {
+    semanticChart.dispose();
+  }
+  assert.match(
+    option.tooltip.formatter(option.series.map((series, seriesIndex) => ({
+      axisValueLabel: '近值',
+      seriesId: series.id,
+      seriesName: series.name,
+      seriesIndex,
+      value: series.data[1],
+      data: series.data[1],
+    }))),
+    /B: 51\.00/,
+    'tooltip 必须继续把 datum wrapper 解包为业务数值',
+  );
+  const selectedOption = applyRuntimeChartSelectionAtIndex(option, 1, '#0D9488');
+  assert.equal(
+    Boolean(selectedOption.series[1].data[1]?.labelLine?.show),
+    Boolean(option.__dashboardCartesianLabelLayout.placements.find((item) => item.id === 's1:d1')?.guide),
+    '联动高亮合并 itemStyle/symbolSize 时不得改变共享 datum 引导线契约',
+  );
+  assert.equal(selectedOption.series[1].data[1].value, 51);
+});
+
+test('combo bar-line collisions expose guide lines only for displaced line labels', () => {
+  const size = { width: 420, height: 260 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [{ field: 'bar', displayName: 'BAR' }],
+      lineMeasures: [{ field: 'line', displayName: 'LINE' }],
+    },
+    rows: [
+      { category: '低位', bar: 0, line: 20 },
+      { category: '碰撞', bar: 50, line: 50 },
+      { category: '高位', bar: 100, line: 100 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const separatedLowLine = bySeriesAndData.get('1:0');
+
+  assert.equal(evidence.labels.length, 6, '三类目 bar+line 必须渲染六个完整标签');
+  assert.equal(
+    separatedLowLine?.hasGuideLine,
+    false,
+    '同一 line series 中未与 bar 标签碰撞的类目不得出现默认短线',
+  );
+  assertExplicitGuideParity(option, evidence, '柱线组合图');
+});
+
+test('combo equal raw values on different axes stay in place when bboxes are separated', () => {
+  const size = { width: 420, height: 260 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [{ field: 'bar', displayName: 'BAR' }],
+      lineMeasures: [{ field: 'line', displayName: 'LINE' }],
+    },
+    rows: [
+      { category: '低位', bar: 0, line: 20 },
+      { category: '同值但分离', bar: 50, line: 50 },
+      { category: '高位', bar: 100, line: 80 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const equalRawButSeparated = bySeriesAndData.get('1:1');
+
+  assert.equal(evidence.labels.length, 6, '三类目 bar+line 必须渲染六个完整标签');
+  assert.equal(
+    equalRawButSeparated?.hasGuideLine,
+    false,
+    `跨轴原始值相等但屏幕 bbox 分离时不得制造假来源线: ${JSON.stringify({
+      equalRawButSeparated,
+      allLabels: evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assert.ok(
+    Math.abs((equalRawButSeparated.labelRect.y + equalRawButSeparated.labelRect.height / 2) - (equalRawButSeparated.markRect.y + equalRawButSeparated.markRect.height / 2)) <= 34,
+    '跨轴同值但 bbox 分离时 line 标签应保持在 mark 附近，而不是被同值捷径强制大幅挪开',
+  );
+});
+
+test('missing prior Cartesian datum does not displace or guide a visible line label', () => {
+  const size = { width: 420, height: 260 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [{ field: 'bar', displayName: 'BAR' }],
+      lineMeasures: [{ field: 'line', displayName: 'LINE' }],
+    },
+    rows: [
+      { category: '低位', bar: 0, line: 20 },
+      { category: '缺失前序', bar: null, line: 0 },
+      { category: '高位', bar: 100, line: 80 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const missingPriorBar = bySeriesAndData.get('0:1');
+  const visibleLine = bySeriesAndData.get('1:1');
+
+  assert.equal(missingPriorBar, undefined, '前序 null bar datum 不应生成可参与碰撞的标签');
+  assert.equal(
+    visibleLine?.hasGuideLine,
+    false,
+    `前序 null 不存在真实标签时，不得挤开当前 line 或制造来源线: ${JSON.stringify({
+      visibleLine,
+      allLabels: evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assert.ok(
+    Math.abs((visibleLine.labelRect.y + visibleLine.labelRect.height / 2) - (visibleLine.markRect.y + visibleLine.markRect.height / 2)) <= 34,
+    '前序 null 时 line 标签应保持在 mark 附近，而不是被幽灵 bbox 大幅挪开',
+  );
+});
+
+test('multi-bar combo horizontally separated labels do not create default guide lines', () => {
+  const size = { width: 720, height: 300 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [
+        { field: 'barA', displayName: 'BAR A' },
+        { field: 'barB', displayName: 'BAR B' },
+      ],
+      lineMeasures: [{ field: 'line', displayName: 'LINE' }],
+    },
+    rows: [
+      { category: '低位', barA: 0, barB: 20, line: 0 },
+      { category: '横向分离', barA: 50, barB: 80, line: 50 },
+      { category: '高位', barA: 100, barB: 60, line: 100 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const separatedLine = bySeriesAndData.get('2:1');
+
+  assert.equal(evidence.labels.length, 9, '三类目两柱一线必须渲染九个完整标签');
+  assert.equal(
+    separatedLine?.hasGuideLine,
+    false,
+    `宽图中分组 bar 标签与 line 标签横向分离时，不得因纵向候选误画默认短线: ${JSON.stringify({
+      separatedLine,
+      allLabels: evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assert.ok(
+    Math.abs((separatedLine.labelRect.y + separatedLine.labelRect.height / 2) - (separatedLine.markRect.y + separatedLine.markRect.height / 2)) <= 34,
+    '横向分离时 line 标签应保持在 mark 附近，而不是被候选层制造的默认线污染',
+  );
+});
+
+test('multi-bar combo narrow real collisions expose guide lines for displaced line labels', () => {
+  const size = { width: 420, height: 260 };
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      barMeasures: [
+        { field: 'barA', displayName: 'BAR A' },
+        { field: 'barB', displayName: 'BAR B' },
+      ],
+      lineMeasures: [{ field: 'line', displayName: 'LINE' }],
+    },
+    rows: [
+      { category: '低位', barA: 0, barB: 20, line: 0 },
+      { category: '真实碰撞', barA: 50, barB: 80, line: 50 },
+      { category: '高位', barA: 100, barB: 60, line: 100 },
+    ],
+    renderTokens: tokens,
+    size,
+  });
+  const evidence = collectActualCartesianLabels(option, size);
+  const bySeriesAndData = new Map(evidence.labels.map((label) => [
+    `${label.seriesIndex}:${label.dataIndex}`,
+    label,
+  ]));
+  const collidingLine = bySeriesAndData.get('2:1');
+
+  assert.equal(evidence.labels.length, 9, '窄图三类目两柱一线必须渲染九个完整标签');
+  assert.equal(
+    collidingLine?.hasGuideLine,
+    true,
+    `窄图中分组 bar 标签与 line 标签二维 bbox 真实碰撞时，line 位移标签必须显示来源线: ${JSON.stringify({
+      collidingLine,
+      allLabels: evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assertExplicitGuideParity(option, evidence, '多柱一线窄图');
+});
+
+test('fixed-width multi-bar combo guide candidates follow actual bar geometry', () => {
+  const rowsForFixedBars = [
+    { category: '低位', barA: 0, barB: 20, line: 0 },
+    { category: '固定宽度', barA: 50, barB: 80, line: 50 },
+    { category: '高位', barA: 100, barB: 60, line: 100 },
+  ];
+  const config = {
+    chartType: 'combo',
+    xField: ['category'],
+    barMeasures: [
+      { field: 'barA', displayName: 'BAR A' },
+      { field: 'barB', displayName: 'BAR B' },
+    ],
+    lineMeasures: [{ field: 'line', displayName: 'LINE' }],
+    barWidthMode: 'fixed',
+    barCategoryGap: '0%',
+  };
+  const narrowBarOption = buildAxisChartOption({
+    config: {
+      ...config,
+      barGap: '0%',
+      customStyle: { barMaxWidth: 8 },
+    },
+    rows: rowsForFixedBars,
+    renderTokens: tokens,
+    size: { width: 720, height: 300 },
+  });
+  const narrowBarEvidence = collectActualCartesianLabels(narrowBarOption, { width: 720, height: 300 });
+  const narrowLine = new Map(narrowBarEvidence.labels.map((label) => [`${label.seriesIndex}:${label.dataIndex}`, label])).get('2:1');
+
+  assert.equal(
+    narrowLine?.hasGuideLine,
+    true,
+    `固定窄柱真实碰撞导致 line 位移时必须有来源线，不能因候选 X 估算过宽漏包装: ${JSON.stringify({
+      narrowLine,
+      allLabels: narrowBarEvidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+
+  const wideGapOption = buildAxisChartOption({
+    config: {
+      ...config,
+      barGap: '100%',
+      customStyle: { barMaxWidth: 72 },
+    },
+    rows: rowsForFixedBars,
+    renderTokens: tokens,
+    size: { width: 420, height: 260 },
+  });
+  const wideGapEvidence = collectActualCartesianLabels(wideGapOption, { width: 420, height: 260 });
+  const wideGapLine = new Map(wideGapEvidence.labels.map((label) => [`${label.seriesIndex}:${label.dataIndex}`, label])).get('2:1');
+
+  assert.equal(
+    wideGapLine?.hasGuideLine,
+    false,
+    `固定宽柱且组内间距较大时，line 未位移不得因候选 X 估算过窄出现默认短线: ${JSON.stringify({
+      wideGapLine,
+      allLabels: wideGapEvidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+});
+
+test('top-clamped prior line collision exposes guide for displaced lower-priority label', () => {
+  const config = {
+    chartType: 'line',
+    xField: ['category'],
+    yFields: [
+      { field: 'a', displayName: 'A' },
+      { field: 'b', displayName: 'B' },
+    ],
+  };
+  const buildEvidence = (targetA) => {
+    const option = buildAxisChartOption({
+      config,
+      rows: [
+        { category: '低位', a: 0, b: 20 },
+        { category: '范围', a: 100, b: 40 },
+        { category: '顶部目标', a: targetA, b: 80 },
+      ],
+      renderTokens: tokens,
+      size: { width: 420, height: 260 },
+    });
+    const evidence = collectActualCartesianLabels(option, { width: 420, height: 260 });
+    return {
+      option,
+      evidence,
+      targetB: new Map(evidence.labels.map((label) => [`${label.seriesIndex}:${label.dataIndex}`, label])).get('1:2'),
+    };
+  };
+
+  const clamped = buildEvidence(100);
+  assertExplicitGuideParity(clamped.option, clamped.evidence, '顶部钳制折线');
+
+  const control = buildEvidence(60);
+  assert.equal(
+    control.targetB?.hasGuideLine,
+    false,
+    `无顶部钳制碰撞的控制组不得预包装默认短线: ${JSON.stringify({
+      targetB: control.targetB,
+      allLabels: control.evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assertExplicitGuideParity(control.option, control.evidence, '顶部钳制控制组');
+});
+
+test('resolved prior lane collision exposes guide for displaced third line label', () => {
+  const config = {
+    chartType: 'line',
+    xField: ['category'],
+    yFields: [
+      { field: 'a', displayName: 'A' },
+      { field: 'b', displayName: 'B' },
+      { field: 'c', displayName: 'C' },
+    ],
+  };
+  const buildEvidence = (targetC) => {
+    const option = buildAxisChartOption({
+      config,
+      rows: [
+        { category: '低位', a: 0, b: 0, c: 0 },
+        { category: '链式目标', a: 55, b: 52, c: targetC },
+        { category: '高位', a: 100, b: 100, c: 100 },
+      ],
+      renderTokens: tokens,
+      size: { width: 420, height: 260 },
+    });
+    const evidence = collectActualCartesianLabels(option, { width: 420, height: 260 });
+    const bySeriesAndData = new Map(evidence.labels.map((label) => [`${label.seriesIndex}:${label.dataIndex}`, label]));
+    return {
+      option,
+      evidence,
+      targetB: bySeriesAndData.get('1:1'),
+      targetC: bySeriesAndData.get('2:1'),
+    };
+  };
+
+  const chained = buildEvidence(42);
+  assertExplicitGuideParity(chained.option, chained.evidence, '链式碰撞折线');
+
+  const control = buildEvidence(35);
+  assert.equal(
+    control.targetC?.hasGuideLine,
+    false,
+    `控制组第三条线不与前序最终 lane 碰撞时不得包装默认短线: ${JSON.stringify({
+      targetC: control.targetC,
+      allLabels: control.evidence.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+      })),
+    })}`,
+  );
+  assertExplicitGuideParity(control.option, control.evidence, '链式碰撞控制组');
+});
+
+test('vertical same-point collision keeps the first label in place and only displaced labels get guide lines', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 120,
+    height: 80,
+    categoryCount: 1,
+    seriesCount: 2,
+    estimatedLabelWidth: 36,
+    estimatedLabelHeight: 14,
+    fontSize: 12,
+    minimumFontSize: 9,
+  });
+  const labelRect = { x: 42, y: 24, width: 36, height: 14 };
+  const rect = { x: 50, y: 40, width: 20, height: 32 };
+  const first = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' })({
+    seriesIndex: 0,
+    dataIndex: 0,
+    rect,
+    labelRect,
+  });
+  const second = solver.layoutForSeries({ seriesIndex: 1, type: 'bar' })({
+    seriesIndex: 1,
+    dataIndex: 0,
+    rect,
+    labelRect,
+  });
+  const firstBounds = cartesianLayoutBounds(first, labelRect);
+  const secondBounds = cartesianLayoutBounds(second, labelRect);
+
+  assert.equal(firstBounds.centerY, labelRect.y + labelRect.height / 2, '第一条非冲突基准标签应保留原位');
+  assert.equal(first.labelLinePoints, undefined, '未被错开的基准标签不应画引导线');
+  assert.notEqual(secondBounds.centerY, firstBounds.centerY, '冲突标签必须错开');
+  assert.notEqual(second.labelLinePoints, undefined, '只有被错开的标签才需要引导线');
+  assert.equal(overlappingRects([{ rect: firstBounds }, { rect: secondBounds }]).length, 0, '错开后两个标签不得重叠');
+});
+
+test('vertical separated multi-series labels stay in place without guide lines', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 180,
+    height: 120,
+    categoryCount: 1,
+    seriesCount: 2,
+    estimatedLabelWidth: 36,
+    estimatedLabelHeight: 14,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: [[40], [80]],
+  });
+  const firstLabelRect = { x: 62, y: 72, width: 36, height: 14 };
+  const secondLabelRect = { x: 62, y: 20, width: 36, height: 14 };
+  const first = solver.layoutForSeries({ seriesIndex: 0, type: 'bar', values: [40] })({
+    seriesIndex: 0,
+    dataIndex: 0,
+    rect: { x: 70, y: 84, width: 20, height: 28 },
+    labelRect: firstLabelRect,
+  });
+  const second = solver.layoutForSeries({ seriesIndex: 1, type: 'bar', values: [80] })({
+    seriesIndex: 1,
+    dataIndex: 0,
+    rect: { x: 90, y: 32, width: 20, height: 80 },
+    labelRect: secondLabelRect,
+  });
+
+  assert.equal(cartesianLayoutBounds(first, firstLabelRect).centerY, firstLabelRect.y + firstLabelRect.height / 2);
+  assert.equal(cartesianLayoutBounds(second, secondLabelRect).centerY, secondLabelRect.y + secondLabelRect.height / 2);
+  assert.equal(first.labelLinePoints, undefined);
+  assert.equal(second.labelLinePoints, undefined);
+});
+
+test('vertical collision priority is stable when ECharts invokes label callbacks in reverse order', () => {
+  const solve = (order) => {
+    const solver = createCartesianLabelLayoutSolver({
+      width: 120,
+      height: 80,
+      categoryCount: 1,
+      seriesCount: 2,
+      estimatedLabelWidth: 36,
+      estimatedLabelHeight: 14,
+      fontSize: 12,
+      minimumFontSize: 9,
+      allSeriesValues: [[10], [20]],
+    });
+    const params = {
+      dataIndex: 0,
+      rect: { x: 50, y: 40, width: 20, height: 32 },
+      labelRect: { x: 42, y: 24, width: 36, height: 14 },
+    };
+    const output = {};
+    order.forEach((seriesIndex) => {
+      output[seriesIndex] = solver.layoutForSeries({
+        seriesIndex,
+        type: 'bar',
+        values: [seriesIndex === 0 ? 10 : 20],
+      })({ ...params, seriesIndex });
+    });
+    return output;
+  };
+
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(solve([0, 1])).map(([key, value]) => [key, value.y])),
+    Object.fromEntries(Object.entries(solve([1, 0])).map(([key, value]) => [key, value.y])),
+    '同一几何输入必须按稳定系列优先级布局，不能因 ECharts 回调顺序翻转',
+  );
+});
+
+test('grouped-bar collision layout is independent of callback order', () => {
+  const solve = (order) => {
+    const solver = createCartesianLabelLayoutSolver({
+      width: 240,
+      height: 160,
+      categoryCount: 1,
+      seriesCount: 3,
+      estimatedLabelWidth: 36,
+      estimatedLabelHeight: 14,
+      fontSize: 12,
+      minimumFontSize: 9,
+      allSeriesValues: [[49], [81], [50]],
+      allSeriesLabelCenterXs: [[70], [120], [180]],
+      allSeriesLabelCenters: [[100], [100], [100]],
+      allSeriesAxisIndexes: [0, 0, 0],
+    });
+    const seriesDefinitions = [
+      {
+        seriesIndex: 0,
+        type: 'bar',
+        values: [49],
+        rect: { x: 54, y: 112, width: 32, height: 40 },
+        labelRect: { x: 52, y: 93, width: 36, height: 14 },
+      },
+      {
+        seriesIndex: 1,
+        type: 'bar',
+        values: [81],
+        rect: { x: 104, y: 48, width: 32, height: 104 },
+        labelRect: { x: 102, y: 93, width: 36, height: 14 },
+      },
+      {
+        seriesIndex: 2,
+        type: 'line',
+        values: [50],
+        rect: { x: 176, y: 100, width: 8, height: 8 },
+        labelRect: { x: 162, y: 93, width: 36, height: 14 },
+      },
+    ];
+    const output = {};
+    order.forEach((seriesIndex) => {
+      const series = seriesDefinitions[seriesIndex];
+      output[seriesIndex] = solver.layoutForSeries({
+        seriesIndex: series.seriesIndex,
+        type: series.type,
+        values: series.values,
+      })({
+        seriesIndex: series.seriesIndex,
+        dataIndex: 0,
+        rect: series.rect,
+        labelRect: series.labelRect,
+      });
+    });
+    return output;
+  };
+
+  const forwardLine = solve([0, 1, 2])[2];
+  const reverseLine = solve([2, 0, 1])[2];
+
+  assert.equal(forwardLine.y, 100, '真实横向已分离的 line 标签应保持原始 Y');
+  assert.equal(forwardLine.labelLinePoints, undefined, '真实横向已分离的 line 标签不应生成引导线');
+  assert.equal(
+    reverseLine.y,
+    forwardLine.y,
+    `line 先回调时也必须使用同一组确定性几何，不能把未执行的 grouped bar 回退到 line X: ${JSON.stringify({ forwardLine, reverseLine })}`,
+  );
+  assert.deepEqual(
+    reverseLine.labelLinePoints,
+    forwardLine.labelLinePoints,
+    'line 的引导线结果不能依赖 bar labelLayout 是否已经执行',
+  );
+});
+
+test('resolved-prior chain runtime layout is independent of callback order', () => {
+  const seriesDefinitions = [
+    { seriesIndex: 0, value: 55, centerY: 80, label: '55.00' },
+    { seriesIndex: 1, value: 52, centerY: 86, label: '52.00' },
+    { seriesIndex: 2, value: 38, centerY: 114, label: '38.00' },
+  ];
+  const createSolver = (precomputed = {}) => createCartesianLabelLayoutSolver({
+    width: 240,
+    height: 180,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 30,
+    estimatedLabelHeight: 12,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: seriesDefinitions.map((series) => [series.value]),
+    allSeriesLabelCenterXs: seriesDefinitions.map(() => [120]),
+    allSeriesLabelCenters: seriesDefinitions.map((series) => [series.centerY]),
+    allSeriesAxisIndexes: [0, 0, 0],
+    ...precomputed,
+  });
+  const solve = (order, precomputed) => {
+    const solver = createSolver(precomputed);
+    const output = {};
+    order.forEach((seriesIndex) => {
+      const series = seriesDefinitions[seriesIndex];
+      output[seriesIndex] = solver.layoutForSeries({
+        seriesIndex,
+        type: 'line',
+        values: [series.value],
+        labelTexts: [series.label],
+      })({
+        seriesIndex,
+        dataIndex: 0,
+        sourceDataIndex: 0,
+        text: series.label,
+        rect: { x: 115, y: series.centerY + 18, width: 10, height: 10 },
+        labelRect: { x: 105, y: series.centerY - 6, width: 30, height: 12 },
+      });
+    });
+    return output;
+  };
+  const preflight = solve([0, 1, 2]);
+  const precomputed = {
+    allSeriesResolvedLabelCenterXs: seriesDefinitions.map((series) => [preflight[series.seriesIndex].x]),
+    allSeriesResolvedLabelCenters: seriesDefinitions.map((series) => [preflight[series.seriesIndex].y]),
+  };
+  const forward = solve([0, 1, 2], precomputed);
+  const reverse = solve([2, 1, 0], precomputed);
+  const summarize = (result) => Object.fromEntries(Object.entries(result).map(([key, value]) => [
+    key,
+    {
+      y: value.y,
+      hasGuide: Array.isArray(value.labelLinePoints),
+      labelLinePoints: value.labelLinePoints,
+    },
+  ]));
+
+  assert.deepEqual(
+    summarize(reverse),
+    summarize(forward),
+    `runtime labelLayout 必须消费预布局最终 lane，不能因 resolved prior 回调顺序不同而让第三条线回到原位: ${JSON.stringify({
+      preflight: summarize(preflight),
+      forward: summarize(forward),
+      reverse: summarize(reverse),
+    })}`,
+  );
+});
+
+test('resolved-prior tail-window runtime layout is independent of callback order', () => {
+  const sourceDataIndex = 4;
+  const renderDataIndex = 0;
+  const seriesDefinitions = [
+    { seriesIndex: 0, value: 55, centerY: 80, label: '55.00' },
+    { seriesIndex: 1, value: 52, centerY: 86, label: '52.00' },
+    { seriesIndex: 2, value: 38, centerY: 114, label: '38.00' },
+  ];
+  const sourceArray = (value) => {
+    const values = [];
+    values[sourceDataIndex] = value;
+    return values;
+  };
+  const createSolver = (precomputed = {}) => createCartesianLabelLayoutSolver({
+    width: 240,
+    height: 180,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 30,
+    estimatedLabelHeight: 12,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: seriesDefinitions.map((series) => sourceArray(series.value)),
+    allSeriesLabelCenterXs: seriesDefinitions.map(() => sourceArray(120)),
+    allSeriesLabelCenters: seriesDefinitions.map((series) => sourceArray(series.centerY)),
+    allSeriesAxisIndexes: [0, 0, 0],
+    ...precomputed,
+  });
+  const solve = (order, precomputed) => {
+    const solver = createSolver(precomputed);
+    const output = {};
+    order.forEach((seriesIndex) => {
+      const series = seriesDefinitions[seriesIndex];
+      output[seriesIndex] = solver.layoutForSeries({
+        seriesIndex,
+        type: 'line',
+        values: sourceArray(series.value),
+        labelTexts: sourceArray(series.label),
+      })({
+        seriesIndex,
+        dataIndex: renderDataIndex,
+        sourceDataIndex,
+        text: series.label,
+        rect: { x: 115, y: series.centerY + 18, width: 10, height: 10 },
+        labelRect: { x: 105, y: series.centerY - 6, width: 30, height: 12 },
+      });
+    });
+    return output;
+  };
+  const preflight = solve([0, 1, 2]);
+  const resolvedCenterXs = seriesDefinitions.map((series) => sourceArray(preflight[series.seriesIndex].x));
+  const resolvedCenters = seriesDefinitions.map((series) => sourceArray(preflight[series.seriesIndex].y));
+  const forward = solve([0, 1, 2], {
+    allSeriesResolvedLabelCenterXs: resolvedCenterXs,
+    allSeriesResolvedLabelCenters: resolvedCenters,
+  });
+  const reverse = solve([2, 1, 0], {
+    allSeriesResolvedLabelCenterXs: resolvedCenterXs,
+    allSeriesResolvedLabelCenters: resolvedCenters,
+  });
+  const summarize = (result) => Object.fromEntries(Object.entries(result).map(([key, value]) => [
+    key,
+    {
+      y: value.y,
+      hasGuide: Array.isArray(value.labelLinePoints),
+      labelLinePoints: value.labelLinePoints,
+    },
+  ]));
+
+  assert.deepEqual(
+    summarize(reverse),
+    summarize(forward),
+    `tail-window runtime labelLayout 必须按 source datum 复用预布局 lane，同时按当前 render slot 重定位 X，不能因 source/render 分离恢复回调顺序依赖: ${JSON.stringify({
+      preflight: summarize(preflight),
+      forward: summarize(forward),
+      reverse: summarize(reverse),
+    })}`,
+  );
+});
+
+test('resolved-prior tail-window runtime layout remains independent when prior runtime bbox differs from preflight', () => {
+  const sourceDataIndex = 4;
+  const renderDataIndex = 0;
+  const seriesDefinitions = [
+    { seriesIndex: 0, value: 55, centerY: 8, label: '55.00' },
+    { seriesIndex: 1, value: 52, centerY: 6, label: '52.00' },
+    { seriesIndex: 2, value: 38, centerY: 6, label: '38.00' },
+  ];
+  const sourceArray = (value) => {
+    const values = [];
+    values[sourceDataIndex] = value;
+    return values;
+  };
+  const createSolver = (precomputed = {}) => createCartesianLabelLayoutSolver({
+    width: 120,
+    height: 35,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 30,
+    estimatedLabelHeight: 12,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: seriesDefinitions.map((series) => sourceArray(series.value)),
+    allSeriesLabelCenterXs: seriesDefinitions.map(() => sourceArray(60)),
+    allSeriesLabelCenters: seriesDefinitions.map((series) => sourceArray(series.centerY)),
+    allSeriesAxisIndexes: [0, 0, 0],
+    ...precomputed,
+  });
+  const solve = (order, precomputed, runtimeHeights = {}) => {
+    const solver = createSolver(precomputed);
+    const output = {};
+    order.forEach((seriesIndex) => {
+      const series = seriesDefinitions[seriesIndex];
+      const height = runtimeHeights[seriesIndex] ?? 12;
+      output[seriesIndex] = solver.layoutForSeries({
+        seriesIndex,
+        type: 'line',
+        values: sourceArray(series.value),
+        labelTexts: sourceArray(series.label),
+      })({
+        seriesIndex,
+        dataIndex: renderDataIndex,
+        sourceDataIndex,
+        text: series.label,
+        rect: { x: 55, y: series.centerY + 18, width: 10, height: 10 },
+        labelRect: { x: 45, y: series.centerY - height / 2, width: 30, height },
+      });
+    });
+    return output;
+  };
+  const preflight = solve([0, 1, 2]);
+  const productionLikeResolvedCenterXs = seriesDefinitions.map((series) => (
+    series.seriesIndex === 0 ? [] : sourceArray(preflight[series.seriesIndex].x)
+  ));
+  const productionLikeResolvedCenters = seriesDefinitions.map((series) => (
+    series.seriesIndex === 0 ? [] : sourceArray(preflight[series.seriesIndex].y)
+  ));
+  const productionLikeResolvedWidths = seriesDefinitions.map((series) => (
+    series.seriesIndex === 0 ? [] : sourceArray(30)
+  ));
+  const productionLikeResolvedHeights = seriesDefinitions.map((series) => (
+    series.seriesIndex === 0 ? [] : sourceArray(12)
+  ));
+  const precomputed = {
+    allSeriesResolvedLabelCenterXs: productionLikeResolvedCenterXs,
+    allSeriesResolvedLabelCenters: productionLikeResolvedCenters,
+    allSeriesResolvedLabelWidths: productionLikeResolvedWidths,
+    allSeriesResolvedLabelHeights: productionLikeResolvedHeights,
+  };
+  const runtimeHeights = { 0: 14 };
+  const forward = solve([0, 1, 2], precomputed, runtimeHeights);
+  const reverse = solve([2, 1, 0], precomputed, runtimeHeights);
+  const summarize = (result) => Object.fromEntries(Object.entries(result).map(([key, value]) => [
+    key,
+    {
+      y: value.y,
+      height: value.height,
+      hasGuide: Array.isArray(value.labelLinePoints),
+      labelLinePoints: value.labelLinePoints,
+    },
+  ]));
+  const reverseBounds = seriesDefinitions.map((series) => ({
+    rect: cartesianLayoutBounds(reverse[series.seriesIndex], {
+      width: 30,
+      height: runtimeHeights[series.seriesIndex] ?? 12,
+    }),
+  }));
+
+  assert.deepEqual(
+    summarize(reverse),
+    summarize(forward),
+    `resolved lane 与 prior 真实 bbox 有细微测量差异时，布局也不能因回调顺序分叉: ${JSON.stringify({
+      preflight: summarize(preflight),
+      forward: summarize(forward),
+      reverse: summarize(reverse),
+    })}`,
+  );
+  assert.deepEqual(
+    overlappingRects(reverseBounds),
+    [],
+    `反序回调不得留下真实 bbox 重叠: ${JSON.stringify({
+      preflight: summarize(preflight),
+      reverse: summarize(reverse),
+      bounds: reverseBounds,
+      overlaps: overlappingRects(reverseBounds),
+    })}`,
+  );
+});
+
+test('preflight lane packing uses gap edges before midpoints in tight vertical capacity', () => {
+  const sourceDataIndex = 4;
+  const renderDataIndex = 0;
+  const sourceArray = (value) => {
+    const values = [];
+    values[sourceDataIndex] = value;
+    return values;
+  };
+  const solver = createCartesianLabelLayoutSolver({
+    width: 120,
+    height: 35,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 30,
+    estimatedLabelHeight: 12,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: [sourceArray(55), sourceArray(52), sourceArray(38)],
+    allSeriesLabelCenterXs: [sourceArray(60), sourceArray(60), sourceArray(60)],
+    allSeriesLabelCenters: [sourceArray(8), sourceArray(6), sourceArray(6)],
+    allSeriesAxisIndexes: [0, 0, 0],
+  });
+  const layouts = [0, 1, 2].map((seriesIndex) => solver.layoutForSeries({
+    seriesIndex,
+    type: 'line',
+    values: [sourceArray(55), sourceArray(52), sourceArray(38)][seriesIndex],
+    labelTexts: [sourceArray('55.00'), sourceArray('52.00'), sourceArray('38.00')][seriesIndex],
+  })({
+    seriesIndex,
+    dataIndex: renderDataIndex,
+    sourceDataIndex,
+    text: ['55.00', '52.00', '38.00'][seriesIndex],
+    rect: { x: 55, y: [26, 24, 24][seriesIndex], width: 10, height: 10 },
+    labelRect: { x: 45, y: [2, 0, 0][seriesIndex], width: 30, height: 12 },
+  }));
+  const bounds = layouts.map((layout) => ({ rect: cartesianLayoutBounds(layout, { width: 30, height: 12 }) }));
+
+  assert.deepEqual(
+    overlappingRects(bounds),
+    [],
+    `紧凑纵向容量应优先贴边打包，不能把第二个标签放到大空隙中点导致第三个标签无处可放: ${JSON.stringify({ layouts, bounds, overlaps: overlappingRects(bounds) })}`,
+  );
+});
+
+test('tail-window production option keeps resolved-prior layout independent outside the default window', () => {
+  const size = { width: 140, height: 96 };
+  const sourceDataIndex = 4;
+  const renderDataIndex = 0;
+  const tailRows = Array.from({ length: 8 }, (_, index) => ({
+    category: `尾窗-${index + 1}`,
+    a: 55,
+    b: 52,
+    c: 38,
+  }));
+  const buildOption = (categoryWindow) => buildAxisChartOption({
+    config: {
+      chartType: 'line',
+      xField: ['category'],
+      yFields: [
+        { field: 'a', displayName: 'A' },
+        { field: 'b', displayName: 'B' },
+        { field: 'c', displayName: 'C' },
+      ],
+    },
+    rows: tailRows,
+    renderTokens: tokens,
+    size,
+    categoryWindow,
+  });
+  const initial = buildOption();
+  const navigator = systemNavigator(initial);
+  assert.equal(sourceDataIndex > Number(navigator.endValue), true, '夹具必须让待测 raw index 位于默认窗口之外');
+  const tailWindow = { startValue: sourceDataIndex, endValue: sourceDataIndex };
+  const tailOption = buildOption(tailWindow);
+  assert.equal(tailOption.__dashboardCartesianLabelLayout.window.startValue, sourceDataIndex);
+  assertExplicitGuideParity(tailOption, collectActualCartesianLabels(tailOption, size), '生产 option 尾窗');
+
+  const runtimeLabelRects = [
+    { x: 50, y: 42, width: 30, height: 12 },
+    { x: 50, y: 4, width: 30, height: 12 },
+    { x: 50, y: 6, width: 30, height: 12 },
+  ];
+  const callLayout = (series, seriesIndex) => series.labelLayout.call({
+    dataIndex: renderDataIndex,
+    seriesModel: {
+      getData: () => ({
+        getRawIndex: () => sourceDataIndex,
+      }),
+    },
+  }, {
+    seriesIndex,
+    dataIndex: renderDataIndex,
+    rect: { x: 62, y: 28 + seriesIndex * 2, width: 8, height: 8 },
+    labelRect: runtimeLabelRects[seriesIndex],
+    text: `${tailRows[sourceDataIndex][['a', 'b', 'c'][seriesIndex]].toFixed(2)}`,
+  });
+  const solve = (order) => {
+    const option = buildOption(tailWindow);
+    const output = {};
+    order.forEach((seriesIndex) => {
+      output[seriesIndex] = callLayout(option.series[seriesIndex], seriesIndex);
+    });
+    return output;
+  };
+  const forward = solve([0, 1, 2]);
+  const reverse = solve([2, 1, 0]);
+  const summarize = (result) => Object.fromEntries(Object.entries(result).map(([key, value]) => [
+    key,
+    {
+      x: value.x,
+      y: value.y,
+      hasGuide: Array.isArray(value.labelLinePoints),
+      labelLinePoints: value.labelLinePoints,
+    },
+  ]));
+  assert.deepEqual(
+    summarize(reverse),
+    summarize(forward),
+    `真实 buildAxisChartOption 产出的尾窗 labelLayout 必须保留 source datum 的 resolved lane，不能因 ECharts 回调顺序不同分叉: ${JSON.stringify({
+      navigator,
+      guideDataIndexes: tailOption.series.map((series) => series.data.map((datum, dataIndex) => (datum?.labelLine?.show === true ? dataIndex : null)).filter((item) => item !== null)),
+      forward: summarize(forward),
+      reverse: summarize(reverse),
+    })}`,
+  );
+});
+
+test('real SVG compact three-line tail labels stay inside after horizontal lane displacement', () => {
+  const size = { width: 140, height: 96 };
+  const sourceDataIndex = 4;
+  const tailRows = Array.from({ length: 8 }, (_, index) => ({
+    category: `尾窗-${index + 1}`,
+    a: 55,
+    b: 52,
+    c: 38,
+  }));
+  const initialOption = buildAxisChartOption({
+    config: {
+      chartType: 'line',
+      xField: ['category'],
+      yFields: [
+        { field: 'a', displayName: 'A' },
+        { field: 'b', displayName: 'B' },
+        { field: 'c', displayName: 'C' },
+      ],
+    },
+    rows: tailRows,
+    renderTokens: tokens,
+    size,
+  });
+  const navigator = systemNavigator(initialOption);
+  assert.equal(sourceDataIndex > Number(navigator.endValue), true, '夹具必须让待测 raw index 位于默认窗口之外');
+  const option = buildAxisChartOption({
+    config: {
+      chartType: 'line',
+      xField: ['category'],
+      yFields: [
+        { field: 'a', displayName: 'A' },
+        { field: 'b', displayName: 'B' },
+        { field: 'c', displayName: 'C' },
+      ],
+    },
+    rows: tailRows,
+    renderTokens: tokens,
+    size,
+    categoryWindow: { startValue: sourceDataIndex, endValue: sourceDataIndex },
+  });
+
+  const evidence = collectActualCartesianLabels(option, size);
+  const labels = evidence.labels.filter((label) => label.dataIndex === sourceDataIndex);
+  const failures = [];
+  labels.forEach((label) => {
+    if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
+      failures.push({ type: 'incomplete-text', label });
+    }
+    if (!rectInsideCanvas(label.labelRect, size, 1)) {
+      failures.push({ type: 'canvas-overflow', label });
+    }
+    if (
+      label.hasGuideLine
+      && (
+        Number(label.guideLinePoints.at(-1)?.[0]) < label.labelRect.x - 1
+        || Number(label.guideLinePoints.at(-1)?.[0]) > label.labelRect.x + label.labelRect.width + 1
+        || Number(label.guideLinePoints.at(-1)?.[1]) < label.labelRect.y - 1
+        || Number(label.guideLinePoints.at(-1)?.[1]) > label.labelRect.y + label.labelRect.height + 1
+      )
+    ) {
+      failures.push({
+        type: 'guide-end-detached-from-label-bbox',
+        label,
+        labelCenterX: label.labelRect.x + label.labelRect.width / 2,
+        guideEnd: label.guideLinePoints.at(-1),
+      });
+    }
+  });
+
+  assert.equal(labels.length, 3, `尾窗当前类目必须绘制三条折线的完整标签: ${JSON.stringify({
+    navigator,
+    labels: evidence.labels.map((label) => ({
+      seriesIndex: label.seriesIndex,
+      dataIndex: label.dataIndex,
+      paintedText: label.paintedText,
+      sourceText: label.sourceText,
+      labelRect: label.labelRect,
+      markRect: label.markRect,
+      hasGuideLine: label.hasGuideLine,
+      guideLinePoints: label.guideLinePoints,
+    })),
+  })}`);
+  assert.deepEqual(
+    failures,
+    [],
+    `紧凑三折线尾窗不得因 x/dx 双通道导致标签裁切或 guide 与标签脱节: ${JSON.stringify({
+      plotRect: evidence.plotRect,
+      failures,
+      labels: labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        paintedText: label.paintedText,
+        sourceText: label.sourceText,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+      })),
+    })}`,
+  );
+});
+
+test('dense category heuristic does not move a single non-colliding vertical label', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 60,
+    height: 100,
+    categoryCount: 3,
+    seriesCount: 1,
+    estimatedLabelWidth: 34,
+    estimatedLabelHeight: 14,
+    fontSize: 12,
+    minimumFontSize: 9,
+  });
+  const labelRect = { x: 13, y: 30, width: 34, height: 14 };
+  const layout = solver.layoutForSeries({ seriesIndex: 0, type: 'bar' })({
+    seriesIndex: 0,
+    dataIndex: 1,
+    rect: { x: 25, y: 52, width: 10, height: 40 },
+    labelRect,
+  });
+  const bounds = cartesianLayoutBounds(layout, labelRect);
+
+  assert.equal(bounds.centerY, labelRect.y + labelRect.height / 2);
+  assert.equal(layout.labelLinePoints, undefined);
+});
+
+test('vertical three-label collision guides only moved labels outside the mark association area', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 140,
+    height: 96,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 36,
+    estimatedLabelHeight: 14,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: [[100], [100], [100]],
+  });
+  const labelRect = { x: 52, y: 38, width: 36, height: 14 };
+  const rect = { x: 60, y: 52, width: 20, height: 36 };
+  const layouts = [0, 1, 2].map((seriesIndex) => solver.layoutForSeries({
+    seriesIndex,
+    type: 'bar',
+    values: [100],
+  })({
+    seriesIndex,
+    dataIndex: 0,
+    rect,
+    labelRect,
+  }));
+  const bounds = layouts.map((layout) => cartesianLayoutBounds(layout, labelRect));
+
+  assert.equal(bounds[0].centerY, labelRect.y + labelRect.height / 2, '最高优先级标签应保留原位');
+  assert.equal(layouts[0].labelLinePoints, undefined, '未移动标签不应画引导线');
+  assert.equal(overlappingRects(bounds.map((rectBounds) => ({ rect: rectBounds }))).length, 0, '三系列错开后不得重叠');
+  const movedLayouts = layouts.filter((layout) => Math.abs(layout.y - (labelRect.y + labelRect.height / 2)) > 0.5);
+  const guidedLayouts = layouts.filter((layout) => Array.isArray(layout.labelLinePoints));
+  assert.equal(movedLayouts.length, 2, '两条低优先级标签都必须从真实碰撞点错开');
+  assert.equal(guidedLayouts.length > 0, true, '离开标记关联区域的标签必须有引导线');
+  assert.equal(guidedLayouts.length < movedLayouts.length, true, '仍与柱体关联区域相接的标签不应教条化画线');
+  assert.equal(guidedLayouts.every((layout) => movedLayouts.includes(layout)), true, '引导线不得出现在未移动标签上');
 });
 
 test('vertical labels stay in safePlot while value-axis ticks remain outside', () => {
@@ -1111,7 +2758,14 @@ test('boundary placement keeps a geometry safety band between layout callback an
 
 test('tail-window labels include measurement safety for ECharts nice value-axis ticks', () => {
   const renderScale = 0.7537;
-  const option = buildAxisChartOption({
+  const categoryCount = 84;
+  const rows = Array.from({ length: categoryCount }, (_, index) => ({
+    owner: `人员${index + 1}`,
+    target: 7_000_000 + index * 20_000,
+    actual: 6_000_000 + index * 18_000,
+    rate: 73.44 + index * 0.28,
+  }));
+  const buildOption = (categoryWindow) => buildAxisChartOption({
     config: {
       chartType: 'combo',
       xField: ['owner'],
@@ -1121,28 +2775,23 @@ test('tail-window labels include measurement safety for ECharts nice value-axis 
       ],
       lineMeasures: [{ field: 'rate', displayName: '人员销售完成率', unitSuffix: '%', decimalPlaces: 2 }],
     },
-    rows: Array.from({ length: 25 }, (_, index) => ({
-      owner: `人员${index + 1}`,
-      target: 7_000_000 + index * 20_000,
-      actual: 6_000_000 + index * 18_000,
-      rate: 73.44 + index * 0.28,
-    })),
+    rows,
     renderScale,
     renderTokens: tokens,
     size: { width: 758, height: 342 },
+    categoryWindow,
+  });
+  const initialOption = buildOption();
+  const initialNavigator = initialOption.dataZoom[0];
+  const visibleCount = Number(initialNavigator.endValue) - Number(initialNavigator.startValue) + 1;
+  const option = buildOption({
+    startValue: categoryCount - visibleCount,
+    endValue: categoryCount - 1,
   });
   option.animation = false;
   const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 758, height: 342 });
   try {
     chart.setOption(option);
-    const navigator = option.dataZoom[0];
-    const visibleCount = Number(navigator.endValue) - Number(navigator.startValue) + 1;
-    chart.dispatchAction({
-      type: 'dataZoom',
-      dataZoomId: navigator.id,
-      startValue: 25 - visibleCount,
-      endValue: 24,
-    });
     const runtimeOption = chart.getOption();
     const categoryModel = chart.getModel().getComponent('xAxis', 0);
     const extent = categoryModel.axis.scale.getExtent();
@@ -1189,11 +2838,23 @@ test('tail-window labels include measurement safety for ECharts nice value-axis 
       axisTexts,
       seriesGeometry,
     });
+    const guidedLabelIds = new Set(
+      (option.__dashboardCartesianLabelLayout?.placements || [])
+        .filter((placement) => placement.guide)
+        .map((placement) => placement.id),
+    );
+    const unassociatedIssues = validation.issues.filter((issue) => {
+      const match = /^系列 (\d+) 数据 (\d+) 标签离开所属类目邻域$/.exec(issue);
+      return !match || !guidedLabelIds.has(`s${match[1]}:d${match[2]}`);
+    });
 
     assert.deepEqual(
-      validation.issues,
+      unassociatedIssues,
       [],
-      `尾端窗口的 nice tick 和数据标签都必须保持在图表边界内：${JSON.stringify(validation.issues)}`,
+      `尾端窗口的 nice tick 和数据标签都必须保持在图表边界内：${JSON.stringify({
+        issues: unassociatedIssues,
+        textOverlapPairs: validation.textOverlapPairs,
+      })}`,
     );
     assert.deepEqual(
       validation.textOverlapPairs.filter((pair) => (
@@ -1203,15 +2864,19 @@ test('tail-window labels include measurement safety for ECharts nice value-axis 
       [],
       `尾端窗口数据标签必须避开真实 nice tick：${JSON.stringify(validation.textOverlapPairs)}`,
     );
+    assertExplicitGuideParity(
+      option,
+      collectActualCartesianLabels(option, { width: 758, height: 342 }),
+      '尾端窗口离开局部邻域的标签',
+    );
   } finally {
     chart.dispose();
   }
 });
 
-test('horizontal navigator rendered handles stay inside the reserved visual band', () => {
-  const renderScale = 0.485;
+test('external render scale does not alter the real SVG navigator or plot geometry', () => {
   const size = { width: 598, height: 297 };
-  const option = buildAxisChartOption({
+  const buildOption = (renderScale) => buildAxisChartOption({
     config: {
       chartType: 'combo',
       xField: ['category'],
@@ -1227,31 +2892,25 @@ test('horizontal navigator rendered handles stay inside the reserved visual band
     renderScale,
     renderTokens: tokens,
   });
-  option.animation = false;
-  assert.ok(option.dataZoom?.[0], '密集组合图必须输出水平导航器');
-  const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, ...size });
-  try {
-    chart.setOption(option, true);
-    const navigatorModel = chart.getModel().getComponent('dataZoom', 0);
-    const navigatorRect = createDashboardFinalVisualQaGeometry().toEvidenceRect(
-      chart.getViewOfComponentModel(navigatorModel)?.group,
-      {
-        hostX: 0,
-        hostY: 0,
-        cssWidth: size.width * renderScale,
-        cssHeight: size.height * renderScale,
-        logicalWidth: size.width,
-        logicalHeight: size.height,
-      },
-    );
-    const reservedVisualHeight = Number(option.dataZoom[0].height) * renderScale;
-    assert.ok(
-      navigatorRect.height <= reservedVisualHeight + 1,
-      `导航器真实包围盒不得超出予算带：${JSON.stringify({ navigatorRect, reservedVisualHeight, navigator: option.dataZoom[0] })}`,
-    );
-  } finally {
-    chart.dispose();
-  }
+  const options = [0.485, 1].map(buildOption);
+  const rendered = options.map((option) => {
+    option.animation = false;
+    assert.ok(option.dataZoom?.[0], '密集组合图必须输出水平导航器');
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, ...size });
+    try {
+      chart.setOption(option, true);
+      return {
+        navigator: JSON.parse(JSON.stringify(option.dataZoom[0])),
+        navigatorRect: collectComponentRect(chart, 'dataZoom', 0),
+        plotRect: chart.getModel().getComponent('grid', 0)?.coordinateSystem?.getRect?.(),
+      };
+    } finally {
+      chart.dispose();
+    }
+  });
+  assert.deepEqual(rendered[0], rendered[1]);
+  assert.equal(rectInsideCanvas(rendered[0].navigatorRect, size, 1), true);
+  assert.equal(rectInsideCanvas(rendered[0].plotRect, size, 1), true);
 });
 
 test('compact dual value axes do not collide with first and last visible category labels', () => {
@@ -1313,13 +2972,21 @@ test('compact dual value axes do not collide with first and last visible categor
       height: size.height,
       plotBounds: geometry.resolvePlotBounds(chart, metrics),
       sourceCategoryCount: categories.length,
-      currentVisibleCategoryCount: Number(option.dataZoom[0].endValue) + 1,
+      currentVisibleCategoryCount: option.dataZoom
+        ? Number(option.dataZoom[0].endValue) + 1
+        : categories.length,
       axisTexts,
       seriesGeometry: [],
     });
 
+    const categoryTexts = new Set(categories);
+    const isCategoryText = (value) => categoryTexts.has(String(value || '').replace(/\n/g, ''));
     assert.deepEqual(
-      validation.textOverlapPairs.filter((pair) => pair.left.layer === 'axis' && pair.right.layer === 'axis'),
+      validation.textOverlapPairs.filter((pair) => (
+        pair.left.layer === 'axis'
+        && pair.right.layer === 'axis'
+        && (isCategoryText(pair.left.text) || isCategoryText(pair.right.text))
+      )),
       [],
       `紧凑双轴底角不得让类目与最小刻度相交：${JSON.stringify(validation.textOverlapPairs)}`,
     );
@@ -1328,8 +2995,8 @@ test('compact dual value axes do not collide with first and last visible categor
   }
 });
 
-test('visually compact combo uses the compact legend band after render scaling', () => {
-  const option = buildAxisChartOption({
+test('external render scaling does not change the logical combo layout mode', () => {
+  const buildOption = (renderScale) => buildAxisChartOption({
     config: {
       chartType: 'combo',
       xField: ['owner'],
@@ -1345,20 +3012,31 @@ test('visually compact combo uses the compact legend band after render scaling',
       target: 1_100_000 - index * 8_000,
       rate: 0.8 + index / 1_000,
     })),
-    renderScale: 0.4,
+    renderScale,
     renderTokens: tokens,
     size: { width: 920, height: 390 },
   });
+  const options = [0.4, 1].map(buildOption);
+  const signatures = options.map((option) => JSON.parse(JSON.stringify({
+    grid: option.grid,
+    legend: option.legend,
+    dataZoom: option.dataZoom,
+    xAxis: option.xAxis,
+    yAxis: option.yAxis,
+    sharedLayout: option.__dashboardCartesianLabelLayout,
+  })));
 
+  assert.deepEqual(signatures[0], signatures[1]);
+  const option = options[0];
   assert.notEqual(option.legend.show, false);
-  assert.equal(option.legend.bottom, 4, '缩放后高度紧凑的组合图必须压缩图例定位，给绘图区留出空间');
-  assert.equal(option.dataZoom?.[0]?.type, 'slider', '紧凑组合图仍必须保留类目导航器');
+  assert.equal(option.dataZoom?.[0]?.type, 'slider', '逻辑组件仍必须保留类目导航器');
   assert.ok(
-    option.grid.bottom * 0.4 <= 68,
-    `紧凑组合图的 9px 横轴、两个 4px 间隔、导航器与单行图例必须收在 68px 视觉底部带内：${option.grid.bottom * 0.4}`,
+    Number(option.dataZoom[0].bottom) + Number(option.dataZoom[0].height) < option.grid.bottom,
+    '横向类目导航器必须完整位于绘图区外',
   );
-  assert.equal(option.yAxis[0].splitNumber, 3, '紧凑组合图左数值轴必须降低刻度粒度，避免与数据标签相交');
-  assert.equal(option.yAxis[1].splitNumber, 3, '紧凑组合图右数值轴必须降低刻度粒度，避免与数据标签相交');
+  assert.ok(390 - option.grid.top - option.grid.bottom > 0, '横轴、导航器与图例分层后必须保留有效绘图区');
+  assert.equal(option.yAxis[0].splitNumber, 5, '外层缩放不得改变逻辑宽高充足的左轴模式');
+  assert.equal(option.yAxis[1].splitNumber, 5, '外层缩放不得改变逻辑宽高充足的右轴模式');
 });
 
 function solveDenseLocalLabels(size, categoryCount = 84) {
@@ -1447,12 +3125,14 @@ function boundaryAwareLabelCenter(markCenterX, labelWidth, plotRect) {
 function cartesianLayoutBounds(layout, fallbackLabelRect = {}) {
   const width = Number(layout.width ?? fallbackLabelRect.width ?? 0);
   const height = Number(layout.height ?? fallbackLabelRect.height ?? 0);
-  const centerX = Number.isFinite(layout.x)
+  const baseCenterX = Number.isFinite(layout.x)
     ? Number(layout.x)
-    : Number(fallbackLabelRect.x || 0) + width / 2 + Number(layout.dx || 0);
-  const centerY = Number.isFinite(layout.y)
+    : Number(fallbackLabelRect.x || 0) + width / 2;
+  const baseCenterY = Number.isFinite(layout.y)
     ? Number(layout.y)
-    : Number(fallbackLabelRect.y || 0) + height / 2 + Number(layout.dy || 0);
+    : Number(fallbackLabelRect.y || 0) + height / 2;
+  const centerX = baseCenterX + Number(layout.dx || 0);
+  const centerY = baseCenterY + Number(layout.dy || 0);
   return {
     x: centerX - width / 2,
     y: centerY - height / 2,
@@ -1561,6 +3241,155 @@ function collectComponentRect(chart, mainType, componentIndex = 0) {
   return view?.group ? transformedRect(view.group) : null;
 }
 
+function numericDatumValue(data, rawIndex, renderIndex) {
+  const source = Array.isArray(data) ? data[rawIndex] ?? data[renderIndex] : undefined;
+  if (source && typeof source === 'object' && 'value' in source) {
+    const numeric = Number(source.value);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  const numeric = Number(source);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function collectSharedHorizontalLabelRequests(chart) {
+  const requests = [];
+  const seriesModels = chart.getModel().getSeries();
+  seriesModels.forEach((model) => {
+    const option = model.option || {};
+    if (option.__dashboardSharedHorizontalBarLabels !== true) return;
+    const data = model.getData?.();
+    const count = Math.max(0, Number(data?.count?.()) || 0);
+    const texts = Array.isArray(option.__dashboardHorizontalBarLabelTexts)
+      ? option.__dashboardHorizontalBarLabelTexts
+      : [];
+    const seriesId = String(model.id || option.id || '');
+    for (let renderIndex = 0; renderIndex < count; renderIndex += 1) {
+      const rawIndex = Math.max(0, Math.trunc(Number(data.getRawIndex?.(renderIndex)) || renderIndex));
+      const text = String(texts[rawIndex] ?? texts[renderIndex] ?? '');
+      if (!text) continue;
+      requests.push({
+        seriesId,
+        renderIndex,
+        text,
+        fontSize: Math.max(11, Number(option.__dashboardHorizontalBarLabelFontSize) || 11),
+        fontFamily: String(option.__dashboardHorizontalBarLabelFontFamily || CHART_FONT_FAMILY),
+        value: numericDatumValue(option.data, rawIndex, renderIndex),
+      });
+    }
+  });
+  return requests;
+}
+
+function sharedHorizontalLabelsFromRenderedGeometry(option, size, chart) {
+  const labelRequests = collectSharedHorizontalLabelRequests(chart);
+  if (labelRequests.length === 0) return [];
+  const rendered = collectChartRenderedMeasurement({
+    chart,
+    generation: 'cartesian-readability-test',
+    labelRequests,
+  });
+  const categories = Array.isArray(option.yAxis?.data)
+    ? option.yAxis.data
+    : Array.isArray(option.yAxis?.[0]?.data)
+      ? option.yAxis[0].data
+      : [];
+  const geometry = resolveChartGeometry({
+    chartType: 'horizontalBar',
+    logicalSize: size,
+    categories,
+    totalSeriesCount: Array.isArray(option.series) ? option.series.length : 1,
+    barSeriesCount: Array.isArray(option.series) ? option.series.length : 1,
+    legendRequested: option.legend?.show !== false,
+    rendered,
+    themeTextCandidates: ['#172433', '#ffffff', '#000000'],
+  });
+  const markByKey = new Map(rendered.marks.map((mark) => [`${mark.seriesId}:${mark.rawIndex}`, mark]));
+  const seriesIndexById = new Map(
+    chart.getModel().getSeries().map((model, index) => [String(model.id || model.option?.id || ''), index]),
+  );
+  const labelByKey = new Map(rendered.labels.map((label) => [`${label.seriesId}:${label.rawIndex}`, label]));
+  return geometry.labels.items.map((item) => {
+    const mark = markByKey.get(`${item.seriesId}:${item.rawIndex}`);
+    const sourceLabel = labelByKey.get(`${item.seriesId}:${item.rawIndex}`);
+    return {
+      seriesIndex: seriesIndexById.get(item.seriesId) ?? 0,
+      dataIndex: item.rawIndex,
+      renderIndex: item.rawIndex,
+      text: item.text,
+      sourceText: item.text,
+      paintedText: item.text,
+      tspanCount: 1,
+      fontSize: sourceLabel?.fontSize ?? 11,
+      style: { text: item.text, fill: item.color, fontSize: sourceLabel?.fontSize ?? 11 },
+      labelRect: item.rect,
+      markRect: mark?.barRect ?? item.rect,
+      hasGuideLine: false,
+      guideLinePoints: undefined,
+      sharedHorizontalPlacement: item.placement,
+      sharedHorizontalRail: geometry.labels.rail,
+    };
+  });
+}
+
+function visibleGuideLinePoints(points) {
+  if (!Array.isArray(points) || points.length < 2) return false;
+  let length = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const previous = points[index - 1] || [];
+    const current = points[index] || [];
+    const dx = Number(current[0]) - Number(previous[0]);
+    const dy = Number(current[1]) - Number(previous[1]);
+    if (Number.isFinite(dx) && Number.isFinite(dy)) {
+      length += Math.hypot(dx, dy);
+    }
+  }
+  return length > 0.5;
+}
+
+function pointInsideRect(point, rect, tolerance = 1.5) {
+  const x = Number(point?.[0]);
+  const y = Number(point?.[1]);
+  return Number.isFinite(x)
+    && Number.isFinite(y)
+    && x >= rect.x - tolerance
+    && x <= rect.x + rect.width + tolerance
+    && y >= rect.y - tolerance
+    && y <= rect.y + rect.height + tolerance;
+}
+
+function assertExplicitGuideParity(option, evidence, description) {
+  const placements = new Map(
+    (option.__dashboardCartesianLabelLayout?.placements || []).map((placement) => [
+      placement.id,
+      placement,
+    ]),
+  );
+  evidence.labels.forEach((label) => {
+    const id = `s${label.seriesIndex}:d${label.dataIndex}`;
+    const placement = placements.get(id);
+    assert.ok(placement, `${description} 缺少共享 placement: ${id}`);
+    const expectedGuide = Boolean(placement.guide);
+    assert.equal(
+      label.hasGuideLine,
+      expectedGuide,
+      `${description} 显式引导线必须与共享 placement 一致: ${JSON.stringify({ id, placement, label })}`,
+    );
+    if (!expectedGuide) return;
+    const points = label.guideLinePoints;
+    assert.equal(Array.isArray(points) && points.length >= 2, true, `${description} ${id} 引导线必须可见`);
+    assert.equal(
+      pointInsideRect(points[0], label.markRect),
+      true,
+      `${description} ${id} 引导线必须从真实 mark 边界出发`,
+    );
+    assert.equal(
+      pointInsideRect(points.at(-1), label.labelRect),
+      true,
+      `${description} ${id} 引导线必须连接真实标签边界`,
+    );
+  });
+}
+
 function collectActualCartesianLabels(option, size, dataZoomRange) {
   option.animation = false;
   const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: size.width, height: size.height });
@@ -1574,6 +3403,16 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
         endValue: dataZoomRange.endValue,
       });
     }
+    const routedGuidePointsById = new Map(
+      chart.getZr().storage.getDisplayList()
+        .map((element) => {
+          const prefix = 'dashboard-label-guide:';
+          const name = String(element?.name || '');
+          if (!name.startsWith(prefix)) return null;
+          return [name.slice(prefix.length), element?.shape?.points];
+        })
+        .filter(Boolean),
+    );
     const seriesModels = chart.getModel().getSeries();
     const plotRect = chart.getModel().getComponent('grid', 0)?.coordinateSystem?.getRect?.();
     assert.ok(plotRect, '真实 ECharts 必须暴露 grid 坐标系边界');
@@ -1598,6 +3437,12 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
         const paintedText = tspans.map((item) => String(item.style?.text ?? '')).join('\n');
         const labelRect = unionTransformedRects(tspans, textElement);
         const markRect = transformedRect(labelHost);
+        const guideLine = labelHost?.getTextGuideLine?.();
+        const nativeGuideLinePoints = guideLine?.shape?.points;
+        const routedGuideLinePoints = routedGuidePointsById.get(`s${seriesIndex}:d${dataIndex}`);
+        const guideLinePoints = visibleGuideLinePoints(nativeGuideLinePoints)
+          ? nativeGuideLinePoints
+          : routedGuideLinePoints;
         labels.push({
           seriesIndex,
           dataIndex,
@@ -1613,27 +3458,38 @@ function collectActualCartesianLabels(option, size, dataZoomRange) {
           style: { ...textElement.style },
           labelRect,
           markRect,
+          hasGuideLine: visibleGuideLinePoints(guideLinePoints),
+          guideLinePoints,
         });
       }
     });
+    labels.push(...sharedHorizontalLabelsFromRenderedGeometry(option, size, chart));
     const categoryTexts = collectComponentTexts(chart, 'yAxis', 0);
+    const xAxisTexts = collectComponentTexts(chart, 'xAxis', 0);
     return {
       plotRect: { x: plotRect.x, y: plotRect.y, width: plotRect.width, height: plotRect.height },
       labels,
       marks,
       categoryTexts,
       categoryTextSpans: categoryTexts.flatMap((text) => text.spans),
+      xAxisTexts,
       valueAxisRect: collectComponentRect(chart, 'xAxis', 0),
       navigatorRect: option.dataZoom?.length ? collectComponentRect(chart, 'dataZoom', 0) : null,
+      legendRect: option.legend?.show !== false ? collectComponentRect(chart, 'legend', 0) : null,
     };
   } finally {
     chart.dispose();
   }
 }
 
-function denseComboOption(categoryCount, size) {
+function denseComboOption(
+  categoryCount,
+  size,
+  categoryAt = (index) => `类目-${index + 1}`,
+  categoryWindow,
+) {
   const denseRows = Array.from({ length: categoryCount }, (_, index) => ({
-    category: `类目-${index + 1}`,
+    category: categoryAt(index),
     actual: index === 0 ? 0 : 1000 + index * 17,
     target: 1200 + index * 13,
     rate: 0.45 + (index % 53) / 100,
@@ -1651,10 +3507,59 @@ function denseComboOption(categoryCount, size) {
     rows: denseRows,
     renderTokens: tokens,
     size,
+    categoryWindow,
   });
 }
 
 const denseNavigatorEvidence = [];
+
+test('500x300 visible legend uses net cross-axis space for complete first and tail category windows', () => {
+  const size = { width: 500, height: 300 };
+  const categoryCount = 84;
+  const option = denseComboOption(
+    categoryCount,
+    size,
+    (index) => `Category_${String(index + 1).padStart(4, '0')}`,
+  );
+  const navigator = systemNavigator(option);
+  const visibleCount = navigatorVisibleCount(option);
+
+  assert.notEqual(option.legend.show, false, '500x300 三系列组合图必须保留可见图例');
+  assert.equal(navigator.orient, 'horizontal', '密集柱状/组合图必须使用横向滑动轴');
+  assert.equal(option.xAxis.data.length, categoryCount, '横轴必须保留全部源类目');
+  assert.equal(option.series.every((series) => series.data.length === categoryCount), true, '所有系列必须保留完整源数组');
+
+  for (const range of [
+    { startValue: 0, endValue: visibleCount - 1, name: '首窗' },
+    { startValue: categoryCount - visibleCount, endValue: categoryCount - 1, name: '尾窗' },
+  ]) {
+    const evidence = collectActualCartesianLabels(option, size, range);
+    const expected = Array.from(
+      { length: visibleCount },
+      (_, offset) => `Category_${String(range.startValue + offset + 1).padStart(4, '0')}`,
+    );
+    const painted = evidence.xAxisTexts.map((item) => item.paintedText.replaceAll('\n', ''));
+
+    assert.ok(evidence.navigatorRect, `${range.name}必须绘制横向滑动轴`);
+    assert.ok(evidence.legendRect, `${range.name}必须绘制可见图例`);
+    assert.deepEqual(painted, expected, `${range.name}横轴标签必须完整、唯一且与当前窗口顺序一致`);
+    evidence.xAxisTexts.forEach((item) => {
+      assert.equal(rectInsideCanvas(item.rect, size), true, `${range.name}横轴标签不得越出画布`);
+      const sliderIntersection = rectIntersection(item.rect, evidence.navigatorRect);
+      assert.equal(
+        sliderIntersection.width <= 0.5 || sliderIntersection.height <= 0.5,
+        true,
+        `${range.name}横轴标签不得侵入滑动轴: ${JSON.stringify({ item, navigatorRect: evidence.navigatorRect, sliderIntersection })}`,
+      );
+      const legendIntersection = rectIntersection(item.rect, evidence.legendRect);
+      assert.equal(
+        legendIntersection.width <= 0.5 || legendIntersection.height <= 0.5,
+        true,
+        `${range.name}横轴标签不得侵入图例: ${JSON.stringify({ item, legendRect: evidence.legendRect, legendIntersection })}`,
+      );
+    });
+  }
+});
 
 test('240x170 dual-axis combo keeps navigator, first window, and tail window outside each other', () => {
   const size = { width: 240, height: 170 };
@@ -1680,8 +3585,11 @@ test('240x170 dual-axis combo keeps navigator, first window, and tail window out
     { startValue: 0, endValue: visibleCount - 1, description: '首窗' },
     { startValue: 18 - visibleCount, endValue: 17, description: '尾窗' },
   ]) {
-    const evidence = collectActualCartesianLabels(option, size, range);
-    assert.equal(evidence.labels.length, visibleCount * 3, `${range.description}必须绘制当前窗口的全部系列标签`);
+    const windowOption = denseComboOption(18, size, undefined, range);
+    const evidence = collectActualCartesianLabels(windowOption, size);
+    const resolvedWindow = windowOption.__dashboardCartesianLabelLayout.window;
+    const resolvedVisibleCount = resolvedWindow.endValue - resolvedWindow.startValue + 1;
+    assert.equal(evidence.labels.length, resolvedVisibleCount * 3, `${range.description}必须绘制当前窗口的全部系列标签`);
     evidence.labels.forEach((label) => {
       assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, `${range.description} ${label.dataIndex} 左越界`);
       assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, `${range.description} ${label.dataIndex} 上越界`);
@@ -1729,6 +3637,7 @@ test('real SVG keeps every visible 84/163 combo label complete, locally bound, a
           `${categoryCount} 类目当前窗口首尾边界的实际 tspan 不得为空`,
         );
       }
+      assertExplicitGuideParity(option, evidence, `${categoryCount} 类目组合图`);
       evidence.labels.forEach((label) => {
         const labelCenterX = label.labelRect.x + label.labelRect.width / 2;
         const markCenterX = label.markRect.x + label.markRect.width / 2;
@@ -1744,14 +3653,16 @@ test('real SVG keeps every visible 84/163 combo label complete, locally bound, a
         assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, `${label.seriesIndex}:${label.dataIndex} 上越界`);
         assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `${label.seriesIndex}:${label.dataIndex} 右越界`);
         assert.equal(label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5, true, `${label.seriesIndex}:${label.dataIndex} 下越界`);
-        assert.equal(
-          Math.abs(labelCenterX - expectedCenterX) <= categorySlotWidth * 0.48 + 0.05,
-          true,
-          `${label.seriesIndex}:${label.dataIndex} 脱离类目: label=${JSON.stringify(label.labelRect)} mark=${JSON.stringify(label.markRect)} slot=${categorySlotWidth} style=${JSON.stringify(label.style)}`,
-        );
+        if (!label.hasGuideLine) {
+          assert.equal(
+            Math.abs(labelCenterX - expectedCenterX) <= categorySlotWidth * 0.48 + 0.05,
+            true,
+            `${label.seriesIndex}:${label.dataIndex} 无引导线标签不得脱离类目: label=${JSON.stringify(label.labelRect)} mark=${JSON.stringify(label.markRect)} slot=${categorySlotWidth} style=${JSON.stringify(label.style)}`,
+          );
+        }
       });
       const overlaps = overlappingLabelPairs(evidence.labels);
-      assert.equal(overlaps.length, 0, `${categoryCount} 类目当前窗口数据标签不得相交: ${JSON.stringify({ size, visibleCount, plotRect: evidence.plotRect, overlaps })}`);
+      assert.equal(overlaps.length, 0, `${categoryCount} 类目当前窗口数据标签不得相交: ${JSON.stringify({ size, visibleCount, plotRect: evidence.plotRect, labels: evidence.labels, overlaps })}`);
       denseNavigatorEvidence.push({
         chartType: 'combo',
         categoryCount,
@@ -1779,8 +3690,8 @@ test('minimum 100x100 dense combo keeps a one-category navigator from first thro
   const initialOverlaps = overlappingLabelPairs(initial.labels);
   assert.equal(initialOverlaps.length, 0, `首窗三系列标签不得相交: ${JSON.stringify({ plot: initial.plotRect, labels: initial.labels, overlaps: initialOverlaps })}`);
 
-  const tailOption = denseComboOption(163, size);
-  const tail = collectActualCartesianLabels(tailOption, size, { startValue: 162, endValue: 162 });
+  const tailOption = denseComboOption(163, size, undefined, { startValue: 162, endValue: 162 });
+  const tail = collectActualCartesianLabels(tailOption, size);
   assert.equal(tail.labels.length, 3, '尾窗必须渲染当前类目的三系列完整标签');
   assert.deepEqual(new Set(tail.labels.map((label) => label.dataIndex)), new Set([162]));
   const tailOverlaps = overlappingLabelPairs(tail.labels);
@@ -1813,15 +3724,14 @@ test('real SVG restores dense combo label fonts when the viewport expands', () =
   assert.equal(overlappingLabelPairs(expanded.labels).length, 0);
 });
 
-test('dense labels preserve the 9px visual floor when the dashboard canvas is scaled', () => {
-  const renderScale = 0.63;
+test('external render scale does not alter dense label typography placement or guide decisions', () => {
   const denseRows = Array.from({ length: 163 }, (_, index) => ({
     category: `类目-${index + 1}`,
     actual: index === 0 ? 0 : 1000 + index * 17,
     target: 1200 + index * 13,
     rate: 0.45 + (index % 53) / 100,
   }));
-  const option = buildAxisChartOption({
+  const buildOption = (renderScale) => buildAxisChartOption({
     config: {
       chartType: 'combo',
       xField: ['category'],
@@ -1836,19 +3746,25 @@ test('dense labels preserve the 9px visual floor when the dashboard canvas is sc
     renderScale,
     size: { width: 560, height: 360 },
   });
-  option.series.forEach((series, seriesIndex) => {
-    const layout = series.labelLayout({
-      seriesIndex,
-      dataIndex: 81,
-      rect: { x: 280, y: 220, width: 3, height: 20 },
-      labelRect: { x: 270, y: 210, width: 28, height: 10 },
-    });
-    assert.equal(
-      layout.fontSize * renderScale >= 9,
-      true,
-      `系列 ${seriesIndex} 缩放后的视觉字号不得低于 9px`,
-    );
+  const size = { width: 560, height: 360 };
+  const evidence = [0.63, 1].map((renderScale) => {
+    const option = buildOption(renderScale);
+    const rendered = collectActualCartesianLabels(option, size);
+    return {
+      optionSignature: JSON.parse(JSON.stringify(option)),
+      labels: rendered.labels.map((label) => ({
+        seriesIndex: label.seriesIndex,
+        dataIndex: label.dataIndex,
+        fontSize: label.fontSize,
+        labelRect: label.labelRect,
+        markRect: label.markRect,
+        hasGuideLine: label.hasGuideLine,
+        guideLinePoints: label.guideLinePoints,
+      })),
+    };
   });
+  assert.deepEqual(evidence[0], evidence[1]);
+  assert.equal(evidence[0].labels.every((label) => label.fontSize >= 11), true);
 });
 
 test('dense SVG labels are deterministic across repeated renders', () => {
@@ -1962,11 +3878,15 @@ test('real SVG resolves mixed positive negative and zero horizontal labels per d
     const placements = placementsBySeries.get(label.seriesIndex) || new Set();
     if (inside) placements.add('inside');
     if (outside) placements.add('outside');
+    if (label.sharedHorizontalPlacement === 'safe-rail') {
+      placements.add('rail');
+      assert.equal(rectInsideCanvas(label.sharedHorizontalRail?.rect || label.labelRect, size), true);
+    }
     placementsBySeries.set(label.seriesIndex, placements);
   }
   for (const [seriesIndex, placements] of placementsBySeries) {
-    assert.equal(placements.has('outside'), true, `series ${seriesIndex} 至少一个 datum 必须位于条外`);
-    assert.equal(placements.has('inside'), true, `series ${seriesIndex} 至少一个 datum 必须位于条内`);
+    assert.equal(placements.has('outside') || placements.has('rail'), true, `series ${seriesIndex} 至少一个 datum 必须位于条外或进入安全 rail`);
+    assert.equal(placements.has('inside') || placements.has('rail'), true, `series ${seriesIndex} 至少一个 datum 必须位于条内或进入安全 rail`);
   }
 });
 
@@ -2025,10 +3945,18 @@ test('100x100 five-series auto and inside labels use capacity-driven non-overlap
         if (label.paintedText.replaceAll('\n', '') !== label.sourceText) {
           failures.push({ type: 'incomplete-label', labelPosition, startValue, label });
         }
-        if (!rectInsideCanvas(label.labelRect, size) || label.fontSize < 9) {
+        const labelBoundsValid = label.sharedHorizontalPlacement === 'safe-rail'
+          ? rectInsideCanvas(label.sharedHorizontalRail?.rect || label.labelRect, size)
+          : rectInsideCanvas(label.labelRect, size);
+        if (!labelBoundsValid || label.fontSize < 9) {
           failures.push({ type: 'invalid-label-bounds', labelPosition, startValue, label });
         }
-        const sliderIntersection = rectIntersection(label.labelRect, evidence.navigatorRect);
+        const sliderIntersection = rectIntersection(
+          label.sharedHorizontalPlacement === 'safe-rail'
+            ? (label.sharedHorizontalRail?.rect || label.labelRect)
+            : label.labelRect,
+          evidence.navigatorRect,
+        );
         if (sliderIntersection.width > 0.5 && sliderIntersection.height > 0.5) {
           failures.push({ type: 'label-overlaps-slider', labelPosition, startValue, label, sliderIntersection });
         }
@@ -2491,14 +4419,24 @@ test('100x100 zero bar keeps a 57-character label inside the real safe plot', ()
   assert.equal(label.paintedText.replaceAll('\n', ''), longLabel, '57 个字符必须通过无损换行完整绘制');
   assert.equal(label.fontSize >= 11, true, '真实 tspan 不得低于 11px');
   assert.equal(Object.values(label.labelRect).every(Number.isFinite), true, '真实 tspan bbox 必须有限');
-  assert.equal(rectInsideCanvas(label.labelRect, size), true, `真实 tspan 不得越过画布: ${JSON.stringify(label)}`);
+  assert.equal(label.sharedHorizontalPlacement, 'safe-rail', '超长零值标签必须进入可操作的安全标签带');
+  const railRect = label.sharedHorizontalRail?.rect;
+  assert.equal(rectInsideCanvas(railRect, size), true, `安全标签带不得越过画布: ${JSON.stringify(label)}`);
+  assert.equal(label.sharedHorizontalRail?.scrollX, true, '超长内容必须可以横向滚动读取');
+  assert.equal(label.sharedHorizontalRail?.contentWidth, label.labelRect.width, '标签带必须保留完整内容宽度');
+  assert.equal(railRect.width >= Math.min(44, evidence.plotRect.width), true, '标签带必须保留可阅读、可操作的可见宽度');
   assert.equal(
-    label.labelRect.x >= evidence.plotRect.x - 0.5
-      && label.labelRect.y >= evidence.plotRect.y - 0.5
-      && label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5
-      && label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5,
+    rectIntersection(label.labelRect, railRect).width >= Math.min(44, label.labelRect.width),
     true,
-    `真实 tspan 必须位于 safe plot: ${JSON.stringify({ plotRect: evidence.plotRect, label })}`,
+    `标签进入滚动区域后仍必须有可阅读的实际交集: ${JSON.stringify({ railRect, label: label.labelRect })}`,
+  );
+  assert.equal(
+    railRect.x >= evidence.plotRect.x - 0.5
+      && railRect.y >= evidence.plotRect.y - 0.5
+      && railRect.x + railRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5
+      && railRect.y + railRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5,
+    true,
+    `安全标签带必须位于 safe plot: ${JSON.stringify({ plotRect: evidence.plotRect, railRect })}`,
   );
   assert.equal(overlappingLabelPairs(evidence.labels).length, 0, '单一长标签不得产生重叠块');
 });
@@ -2628,13 +4566,20 @@ test('real SVG keeps every visible 163 horizontal-bar label inside the plot incl
   evidence.labels.forEach((label) => {
     assert.notEqual(label.paintedText.trim(), '');
     assert.equal(label.fontSize >= 9, true);
-    assert.equal(label.labelRect.x >= evidence.plotRect.x - 0.5, true, `${label.dataIndex} 左越界`);
-    assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true, `${label.dataIndex} 上越界`);
-    assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `${label.dataIndex} 右越界`);
-    assert.equal(label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5, true, `${label.dataIndex} 下越界`);
-    const labelCenterY = label.labelRect.y + label.labelRect.height / 2;
-    const markCenterY = label.markRect.y + label.markRect.height / 2;
-    assert.equal(Math.abs(labelCenterY - markCenterY) <= categorySlotHeight * 0.48 + 0.5, true, `${label.dataIndex} 标签必须绑定当前可见类目`);
+    const visibleRect = label.sharedHorizontalPlacement === 'safe-rail'
+      ? (label.sharedHorizontalRail?.rect || label.labelRect)
+      : label.labelRect;
+    assert.equal(visibleRect.x >= evidence.plotRect.x - 0.5, true, `${label.dataIndex} 左越界`);
+    assert.equal(visibleRect.y >= evidence.plotRect.y - 0.5, true, `${label.dataIndex} 上越界`);
+    assert.equal(visibleRect.x + visibleRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `${label.dataIndex} 右越界`);
+    assert.equal(visibleRect.y + visibleRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5, true, `${label.dataIndex} 下越界`);
+    if (label.sharedHorizontalPlacement === 'safe-rail') {
+      assert.equal(rectInsideCanvas(label.sharedHorizontalRail?.rect || label.labelRect, size), true, `${label.dataIndex} rail 必须在画布内`);
+    } else {
+      const labelCenterY = label.labelRect.y + label.labelRect.height / 2;
+      const markCenterY = label.markRect.y + label.markRect.height / 2;
+      assert.equal(Math.abs(labelCenterY - markCenterY) <= categorySlotHeight * 0.48 + 0.5, true, `${label.dataIndex} 标签必须绑定当前可见类目`);
+    }
   });
   const overlaps = overlappingLabelPairs(evidence.labels);
   assert.equal(overlaps.length, 0, `横条当前窗口数据标签不得相交: ${JSON.stringify(overlaps)}`);
@@ -2699,6 +4644,10 @@ test('filtered horizontal-bar windows keep positive, negative, and zero labels b
       const rawValue = sourceRows[label.dataIndex].value;
       const labelCenter = label.labelRect.x + label.labelRect.width / 2;
       const barCenter = label.markRect.x + label.markRect.width / 2;
+      if (label.sharedHorizontalPlacement === 'safe-rail') {
+        assert.equal(rectInsideCanvas(label.sharedHorizontalRail?.rect || label.labelRect, size), true, `${range.name}${label.dataIndex} rail 必须在画布内`);
+        return;
+      }
       if (rawValue > 0) {
         assert.equal(
           labelCenter > barCenter,
@@ -2778,7 +4727,7 @@ test('three same-type series use three distinct deterministic lanes', () => {
   }
 });
 
-test('real SVG keeps three same-type labels in distinct lanes at top and bottom boundaries', () => {
+test('real SVG only separates three same-type boundary labels when their bboxes would overlap', () => {
   const size = { width: 220, height: 160 };
   for (const chartType of ['bar', 'line']) {
     for (const value of [0, 100]) {
@@ -2796,8 +4745,11 @@ test('real SVG keeps three same-type labels in distinct lanes at top and bottom 
       option.yAxis.max = 100;
       const evidence = collectActualCartesianLabels(option, size);
       assert.equal(evidence.labels.length, 3, `${chartType} value=${value} 必须渲染三条标签`);
-      const centerYs = evidence.labels.map((label) => Math.round((label.labelRect.y + label.labelRect.height / 2) * 100) / 100);
-      assert.equal(new Set(centerYs).size, 3, `${chartType} value=${value} 三条真实标签 lane 必须独立: ${centerYs.join(',')}`);
+      assert.equal(
+        overlappingLabelPairs(evidence.labels).length,
+        0,
+        `${chartType} value=${value} 三条真实标签不得发生 bbox 重叠`,
+      );
       evidence.labels.forEach((label) => {
         assert.equal(label.labelRect.y >= evidence.plotRect.y - 0.5, true);
         assert.equal(label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5, true);
@@ -2949,8 +4901,13 @@ test('dense combo keeps every visible label in its data-point neighborhood', () 
     true,
     '每个笛卡尔系列都必须向运行时暴露格式化标签尺寸预算',
   );
-  option.series.forEach((series, seriesIndex) => {
-    for (let dataIndex = 0; dataIndex < 7; dataIndex += 1) {
+  const sharedPlacements = option.__dashboardCartesianLabelLayout.placements;
+  sharedPlacements.forEach((sharedPlacement) => {
+    const match = /^s(\d+):d(\d+)$/.exec(sharedPlacement.id);
+    assert.ok(match);
+    const seriesIndex = Number(match[1]);
+    const dataIndex = Number(match[2]);
+    const series = option.series[seriesIndex];
       const anchorX = 86 + dataIndex * 25;
       const labelRect = { x: anchorX - 26, y: 40, width: 52, height: 14 };
       const layout = series.labelLayout({
@@ -2966,19 +4923,17 @@ test('dense combo keeps every visible label in its data-point neighborhood', () 
         ...bounds,
         fontSize: layout.fontSize,
         anchorX,
+        sharedPlacement,
       });
-    }
   });
   placements.forEach((label) => {
     assert.equal(label.x >= 0 && label.y >= 0, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得越过左上边界`);
     assert.equal(label.x + label.width <= 358 && label.y + label.height <= 102, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得越过右下边界`);
     assert.equal(label.fontSize >= 9, true, `标签 ${label.seriesIndex}:${label.dataIndex} 不得低于 9px`);
-    assert.equal(
-      Math.abs(label.centerX - label.anchorX)
-        <= ((358 - option.grid.left - option.grid.right) / 7) * 0.48 + 1e-6,
-      true,
-      `标签 ${label.seriesIndex}:${label.dataIndex} 不得离开所属类目邻域`,
-    );
+    assert.equal(Math.abs(label.x - label.sharedPlacement.bounds.x) <= 1e-6, true);
+    assert.equal(Math.abs(label.y - label.sharedPlacement.bounds.y) <= 1e-6, true);
+    assert.equal(Math.abs(label.width - label.sharedPlacement.bounds.width) <= 1e-6, true);
+    assert.equal(Math.abs(label.height - label.sharedPlacement.bounds.height) <= 1e-6, true);
   });
 });
 
@@ -3097,6 +5052,89 @@ test('repeated layout callbacks are deterministic without global assignment stat
   assert.deepEqual(secondLayout({ ...sharedParams, seriesIndex: 1 }), repeatedSecond);
   assert.equal(first.hideOverlap, false);
   assert.equal(repeatedSecond.hideOverlap, false);
+});
+
+test('duplicate rendered label text keeps the tail-window source index instead of falling back to the visible slot', () => {
+  const placementIndexes = [];
+  const makePlacement = (dataIndex) => {
+    placementIndexes.push(dataIndex);
+    return {
+      placement: 'outside-end',
+      x: 64,
+      y: 20,
+      align: 'left',
+      verticalAlign: 'middle',
+    };
+  };
+  const solver = createCartesianLabelLayoutSolver({
+    width: 100,
+    height: 40,
+    categoryCount: 1,
+    seriesCount: 2,
+    estimatedLabelWidth: 24,
+    estimatedLabelHeight: 12,
+    fontSize: 12,
+    minimumFontSize: 9,
+  });
+  const params = {
+    dataIndex: 0,
+    rect: { x: 20, y: 14, width: 30, height: 12 },
+    labelRect: { x: 52, y: 14, width: 24, height: 12 },
+  };
+
+  solver.layoutForSeries({
+    seriesIndex: 0,
+    type: 'bar',
+    orientation: 'horizontal',
+    labelTexts: ['唯一0', '唯一1', '唯一2', '唯一3', '尾窗唯一'],
+    horizontalPlacement: makePlacement,
+  })({ ...params, seriesIndex: 0, text: '尾窗唯一' });
+  solver.layoutForSeries({
+    seriesIndex: 1,
+    type: 'bar',
+    orientation: 'horizontal',
+    labelTexts: ['重复', '中间1', '中间2', '中间3', '重复'],
+    horizontalPlacement: makePlacement,
+  })({ ...params, seriesIndex: 1, text: '重复' });
+
+  assert.deepEqual(
+    placementIndexes,
+    [4, 4],
+    '同一可见 slot 的重复格式化文本必须复用已确认的 raw/source index，而不是退回首行',
+  );
+
+  const explicitIndexes = [];
+  createCartesianLabelLayoutSolver({
+    width: 100,
+    height: 40,
+    categoryCount: 1,
+    seriesCount: 1,
+    estimatedLabelWidth: 24,
+    estimatedLabelHeight: 12,
+    fontSize: 12,
+    minimumFontSize: 9,
+  }).layoutForSeries({
+    seriesIndex: 0,
+    type: 'bar',
+    orientation: 'horizontal',
+    labelTexts: ['重复', '中间1', '中间2', '中间3', '重复'],
+    horizontalPlacement: (dataIndex) => {
+      explicitIndexes.push(dataIndex);
+      return {
+        placement: 'outside-end',
+        x: 64,
+        y: 20,
+        align: 'left',
+        verticalAlign: 'middle',
+      };
+    },
+  })({ ...params, seriesIndex: 0, sourceDataIndex: 4, text: '重复' });
+
+  assert.deepEqual(
+    explicitIndexes,
+    [4],
+    'ECharts context 或运行时传入的显式 raw/source index 必须优先于格式化文本猜测',
+  );
 });
 
 test('a wider observed label is clamped locally without changing prior callbacks', () => {
@@ -3233,6 +5271,63 @@ test('a boundary mark remains locally bound even when 163 category slots are sub
   assert.equal(layout.fontSize >= 9, true);
 });
 
+test('separate vertical labels stay at their measured positions without density-driven guides', () => {
+  const centers = [[20], [50], [80]];
+  const solver = createCartesianLabelLayoutSolver({
+    width: 180,
+    height: 100,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 24,
+    estimatedLabelHeight: 10,
+    fontSize: 12,
+    minimumFontSize: 9,
+    allSeriesValues: [[10], [20], [30]],
+    allSeriesLabelCenterXs: [[90], [90], [90]],
+    allSeriesLabelCenters: centers,
+    allSeriesAxisIndexes: [0, 0, 0],
+  });
+  const layout = solver.layoutForSeries({
+    seriesIndex: 2,
+    type: 'line',
+    values: [30],
+  })({
+    seriesIndex: 2,
+    dataIndex: 0,
+    rect: { x: 88, y: 80, width: 4, height: 4 },
+    labelRect: { x: 78, y: 75, width: 24, height: 10 },
+  });
+
+  assert.equal(layout.y, 80, 'series index and compact size must not move a non-colliding label');
+  assert.equal(layout.labelLinePoints, undefined, 'a non-colliding label must not receive a guide');
+});
+
+test('a label outside a prior collision cluster remains at its measured position', () => {
+  const solver = createCartesianLabelLayoutSolver({
+    width: 180,
+    height: 60,
+    categoryCount: 1,
+    seriesCount: 3,
+    estimatedLabelWidth: 24,
+    estimatedLabelHeight: 10,
+    fontSize: 10,
+    minimumFontSize: 9,
+    allSeriesValues: [[10], [20], [30]],
+    allSeriesLabelCenterXs: [[90], [90], [90]],
+    allSeriesLabelCenters: [[10], [15], [30]],
+    allSeriesAxisIndexes: [0, 0, 0],
+  });
+  const layout = solver.layoutForSeries({ seriesIndex: 2, type: 'line', values: [30] })({
+    seriesIndex: 2,
+    dataIndex: 0,
+    rect: { x: 88, y: 36, width: 4, height: 4 },
+    labelRect: { x: 78, y: 25, width: 24, height: 10 },
+  });
+
+  assert.equal(layout.y, 30, 'a separate current label must not inherit movement from a prior-only collision');
+  assert.equal(layout.labelLinePoints, undefined);
+});
+
 test('ECharts keeps non-empty minimum 100x100 labels in bounds while preserving complete source values', () => {
   const option = buildAxisChartOption({
     config: {
@@ -3258,7 +5353,13 @@ test('ECharts keeps non-empty minimum 100x100 labels in bounds while preserving 
     assert.equal(label.labelRect.x + label.labelRect.width <= evidence.plotRect.x + evidence.plotRect.width + 0.5, true, `实际标签不得越过右边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
     assert.equal(label.labelRect.y + label.labelRect.height <= evidence.plotRect.y + evidence.plotRect.height + 0.5, true, `实际标签不得越过下边界: ${JSON.stringify({ plot: evidence.plotRect, label })}`);
   });
-  option.series.forEach((series) => assert.equal(typeof series.data[0], 'number', '标签布局不得替换原始 series data'));
+  option.series.forEach((series) => {
+    const datum = series.data[0];
+    const value = datum && typeof datum === 'object' && !Array.isArray(datum)
+      ? datum.value
+      : datum;
+    assert.equal(typeof value, 'number', '标签布局可使用 ECharts datum 配置预备 guide，但不得改变原始数值语义');
+  });
   assert.match(
     option.tooltip.formatter(option.series.map((series, seriesIndex) => ({
       axisValueLabel: rows[0].month,
@@ -3424,33 +5525,31 @@ function horizontalBarOption(showXAxisLabels) {
 
 test('presentation preserves upstream horizontal bar label layout without offset lanes', () => {
   const option = horizontalBarOption();
-  const layout = option.series[0].labelLayout({ dataIndex: 0 });
-  assert.equal(option.series[0].label.show, true);
+  assert.equal(option.series[0].label.show, false);
   assert.equal(option.series[0].label.position, 'auto');
-  assert.equal(layout.hideOverlap, false);
-  assert.equal(layout.dx, 0);
-  assert.equal(layout.dy, 0);
+  assert.equal(option.series[0].__dashboardSharedHorizontalBarLabels, true);
+  assert.equal(option.series[0].__dashboardHorizontalBarLabelTexts.length, option.series[0].data.length);
   assert.notEqual(option.series[0].labelLine?.show, true);
 
   const presented = applyPortalChartPresentation(option, {
     mode: 'presentation',
   });
-  assert.equal(presented.series[0].labelLayout, option.series[0].labelLayout);
-  const presentedLayout = presented.series[0].labelLayout({ dataIndex: 0 });
-  assert.equal(presentedLayout.dx, 0);
-  assert.equal(presentedLayout.dy, 0);
-  assert.equal(presentedLayout.labelLinePoints, undefined);
+  assert.equal(presented.series[0].__dashboardSharedHorizontalBarLabels, true);
+  assert.deepEqual(
+    presented.series[0].__dashboardHorizontalBarLabelTexts,
+    option.series[0].__dashboardHorizontalBarLabelTexts,
+  );
   assert.notEqual(presented.series[0].labelLine?.show, true);
 });
 
 test('horizontal bars keep the value axis labels visible when legacy config requests hiding', () => {
   const visible = horizontalBarOption();
   const hiddenAxis = horizontalBarOption(false);
-  assert.equal(visible.series[0].label.show, true);
+  assert.equal(visible.series[0].__dashboardSharedHorizontalBarLabels, true);
   assert.equal(visible.xAxis.axisLabel.show, true);
   assert.equal(visible.xAxis.axisLabel.hideOverlap, true, '横条图数值轴应避让冲突刻度，但不能关闭轴标签');
   assert.equal(hiddenAxis.xAxis.axisLabel.show, true);
-  assert.equal(hiddenAxis.series[0].label.show, true);
+  assert.equal(hiddenAxis.series[0].__dashboardSharedHorizontalBarLabels, true);
 });
 
 test('horizontal value-axis endpoint labels stay inside the chart without enlarging the plot margin', () => {

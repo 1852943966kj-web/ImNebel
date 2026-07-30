@@ -4,7 +4,7 @@ import type {
   DashboardVisualOverrides,
 } from "./dashboard-theme.js";
 import { barVisualOverridesFromViewConfig } from "./chart-bar-visual.js";
-import type { ChartSpec, ChartVisualSpec, QueryPlan } from "./chart-runtime.js";
+import type { ChartSpec, ChartVisualSpec, QueryPlan, QuerySort } from "./chart-runtime.js";
 
 export type RevisionString = string;
 
@@ -235,7 +235,258 @@ export type FrozenComponentQueryPlan = {
   flowSnapshot: unknown;
   requiredFields: string[];
   analysisFilters: AnalysisFilter[];
+  orderBy?: QuerySort[];
   sort?: { field: string; direction?: "asc" | "desc" | string };
+};
+
+export type DashboardFilterControlType = "select" | "checkbox" | "input" | "dateRange";
+
+export type DashboardFilterOption = {
+  label: string;
+  value: unknown;
+};
+
+export type DashboardFilterFieldOptionSource = {
+  mode: "field";
+  sourceType: "analysis" | "dataset";
+  sourceId: string;
+  sourceTableName?: string;
+  analysisStepId?: string;
+  inputNodeId?: string;
+  field: string;
+};
+
+export type DashboardFilterStaticOptionSource = {
+  mode: "static";
+  options: DashboardFilterOption[];
+};
+
+export type DashboardFilterOptionSource =
+  | DashboardFilterFieldOptionSource
+  | DashboardFilterStaticOptionSource;
+
+export type DashboardFilterTargetMapping = {
+  componentId: string;
+  field: string;
+  sourceType?: "analysis" | "dataset";
+  sourceId?: string;
+  sourceTableName?: string;
+  status?: "ok" | "missing";
+};
+
+export type DashboardFilterConfigContract = {
+  filterType: DashboardFilterControlType;
+  optionSource: DashboardFilterOptionSource;
+  targetMappings: DashboardFilterTargetMapping[];
+  [key: string]: unknown;
+};
+
+type DashboardFilterConfigInput = Record<string, unknown> & {
+  filterType?: unknown;
+  field?: unknown;
+  datasetId?: unknown;
+  analysisTableId?: unknown;
+  sourceType?: unknown;
+  sourceId?: unknown;
+  sourceTableName?: unknown;
+  analysisStepId?: unknown;
+  inputNodeId?: unknown;
+  options?: unknown;
+  optionSource?: unknown;
+  targetMappings?: unknown;
+};
+
+function filterText(value: unknown): string {
+  return String(value ?? "").trim();
+}
+
+function shouldKeepFilterSourceTableName(
+  sourceType: "analysis" | "dataset",
+  analysisStepId: string,
+  inputNodeId: string,
+): boolean {
+  return sourceType !== "analysis" || (!analysisStepId && !inputNodeId);
+}
+
+function normalizeDashboardFilterOptions(value: unknown): DashboardFilterOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const option = item as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(option, "value")) return [];
+    const normalizedValue = typeof option.value === "string" ? option.value.trim() : option.value;
+    if (normalizedValue === undefined || normalizedValue === "") return [];
+    const label = filterText(option.label) || filterText(normalizedValue);
+    if (!label) return [];
+    return [{ label, value: normalizedValue }];
+  });
+}
+
+export function normalizeDashboardFilterTargetMappings(value: unknown): DashboardFilterTargetMapping[] {
+  if (!Array.isArray(value)) return [];
+  const mappings = new Map<string, DashboardFilterTargetMapping>();
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const source = item as Record<string, unknown>;
+    const componentId = filterText(source.componentId);
+    if (!componentId || mappings.has(componentId)) continue;
+    const sourceType = source.sourceType === "analysis" || source.sourceType === "dataset"
+      ? source.sourceType
+      : undefined;
+    const sourceId = filterText(source.sourceId);
+    const sourceTableName = filterText(source.sourceTableName);
+    mappings.set(componentId, {
+      componentId,
+      field: filterText(source.field),
+      ...(sourceType ? { sourceType } : {}),
+      ...(sourceId ? { sourceId } : {}),
+      ...(sourceTableName ? { sourceTableName } : {}),
+      ...(source.status === "missing" ? { status: "missing" as const } : { status: "ok" as const }),
+    });
+  }
+  return [...mappings.values()];
+}
+
+function legacyFilterSource(config: DashboardFilterConfigInput): {
+  sourceType: "analysis" | "dataset";
+  sourceId: string;
+  sourceTableName?: string;
+} {
+  const mappings = normalizeDashboardFilterTargetMappings(config.targetMappings)
+    .filter((mapping) => mapping.sourceType && mapping.sourceId);
+  const uniqueSources = new Map<string, DashboardFilterTargetMapping>();
+  for (const mapping of mappings) {
+    uniqueSources.set(
+      `${mapping.sourceType}:${mapping.sourceId}:${mapping.sourceTableName ?? ""}`,
+      mapping,
+    );
+  }
+  const inferred = uniqueSources.size === 1 ? [...uniqueSources.values()][0] : undefined;
+  const analysisTableId = filterText(config.analysisTableId);
+  const datasetId = filterText(config.datasetId);
+  const explicitType = config.sourceType === "analysis" || config.sourceType === "dataset"
+    ? config.sourceType
+    : undefined;
+  if (inferred) {
+    return {
+      sourceType: inferred.sourceType!,
+      sourceId: inferred.sourceId!,
+      ...(inferred.sourceTableName ? { sourceTableName: inferred.sourceTableName } : {}),
+    };
+  }
+  if (uniqueSources.size > 1) {
+    const sourceTypes = new Set([...uniqueSources.values()].map((mapping) => mapping.sourceType));
+    const consensusType = sourceTypes.size === 1
+      ? [...sourceTypes][0]
+      : explicitType;
+    return {
+      sourceType: consensusType === "analysis" ? "analysis" : "dataset",
+      sourceId: "",
+    };
+  }
+  const sourceType = explicitType
+    ?? (analysisTableId ? "analysis" : datasetId ? "dataset" : "dataset");
+  const sourceId = filterText(config.sourceId) || analysisTableId || datasetId || "";
+  const sourceTableName = filterText(config.sourceTableName);
+  return {
+    sourceType,
+    sourceId,
+    ...(sourceTableName ? { sourceTableName } : {}),
+  };
+}
+
+export function normalizeDashboardFilterOptionSource(
+  input: DashboardFilterConfigInput = {},
+): DashboardFilterOptionSource {
+  const raw = input.optionSource && typeof input.optionSource === "object" && !Array.isArray(input.optionSource)
+    ? input.optionSource as Record<string, unknown>
+    : null;
+  if (raw?.mode === "field") {
+    const sourceType = raw.sourceType === "analysis" || raw.sourceType === "dataset"
+      ? raw.sourceType
+      : filterText(raw.analysisStepId) || filterText(input.analysisTableId)
+        ? "analysis"
+        : "dataset";
+    const sourceTableName = filterText(raw.sourceTableName);
+    const analysisStepId = filterText(raw.analysisStepId);
+    const inputNodeId = filterText(raw.inputNodeId);
+    return {
+      mode: "field",
+      sourceType,
+      sourceId: filterText(raw.sourceId),
+      ...(sourceTableName && shouldKeepFilterSourceTableName(sourceType, analysisStepId, inputNodeId) ? { sourceTableName } : {}),
+      ...(analysisStepId ? { analysisStepId } : {}),
+      ...(inputNodeId ? { inputNodeId } : {}),
+      field: filterText(raw.field),
+    };
+  }
+  if (raw?.mode === "static") {
+    return { mode: "static", options: normalizeDashboardFilterOptions(raw.options) };
+  }
+
+  const field = filterText(input.field);
+  if (field) {
+    const source = legacyFilterSource(input);
+    const analysisStepId = filterText(input.analysisStepId);
+    const inputNodeId = filterText(input.inputNodeId);
+    const { sourceTableName, ...sourceWithoutTable } = source;
+    const normalizedSource = sourceTableName && shouldKeepFilterSourceTableName(source.sourceType, analysisStepId, inputNodeId)
+      ? source
+      : sourceWithoutTable;
+    return {
+      mode: "field",
+      ...normalizedSource,
+      ...(analysisStepId ? { analysisStepId } : {}),
+      ...(inputNodeId ? { inputNodeId } : {}),
+      field,
+    };
+  }
+  return { mode: "static", options: normalizeDashboardFilterOptions(input.options) };
+}
+
+export function canonicalDashboardFilterConfig(
+  input: DashboardFilterConfigInput = {},
+): DashboardFilterConfigContract {
+  const controlTypes = new Set<DashboardFilterControlType>(["select", "checkbox", "input", "dateRange"]);
+  const filterType = controlTypes.has(input.filterType as DashboardFilterControlType)
+    ? input.filterType as DashboardFilterControlType
+    : "select";
+  const {
+    field: _field,
+    datasetId: _datasetId,
+    analysisTableId: _analysisTableId,
+    sourceType: _sourceType,
+    sourceId: _sourceId,
+    sourceTableName: _sourceTableName,
+    analysisStepId: _analysisStepId,
+    inputNodeId: _inputNodeId,
+    options: _options,
+    fieldMapping: _fieldMapping,
+    linkageTargets: _linkageTargets,
+    optionSource: _optionSource,
+    targetMappings: _targetMappings,
+    ...rest
+  } = input;
+  return {
+    ...rest,
+    filterType,
+    optionSource: normalizeDashboardFilterOptionSource(input),
+    targetMappings: normalizeDashboardFilterTargetMappings(input.targetMappings)
+      .sort((left, right) => left.componentId.localeCompare(right.componentId)),
+  };
+}
+
+export type FrozenFilterOptionQueryPlan = {
+  filterId: string;
+  sourceType: "analysis" | "dataset";
+  sourceId: string;
+  datasetId?: string;
+  sourceTableName?: string;
+  analysisStepId?: string;
+  inputNodeId?: string;
+  field: string;
+  flowSnapshot?: unknown;
+  sourceRevision: RevisionString;
 };
 
 export type DashboardLayoutMode = "commandScreen" | "business";
@@ -311,6 +562,7 @@ export type DashboardPublishBundle = {
   resolvedDefinitions: Record<string, AnalysisChartDefinition>;
   resolutionSnapshots: Record<string, unknown>;
   queryPlans: Record<string, FrozenComponentQueryPlan>;
+  filterOptionPlans: Record<string, FrozenFilterOptionQueryPlan>;
   analysisRevisions: Record<string, RevisionString>;
   dataRevision: RevisionString;
   permissionRevision: RevisionString;
@@ -336,6 +588,12 @@ type ChartDefinitionInput = {
 
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
+}
+
+function normalizeSortDirection(value: unknown): "" | "asc" | "desc" {
+  const text = asString(value).trim().toLowerCase();
+  if (text === "asc" || text === "desc") return text;
+  return "";
 }
 
 function asStringArray(value: unknown): string[] {
@@ -985,6 +1243,11 @@ export function normalizeAnalysisChartDefinition(
     roles.measures,
     chartType === "metricCard" ? roleCurrentValue : undefined,
   );
+  const rawSortDirection = Object.prototype.hasOwnProperty.call(config, "sortOrder")
+    ? config.sortOrder
+    : config.sortDirection;
+  const sortDirection = normalizeSortDirection(rawSortDirection);
+  const sortField = sortDirection ? asString(config.sortField) : "";
   const definition = {
     analysisTableId: asString(input.analysisTableId),
     analysisStepId: asString(input.analysisStepId, asString(step.nodeId)),
@@ -1000,8 +1263,8 @@ export function normalizeAnalysisChartDefinition(
     metricItems,
     metricCardLayout: asString(config.metricCardLayout, "hero-support-1"),
     bubbleSizeField: asString(config.bubbleSizeField),
-    sortField: asString(config.sortField),
-    sortDirection: asString(config.sortDirection),
+    sortField,
+    sortDirection,
     analysisFilters: asFilters(config.filters ?? config.analysisFilters),
     analysisVisualDefaults: analysisVisualDefaults(config),
     sourceRevision: asString(input.sourceRevision, "0"),

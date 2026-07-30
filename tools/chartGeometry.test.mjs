@@ -25,13 +25,165 @@ try {
     CHART_FONT_FAMILY,
     measureCategoryMetrics,
     resolveBarGroupGeometry,
+    resolveCategoryAxisLayout,
     resolveChartGeometry,
   } = geometryModule;
+
+  const typographyOutfile = resolve(outdir, 'chartTypography.mjs');
+  await build({
+    entryPoints: [resolve('apps/shared/chartTypography.ts')],
+    outfile: typographyOutfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+  });
+  const { resolveChartEditorReadability, resolveChartTypography } = await import(`${pathToFileURL(typographyOutfile).href}?v=${Date.now()}`);
+  assert.deepEqual(resolveChartTypography({ width: 200, height: 150 }), {
+    family: CHART_FONT_FAMILY,
+    title: 12,
+    axis: 11,
+    dataLabel: 11,
+    legend: 11,
+    annotation: 11,
+    minimumVisual: 11,
+  });
+  assert.deepEqual(
+    resolveChartTypography({ width: 200, height: 150, density: 'normal' }),
+    resolveChartTypography({ width: 200, height: 150 }),
+    '通用 normal 密度提示不得覆盖真实组件尺寸推导出的 compact 字号档位',
+  );
+  assert.deepEqual(
+    resolveChartTypography({ width: 720, height: 360, density: 'normal' }),
+    resolveChartTypography({ width: 720, height: 360 }),
+    '通用 normal 密度提示不得把大组件锁死在中等字号档位',
+  );
+  assert.deepEqual(resolveChartTypography({ width: 360, height: 240 }), {
+    family: CHART_FONT_FAMILY,
+    title: 13,
+    axis: 12,
+    dataLabel: 12,
+    legend: 12,
+    annotation: 12,
+    minimumVisual: 11,
+  });
+  assert.deepEqual(resolveChartTypography({ width: 720, height: 360 }), {
+    family: CHART_FONT_FAMILY,
+    title: 14,
+    axis: 12,
+    dataLabel: 12,
+    legend: 12,
+    annotation: 12,
+    minimumVisual: 11,
+  });
+  assert.deepEqual(resolveChartEditorReadability({
+    width: 360,
+    height: 240,
+    editorViewportScale: 0.65,
+  }), {
+    logicalMinimumFontSize: 11,
+    screenMinimumFontSize: 7.15,
+    requiresActualSizeInspection: true,
+  });
+  assert.equal(resolveChartEditorReadability({
+    width: 360,
+    height: 240,
+    editorViewportScale: 1,
+  }).requiresActualSizeInspection, false);
+
+  for (const [size, expected] of [
+    [{ width: 200, height: 150 }, { axis: 11, dataLabel: 11, title: 12 }],
+    [{ width: 360, height: 240 }, { axis: 12, dataLabel: 12, title: 13 }],
+    [{ width: 720, height: 360 }, { axis: 12, dataLabel: 12, title: 14 }],
+  ]) {
+    const geometry = resolveChartGeometry({
+      chartType: 'bar',
+      logicalSize: size,
+      categories: ['一月'],
+      totalSeriesCount: 1,
+      barSeriesCount: 1,
+    });
+    assert.equal(geometry.strategy.text.axisFontSize, expected.axis);
+    assert.equal(geometry.strategy.text.labelFontSize, expected.dataLabel);
+    assert.equal(geometry.strategy.text.titleFontSize, expected.title);
+  }
+
+  const roomyCategoryAxis = resolveCategoryAxisLayout({
+    plotLength: 740,
+    categoryCount: 8,
+    fontSize: 11,
+    measuredWidths: Array(8).fill(66),
+    minimumMarkSpan: 8,
+  });
+  assert.equal(roomyCategoryAxis.rotation, 0);
+
+  const denseCategoryAxis = resolveCategoryAxisLayout({
+    plotLength: 740,
+    categoryCount: 60,
+    fontSize: 11,
+    measuredWidths: Array(60).fill(66),
+    minimumMarkSpan: 8,
+  });
+  assert.equal(denseCategoryAxis.rotation, 90);
+  assert.equal(denseCategoryAxis.navigatorRequired, false);
+
+  const diagonalShortCategoryAxis = resolveCategoryAxisLayout({
+    plotLength: 200,
+    categoryCount: 10,
+    fontSize: 11,
+    measuredWidths: Array(10).fill(15),
+    minimumMarkSpan: 8,
+    availableCrossSpan: 40,
+  });
+  assert.equal(diagonalShortCategoryAxis.rotation, 45);
+  assert.equal(diagonalShortCategoryAxis.navigatorRequired, false);
+
+  const diagonalLongCategoryAxis = resolveCategoryAxisLayout({
+    plotLength: 200,
+    categoryCount: 10,
+    fontSize: 11,
+    measuredWidths: Array(10).fill(110),
+    minimumMarkSpan: 8,
+    availableCrossSpan: 40,
+  });
+  assert.equal(diagonalLongCategoryAxis.rotation, 0);
+  assert.equal(diagonalLongCategoryAxis.navigatorRequired, true);
+  assert.ok(diagonalLongCategoryAxis.visibleCount < diagonalShortCategoryAxis.visibleCount);
+
+  const cappedVerticalLongCategoryAxis = resolveCategoryAxisLayout({
+    plotLength: 250,
+    categoryCount: 10,
+    fontSize: 11,
+    measuredWidths: Array(10).fill(121),
+    minimumMarkSpan: 8,
+    availableCrossSpan: 90,
+  });
+  assert.equal(
+    cappedVerticalLongCategoryAxis.rotation,
+    0,
+    '90 degree labels must not pretend the full text fits by capping its real cross-axis span',
+  );
+  assert.equal(
+    cappedVerticalLongCategoryAxis.navigatorRequired,
+    true,
+    'full category identity must use a navigator when neither diagonal nor vertical text fits the cross axis',
+  );
+
+  const overflowCategoryAxis = resolveCategoryAxisLayout({
+    plotLength: 740,
+    categoryCount: 163,
+    fontSize: 11,
+    measuredWidths: Array(163).fill(66),
+    minimumMarkSpan: 8,
+  });
+  assert.equal(overflowCategoryAxis.rotation, 90);
+  assert.equal(overflowCategoryAxis.navigatorRequired, true);
+  assert.ok(overflowCategoryAxis.visibleCount > 60);
+  assert.ok(overflowCategoryAxis.visibleCount < 163);
 
   const twoPhaseFixture = {
     chartType: 'horizontalBar',
     logicalSize: { width: 360, height: 220 },
-    renderScale: 1,
     categories: ['首窗', '尾窗'],
     totalSeriesCount: 1,
     barSeriesCount: 1,
@@ -97,7 +249,6 @@ try {
     module.resolveChartGeometry({
       chartType: 'bar',
       logicalSize: { width: 400, height: 240 },
-      renderScale: 1,
       categories: [text],
       totalSeriesCount: 1,
       barSeriesCount: 1,
@@ -140,7 +291,6 @@ try {
   const denseColumn = resolveChartGeometry({
     chartType: 'bar',
     logicalSize: { width: 560, height: 360 },
-    renderScale: 1,
     categories: denseCategories,
     totalSeriesCount: 3,
     barSeriesCount: 3,
@@ -149,14 +299,14 @@ try {
   });
   assert.equal(denseColumn.navigator.orientation, 'horizontal');
   assert.equal(denseColumn.navigator.visibleCount < denseCategories.length, true);
-  assert.equal(denseColumn.bar.minimumSlotSpan >= 25, true);
+  assert.equal(denseColumn.bar.minimumSlotSpan, denseColumn.strategy.navigator.minimumCategorySpan);
+  assert.equal(denseColumn.bar.minimumSlotSpan >= 18, true);
   assert.equal(denseColumn.bar.minimumSlotSpan <= 96, true);
   assert.deepEqual(denseColumn.legend, { visible: true, position: 'bottom', mode: 'scroll' });
 
   const horizontalShort = resolveChartGeometry({
     chartType: 'horizontalBar',
     logicalSize: { width: 520, height: 180 },
-    renderScale: 1,
     categories: denseCategories,
     totalSeriesCount: 1,
     barSeriesCount: 1,
@@ -174,7 +324,6 @@ try {
   const narrowColumns = resolveChartGeometry({
     chartType: 'bar',
     logicalSize: { width: 260, height: 280 },
-    renderScale: 1,
     categories: denseCategories,
     totalSeriesCount: 2,
     barSeriesCount: 2,
@@ -185,11 +334,48 @@ try {
   });
   assert.equal(wideColumns.navigator.visibleCount > narrowColumns.navigator.visibleCount, true);
 
+  const portalReadableCombo = resolveChartGeometry({
+    chartType: 'combo',
+    logicalSize: { width: 304, height: 226 },
+    categories: Array.from({ length: 25 }, (_, index) => `人员-${index + 1}`),
+    totalSeriesCount: 3,
+    barSeriesCount: 2,
+    legendRequested: false,
+    longestValueLabelWidth: 72,
+  });
+  assert.equal(portalReadableCombo.navigator.orientation, 'horizontal');
+  assert.equal(portalReadableCombo.navigator.visibleCount >= 2, true, '非极小桌面卡片至少应保留两个真实可交互类目，A→B 联动不能退化成单点验证');
+
+  const minimumReadableCombo = resolveChartGeometry({
+    chartType: 'combo',
+    logicalSize: { width: 200, height: 150 },
+    categories: Array.from({ length: 25 }, (_, index) => `人员-${index + 1}`),
+    totalSeriesCount: 3,
+    barSeriesCount: 2,
+    legendRequested: false,
+    longestValueLabelWidth: 72,
+  });
+  assert.equal(minimumReadableCombo.navigator.orientation, 'horizontal');
+  assert.equal(
+    minimumReadableCombo.navigator.visibleCount >= 2,
+    true,
+    '200x150 是桌面小卡的最小可比较面积，应保留两个真实类目用于 A→B 切换验证',
+  );
+
+  const microCombo = resolveChartGeometry({
+    ...minimumReadableCombo.normalizedInput,
+    logicalSize: { width: 100, height: 100 },
+  });
+  assert.equal(
+    microCombo.navigator.visibleCount >= 2 && microCombo.navigator.visibleCount < denseCategories.length,
+    true,
+    '100x100 极小图也应显示当前真实槽位可承载的多个类目，其余由 slider 访问',
+  );
+
   const shortTwentyOneCategories = Array.from({ length: 21 }, (_, index) => `C${index + 1}`);
   const wideShortColumns = resolveChartGeometry({
     chartType: 'bar',
     logicalSize: { width: 800, height: 360 },
-    renderScale: 1,
     categories: shortTwentyOneCategories,
     totalSeriesCount: 2,
     barSeriesCount: 2,
@@ -205,10 +391,33 @@ try {
   );
   assert.equal(wideShortColumns.navigator.enabled, false);
 
+  const wideTwentyOneComboWithLongValueLabels = resolveChartGeometry({
+    chartType: 'combo',
+    logicalSize: { width: 800, height: 360 },
+    categories: shortTwentyOneCategories,
+    totalSeriesCount: 3,
+    barSeriesCount: 2,
+    categoryGapPercent: 5,
+    seriesGapPercent: 0,
+    widthMode: 'fixed',
+    fixedWidth: 10,
+    longestValueLabelWidth: 72,
+  });
+  assert.equal(wideTwentyOneComboWithLongValueLabels.normalizedInput.sourceCategoryCount, 21);
+  assert.equal(
+    wideTwentyOneComboWithLongValueLabels.navigator.visibleCount >= 12,
+    true,
+    '800x360 的 21 类目组合图不得因数据标签宽度退化为只显示 3 个类目，应优先最大化可见窗口',
+  );
+  assert.equal(
+    wideTwentyOneComboWithLongValueLabels.bar.barWidth <= 10,
+    true,
+    '固定柱宽模式下柱体宽度必须尊重用户设置并经过几何容量钳制',
+  );
+
   const denseCapacity = resolveChartGeometry({
     chartType: 'bar',
     logicalSize: { width: 800, height: 360 },
-    renderScale: 1,
     categories: Array.from({ length: 163 }, (_, index) => `C${index + 1}`),
     totalSeriesCount: 3,
     barSeriesCount: 3,
@@ -234,7 +443,6 @@ try {
   const wideHorizontalCapacity = resolveChartGeometry({
     chartType: 'horizontalBar',
     logicalSize: { width: 800, height: 360 },
-    renderScale: 1,
     categories: Array.from({ length: 163 }, (_, index) => `H${index + 1}`),
     totalSeriesCount: 1,
     barSeriesCount: 1,
@@ -247,7 +455,6 @@ try {
   const highGapMultiSeriesColumn = resolveChartGeometry({
     chartType: 'bar',
     logicalSize: { width: 800, height: 360 },
-    renderScale: 1,
     categories: Array.from({ length: 163 }, (_, index) => `C${index + 1}`),
     totalSeriesCount: 9,
     barSeriesCount: 9,
@@ -275,13 +482,13 @@ try {
   assert.equal(threeBars.barMaxWidth * 3 + threeBars.seriesGap * 2 <= threeBars.groupSpan + 0.001, true);
 
   const singleSeries = resolveChartGeometry({
-    chartType: 'line', logicalSize: { width: 480, height: 300 }, renderScale: 1,
+    chartType: 'line', logicalSize: { width: 480, height: 300 },
     categories: ['一月'], totalSeriesCount: 1, barSeriesCount: 0,
   });
   assert.deepEqual(singleSeries.legend, { visible: false, position: 'none', mode: 'plain' });
 
   const invalid = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: Number.NaN, height: Infinity }, renderScale: -1,
+    chartType: 'bar', logicalSize: { width: Number.NaN, height: Infinity },
     categories: denseCategories, totalSeriesCount: Number.NaN, barSeriesCount: Infinity,
     longestValueLabelWidth: Number.NaN,
   });
@@ -298,7 +505,6 @@ try {
     resolveChartGeometry({
       chartType: 'horizontalBar',
       logicalSize: { width: 720, height: 240 },
-      renderScale: 1,
       categories,
       totalSeriesCount: 9,
       barSeriesCount: 1,
@@ -314,11 +520,13 @@ try {
     index < 129 ? 'X'.repeat(12) : '超长标签'.repeat(80)
   ));
   const twoLineGeometry = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
+    chartType: 'bar', logicalSize: { width: 720, height: 320 },
     categories: twoLineCappedLabels, totalSeriesCount: 2, barSeriesCount: 2,
   });
-  assert.equal(twoLineGeometry.bar.minimumSlotSpan >= 48, true, '两行阅读槽位必须覆盖 80 分位标签的半宽和留白');
-  assert.equal(twoLineGeometry.bar.minimumSlotSpan < 96, true, '两行可读时不得退回 96px 单行保守槽位');
+  assert.equal(twoLineGeometry.strategy.axis.categoryLabel.rotation, 0, '大量超长标签无法在交叉轴完整竖排时必须改用两行横排并减少窗口');
+  assert.equal(twoLineGeometry.bar.minimumSlotSpan, twoLineGeometry.strategy.navigator.minimumCategorySpan);
+  assert.equal(twoLineGeometry.bar.minimumSlotSpan > 48, true, '超长标签必须按两行实测宽度保留可辨认空间');
+  assert.equal(twoLineGeometry.navigator.enabled, true, '同屏放不下的超长标签必须由 slider 承接');
 
   const denseGap = resolveBarGroupGeometry({
     categorySlotSpan: 100,
@@ -374,25 +582,26 @@ try {
   assert.equal(minimumWidthInfeasible.groupSpan <= 1 + 0.001, true, '最小柱宽不可行时不得溢出槽位');
 
   const microMulti = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 100, height: 100 }, renderScale: 1,
+    chartType: 'bar', logicalSize: { width: 100, height: 100 },
     categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3, legendRequested: true,
   });
   assert.deepEqual(microMulti.legend, { visible: false, position: 'none', mode: 'plain' });
   const tallDenseMulti = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 560, height: 360 }, renderScale: 1,
+    chartType: 'bar', logicalSize: { width: 560, height: 360 },
     categories: denseCategories, totalSeriesCount: 3, barSeriesCount: 3, legendRequested: true,
   });
   assert.deepEqual(tallDenseMulti.legend, { visible: true, position: 'bottom', mode: 'scroll' });
 
   const eightChineseSlot = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
+    chartType: 'bar', logicalSize: { width: 720, height: 320 },
     categories: Array.from({ length: 163 }, () => '中文标签中文标签'),
     totalSeriesCount: 1, barSeriesCount: 1,
   });
-  assert.equal(eightChineseSlot.bar.minimumSlotSpan >= 50, true, '8 个中文字符应按两行可读宽度预留槽位');
-  assert.equal(eightChineseSlot.bar.minimumSlotSpan < 96, true, '两行中文标签不应被 96px 单行槽位误判为更低容量');
+  assert.equal(eightChineseSlot.strategy.axis.categoryLabel.rotation, 0, '完整竖排文本放不进交叉轴时必须回退到可换行标签');
+  assert.equal(eightChineseSlot.navigator.enabled, true, '换行后放不下的类目必须由导航器承接，不得让完整文本越界');
+  assert.equal(eightChineseSlot.navigator.visibleCount >= 2, true, '导航器首窗仍须保留可比较的多个类目');
   const robustSlot = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 720, height: 320 }, renderScale: 1,
+    chartType: 'bar', logicalSize: { width: 720, height: 320 },
     categories: Array.from({ length: 163 }, (_, index) => index < 131 ? '短' : '异常超长标签'.repeat(80)),
     totalSeriesCount: 1, barSeriesCount: 1,
   });
@@ -433,7 +642,7 @@ try {
     [true, 3, { width: 100, height: 100 }, { visible: false, position: 'none', mode: 'plain' }],
   ]) {
     const geometry = resolveChartGeometry({
-      chartType: 'bar', logicalSize: size, renderScale: 1, categories: ['一月'],
+      chartType: 'bar', logicalSize: size, categories: ['一月'],
       totalSeriesCount, barSeriesCount: totalSeriesCount, legendRequested,
     });
     const visible = Boolean(legendRequested) && totalSeriesCount > 1;
@@ -446,7 +655,7 @@ try {
   }
 
   const nineBars = resolveChartGeometry({
-    chartType: 'horizontalBar', logicalSize: { width: 720, height: 240 }, renderScale: 1,
+    chartType: 'horizontalBar', logicalSize: { width: 720, height: 240 },
     categories: Array.from({ length: 163 }, (_, index) => `类目${index + 1}`),
     totalSeriesCount: 9, barSeriesCount: 9, categoryGapPercent: 20, seriesGapPercent: 30,
   });
@@ -455,22 +664,22 @@ try {
 
   const sourceCategories = Array.from({ length: 163 }, (_, index) => `源类目${index + 1}`);
   const sourceCountGeometry = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 360, height: 240 }, renderScale: 1,
+    chartType: 'bar', logicalSize: { width: 360, height: 240 },
     categories: sourceCategories, totalSeriesCount: 1, barSeriesCount: 1,
     viewportInput: { categoryNavigation: { categoryCount: 1, seriesCount: 1, longestCategoryWidth: 0, longestValueLabelWidth: 0, labelHeight: 11 } },
   });
   assert.equal(sourceCountGeometry.normalizedInput.sourceCategoryCount, 163);
   assert.equal(sourceCountGeometry.navigator.visibleCount < 163, true, 'viewportInput 不得覆盖 categories 的源类目数');
 
-  const scaledFontGeometry = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: 480, height: 300 }, renderScale: 0.5,
+  const semanticFontGeometry = resolveChartGeometry({
+    chartType: 'bar', logicalSize: { width: 480, height: 300 },
     categories: ['一月'], totalSeriesCount: 1, barSeriesCount: 1,
     axisFontSize: 14, dataLabelFontSize: 12, titleFontSize: 16,
   });
-  assert.equal(scaledFontGeometry.strategy.text.axisFontSize * 0.5 >= 11, true);
-  assert.equal(scaledFontGeometry.strategy.text.labelFontSize * 0.5 >= 11, true);
-  assert.equal(scaledFontGeometry.strategy.text.titleFontSize * 0.5 >= 11, true);
-  assert.equal(scaledFontGeometry.strategy.text.minimumVisualFontSize, 11);
+  assert.equal(semanticFontGeometry.strategy.text.axisFontSize, 12, '调用方不得绕过共享语义轴字号');
+  assert.equal(semanticFontGeometry.strategy.text.labelFontSize, 12, '调用方不得绕过共享语义数据标签字号');
+  assert.equal(semanticFontGeometry.strategy.text.titleFontSize, 13, '调用方不得绕过共享语义标题字号');
+  assert.equal(semanticFontGeometry.strategy.text.minimumVisualFontSize, 11);
 
   const measuredCategories = ['甲', '乙', '丙'];
   const measurementCalls = [];
@@ -487,7 +696,7 @@ try {
   assert.equal(measuredMetrics.widths.length, measuredCategories.length);
 
   const extreme = resolveChartGeometry({
-    chartType: 'bar', logicalSize: { width: Number.MAX_VALUE, height: Number.MAX_VALUE }, renderScale: Number.MAX_VALUE,
+    chartType: 'bar', logicalSize: { width: Number.MAX_VALUE, height: Number.MAX_VALUE },
     categories: Array.from({ length: 10_000 }, (_, index) => `极大类目${index}`),
     totalSeriesCount: Number.MAX_VALUE, barSeriesCount: Number.MAX_VALUE,
   });

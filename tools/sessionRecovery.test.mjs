@@ -797,6 +797,7 @@ try {
     ApiError,
     attemptResourceStatusNavigation,
     createApiError,
+    isRequestCanceled,
     loginErrorMessage,
     resourceStatusPath,
   } = apiErrorModule;
@@ -823,6 +824,14 @@ try {
   const causedError = createApiError({ status: 200, payload: null, cause: parsingCause });
   assert.equal(causedError.cause, parsingCause, 'ApiError 必须保留底层 cause');
   assert.equal(causedError.message, '请求失败，请稍后重试', 'cause 不得泄露到用户消息');
+  const canceledCause = { name: 'CanceledError', code: 'ERR_CANCELED', message: 'canceled' };
+  assert.equal(isRequestCanceled(canceledCause), true, '原始 Axios 取消错误必须可识别');
+  assert.equal(
+    isRequestCanceled(createApiError({ status: 0, payload: null, cause: canceledCause })),
+    true,
+    '统一 ApiError 包装后仍必须沿 cause 识别正常取消',
+  );
+  assert.equal(isRequestCanceled(causedError), false, '普通解析或网络错误不得被误判为取消');
   const businessUnauthorized = createApiError({
     status: 200,
     payload: {
@@ -1201,6 +1210,18 @@ try {
       () => portalApiModule.apiGet('/api/portal/body-read-failure'),
       (error) => error instanceof portalApiModule.ApiError && error.cause === bodyReadCause,
       'Portal response.text 拒绝必须归一 ApiError 并保留 cause',
+    );
+    const bodyReadAbort = new DOMException('superseded by newer linkage request', 'AbortError');
+    globalThis.fetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      text: async () => { throw bodyReadAbort; },
+    });
+    await assert.rejects(
+      () => portalApiModule.apiGet('/api/portal/body-read-abort'),
+      (error) => error === bodyReadAbort && error.name === 'AbortError',
+      'Portal response.text AbortError 必须原样抛出，供主动取消路径静默处理',
     );
 
     globalThis.fetch = async () => new Response('not-json', {

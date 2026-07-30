@@ -117,6 +117,74 @@ assert.deepEqual(normalizedRetiredThemeRoleAsset.analysisVisualDefaults, {
 }, '分析图表新资产不得继续写入旧主题角色');
 assert.doesNotMatch(editor, /themeRole/, '分析编辑器生产与运行时 spec 不得显式写入旧主题角色');
 
+const normalizedSortOrderAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-sort-order',
+  analysisStepId: 'chart-sort-order',
+  datasetId: 'dataset-sort',
+  step: {
+    nodeId: 'chart-sort-order',
+    nodeType: 'chart',
+    inputNodeId: 'source-sort',
+    config: {
+      chartType: 'bar',
+      roles: {
+        dimension: '店铺',
+        measures: [{ field: '销售额', aggregation: 'SUM' }],
+      },
+      sortField: '销售额',
+      sortOrder: 'asc',
+    },
+  },
+});
+assert.equal(
+  normalizedSortOrderAsset.sortDirection,
+  'asc',
+  '分析图表资产必须读取 UI 正在写入的 sortOrder，而不是只读取旧 sortDirection',
+);
+
+const normalizedSortDescAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-sort-desc',
+  analysisStepId: 'chart-sort-desc',
+  datasetId: 'dataset-sort',
+  step: {
+    nodeId: 'chart-sort-desc',
+    nodeType: 'chart',
+    inputNodeId: 'source-sort',
+    config: {
+      chartType: 'bar',
+      roles: {
+        dimension: '店铺',
+        measures: [{ field: '销售额', aggregation: 'SUM' }],
+      },
+      sortField: '销售额',
+      sortOrder: 'desc',
+    },
+  },
+});
+assert.equal(normalizedSortDescAsset.sortDirection, 'desc', 'sortOrder=desc 必须进入资产排序方向');
+
+const normalizedSortNoneAsset = normalizeAnalysisChartDefinition({
+  analysisTableId: 'analysis-sort-none',
+  analysisStepId: 'chart-sort-none',
+  datasetId: 'dataset-sort',
+  step: {
+    nodeId: 'chart-sort-none',
+    nodeType: 'chart',
+    inputNodeId: 'source-sort',
+    config: {
+      chartType: 'bar',
+      roles: {
+        dimension: '店铺',
+        measures: [{ field: '销售额', aggregation: 'SUM' }],
+      },
+      sortField: '销售额',
+      sortOrder: 'none',
+    },
+  },
+});
+assert.equal(normalizedSortNoneAsset.sortDirection, '', 'sortOrder=none 不得写入旧排序方向');
+assert.equal(normalizedSortNoneAsset.sortField, '', 'sortOrder=none 不得保留旧排序字段');
+
 function assertLiteralContains(source, literalName, expectedValues) {
   const match = source.match(new RegExp(`${literalName}\\s*=\\s*(?:new Set<[^>]+>\\()?\\[([\\s\\S]*?)\\]`));
   assert.ok(match, `${literalName} literal must exist`);
@@ -165,6 +233,42 @@ assert.match(
   editor,
   /function normalizeChartConfig[\s\S]*mergeChartVisual\([\s\S]*legacyBar[\s\S]*savedVisual[\s\S]*mergeBarVisualGeometry/,
   '分析表必须先合并 legacy 转换结果与局部 canonical bar，再结构保留式覆盖几何字段',
+);
+assert.match(editor, /buildChartQueryPlan/, '分析编辑器图表查询必须消费共享 QueryPlan 排序合同');
+assert.match(
+  editor,
+  /sortField:\s*raw\.sortOrder\s*===\s*'none'\s*\?\s*''\s*:/,
+  '分析编辑器归一化配置时，sortOrder=none 必须清空旧 sortField',
+);
+assert.match(
+  editor,
+  /chartType\s*===\s*'table'\s*\?\s*normalizedRoles\.tableFields\[0\]/,
+  '分析编辑器归一化 table 排序时必须用第一个表格字段作为默认持久化排序字段',
+);
+assert.match(
+  editor,
+  /sortField:\s*cfg\.sortOrder\s*===\s*'none'\s*\?\s*''\s*:/,
+  '分析编辑器持久化步骤时，sortOrder=none 不能继续写回 sortField',
+);
+assert.match(
+  editor,
+  /cfg\.chartType\s*===\s*'table'\s*\?\s*cfg\.roles\.tableFields\[0\]/,
+  '分析编辑器持久化 table 排序时必须保留 tableFields 中的排序字段',
+);
+assert.match(
+  editor,
+  /if\s*\(cfg\.chartType\s*===\s*'table'\)\s*return\s*\(roles\.tableFields/,
+  '分析编辑器 table 排序字段选项必须来自 tableFields，而不是空的指标列表',
+);
+assert.match(
+  editor,
+  /const sortField = cfg\.chartType === 'table'\s*\?\s*\(cfg\.sortField \|\| tableFields\[0\]\)/,
+  '分析编辑器 table 预览查询必须优先使用用户选择的 sortField，仅在为空时回退第一个表格字段',
+);
+assert.doesNotMatch(
+  editor,
+  /payload\.orderBy\s*=\s*\[\{\s*field:\s*sortField,\s*direction:\s*cfg\.sortOrder\s*\}\]/,
+  '分析编辑器不得继续手写端侧 orderBy，必须使用 buildChartQueryPlan(...).orderBy',
 );
 assert.match(
   editor,

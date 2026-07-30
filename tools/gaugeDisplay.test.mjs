@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
@@ -18,7 +18,7 @@ await build({
 });
 
 const {
-  buildResponsiveGaugeOption,
+  buildResponsiveGaugeOption: buildResponsiveGaugeOptionWithTypography,
   formatGaugeDetail,
   formatGaugePercent,
   formatGaugeValue,
@@ -27,6 +27,48 @@ const {
   gaugeUnitSuffix,
   normalizeGaugeDisplayMode,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
+
+const gaugeSource = await readFile('apps/shared/gaugeDisplay.ts', 'utf8');
+assert.doesNotMatch(
+  gaugeSource,
+  /resolveChartTypography/,
+  'Gauge must consume the typography already resolved by the runtime instead of creating a second size rule',
+);
+
+const injectedTypography = {
+  family: 'SimSun, "宋体", STSong, serif',
+  title: 23,
+  axis: 19,
+  dataLabel: 17,
+  legend: 16,
+  annotation: 15,
+  minimumVisual: 13,
+};
+
+const defaultTypography = {
+  family: 'SimSun, "宋体", STSong, serif',
+  title: 14,
+  axis: 12,
+  dataLabel: 12,
+  legend: 12,
+  annotation: 11,
+  minimumVisual: 11,
+};
+
+const buildResponsiveGaugeOption = (input) => buildResponsiveGaugeOptionWithTypography({
+  typography: defaultTypography,
+  ...input,
+});
+
+const injectedTypographyGauge = buildResponsiveGaugeOption({
+  chartType: 'gaugeFull',
+  value: 60,
+  targetValue: 100,
+  size: { width: 520, height: 320 },
+  typography: injectedTypography,
+});
+assert.equal(injectedTypographyGauge.series[0].axisLabel.fontSize, injectedTypography.axis);
+assert.equal(injectedTypographyGauge.series[0].title.fontSize, injectedTypography.annotation);
 
 assert.equal(normalizeGaugeDisplayMode(undefined), 'value');
 assert.equal(normalizeGaugeDisplayMode('percent'), 'percent');
@@ -85,6 +127,32 @@ assert.equal(compactGauge.series[0].detail.fontSize <= 14, true, '小尺寸刻�
 assert.equal(compactGauge.series[0].data[0].value, 700.37, '刻度盘数值应按显示单位缩放');
 assert.match(compactGauge.series[0].detail.formatter(), /完成率：100\.1%/, '刻度盘详情应保留百分比显示规则');
 
+const mediumGauge = buildResponsiveGaugeOption({
+  chartType: 'gauge',
+  value: 172263600,
+  maxValue: 172263600,
+  format: { unit: 'wan', decimalPlaces: 2 },
+  size: { width: 360, height: 214 },
+});
+assert.equal(mediumGauge.series[0].axisLabel.show, true);
+assert.ok(
+  Number.parseFloat(mediumGauge.series[0].detail.offsetCenter[1]) <= 28,
+  '半圆仪表盘显示端点刻度时，主值必须上移离开端点标签带',
+);
+
+const mediumFullGauge = buildResponsiveGaugeOption({
+  chartType: 'gaugeFull',
+  value: 172263600,
+  maxValue: 172263600,
+  format: { unit: 'wan', decimalPlaces: 2 },
+  size: { width: 360, height: 214 },
+});
+assert.equal(mediumFullGauge.series[0].axisLabel.show, true);
+assert.ok(
+  Number.parseFloat(mediumFullGauge.series[0].detail.offsetCenter[1]) <= 52,
+  '全量仪表盘显示端点刻度时，主值必须离开下方刻度标签带',
+);
+
 const tinyGauge = buildResponsiveGaugeOption({
   chartType: 'gaugeFull',
   title: '目标完成度',
@@ -101,6 +169,7 @@ assert.equal(tinyGauge.series[0].axisTick.show, false, '极小刻度盘应隐藏
 assert.equal(tinyGauge.series[0].splitLine.show, false, '极小刻度盘应隐藏分割线');
 assert.equal(tinyGauge.series[0].title.show, false, '极小刻度盘应隐藏系列标题');
 assert.equal(tinyGauge.series[0].detail.fontSize <= 11, true, '极小刻度盘详情字号应进一步收敛');
+assert.equal(tinyGauge.series[0].detail.fontSize >= 11, true, '极小刻度盘核心数值不得低于共享视觉下限');
 
 const roomyGauge = buildResponsiveGaugeOption({
   chartType: 'gaugeFull',
@@ -160,6 +229,8 @@ const tokenGauge = buildResponsiveGaugeOption({
     chart: { axis: '#BFD0CA', grid: '#E5EFEB', palette: ['#4D87C7'] },
   },
 });
+assert.equal(tokenGauge.series[0].axisLabel.fontSize, 12, '仪表盘刻度必须使用共享 normal 轴字号');
+assert.equal(tokenGauge.series[0].axisLabel.fontFamily, 'SimSun, "宋体", STSong, serif');
 assert.equal(tokenGauge.series[0].progress.itemStyle.color, '#4D87C7');
 assert.deepEqual(tokenGauge.series[0].axisLine.lineStyle.color, [[1, '#E5EFEB']]);
 assert.equal(tokenGauge.series[0].detail.color, '#18352E');

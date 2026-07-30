@@ -120,6 +120,45 @@ export class DataController {
     }, userId);
   }
 
+  @Put('data-sources/:id/file')
+  @RequirePermission('data-source:manage')
+  @UseInterceptors(FileInterceptor('file', {
+    storage: diskStorage({
+      destination: './uploads/data-sources',
+      filename: (_req, file, cb) => {
+        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+        cb(null, file.fieldname + '-' + uniqueSuffix + extname(file.originalname));
+      },
+    }),
+    fileFilter: (_req, file, cb) => {
+      const allowed = ['.xlsx', '.xls', '.csv'];
+      const ext = extname(file.originalname).toLowerCase();
+      if (allowed.includes(ext)) cb(null, true);
+      else cb(new Error('仅支持 .xlsx / .xls / .csv 格式'), false);
+    },
+    limits: { fileSize: 50 * 1024 * 1024 },
+  }))
+  replaceDataSourceFile(
+    @Param('id') id: string,
+    @UploadedFile() file: any,
+    @Body('sourceName') sourceName: string,
+    @Body('connectionMode') connectionMode: string,
+    @Body('syncMode') syncMode: string,
+    @CurrentUser('userId') userId: string,
+  ) {
+    if (!file?.path || !file?.originalname) {
+      throw new BadRequestException('请上传数据源文件');
+    }
+    return this.dataService.replaceDataSourceFile(id, {
+      sourceName,
+      connectionMode,
+      syncMode,
+      filePath: file.path,
+      fileName: file.originalname,
+      fileSize: file.size,
+    }, userId);
+  }
+
   @Post('data-sources/cleanup-orphans')
   @RequirePermission('data-source:manage')
   cleanupOrphanDatasets() {
@@ -300,4 +339,3 @@ export class DataController {
     return this.dataService.getSyncTask(id);
   }
 }
-

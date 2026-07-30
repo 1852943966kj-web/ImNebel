@@ -64,10 +64,29 @@ const result = buildChartPresentationResult(source, {
   logicalWidth: 320,
   logicalHeight: 180,
   textColor: '#314158',
-  axisFontSize: 11,
-  labelFontSize: 10,
   fontWeight: 600,
 });
+
+const sharedCompactTypography = {
+  family: 'SimSun, "宋体", STSong, serif',
+  title: 12,
+  axis: 11,
+  dataLabel: 11,
+  legend: 11,
+  annotation: 11,
+  minimumVisual: 11,
+};
+const sharedTypographyResult = buildChartPresentationResult({
+  ...source,
+  title: { show: false, textStyle: { fontSize: 13 } },
+}, {
+  mode: 'presentation',
+  logicalWidth: 720,
+  logicalHeight: 360,
+  typography: sharedCompactTypography,
+});
+assert.equal(sharedTypographyResult.option.title.textStyle.fontSize, 12, '展示增强不得再次计算并覆盖 renderer 已解析的标题字号');
+assert.equal(sharedTypographyResult.option.xAxis.axisLabel.fontSize, 11, '展示增强必须消费 renderer 的同一份轴字号结果');
 
 assert.equal(result.option.xAxis.data.length, 163);
 assert.equal(result.option.series[0].data.length, 163);
@@ -79,13 +98,16 @@ assert.deepEqual(result.option.grid, source.grid, '展示层不得覆盖视口�
 assert.equal(result.option.legend.bottom, 0);
 assert.equal(result.option.legend.orient, 'horizontal');
 assert.equal(result.option.legend.type, 'scroll');
+assert.equal(result.option.legend.textStyle.fontSize, 12, 'Portal 图例必须使用共享 normal 图例字号');
 assert.equal(result.option.legend.left, undefined);
 assert.equal(result.option.legend.right, undefined);
 assert.equal(result.option.xAxis.axisLabel.interval, 0);
 assert.equal(result.option.xAxis.axisLabel.hideOverlap, false);
+assert.equal(result.option.xAxis.axisLabel.fontSize, 12, 'Portal 坐标轴不得保留来源 option 的独立 10px 规则');
 assert.equal(result.option.yAxis.axisLabel.formatter(426.65), '426.65%');
 assert.equal(result.option.animation, false);
 assert.equal(result.option.series[0].label.show, true);
+assert.equal(result.option.series[0].label.fontSize, 12, 'Portal 数据标签不得接受调用方的第二套字号规则');
 assert.equal(result.option.series[0].label.formatter({ value: 7 }), '7');
 assert.equal(result.option.xAxis.splitLine.lineStyle.opacity <= 0.3, true);
 

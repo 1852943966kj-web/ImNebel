@@ -1,6 +1,7 @@
 import type {
   DataSource,
   DataSourceForm,
+  DataSourceUpdateForm,
   Dataset,
   DatasetForm,
   DatasetPreview,
@@ -32,6 +33,10 @@ export async function uploadDataSourceFile(formData: FormData): Promise<DataSour
   return post<DataSource>('/api/admin/data-sources/upload', formData);
 }
 
+export async function replaceDataSourceFile(sourceId: string, formData: FormData): Promise<DataSource> {
+  return put<DataSource>(`/api/admin/data-sources/${sourceId}/file`, formData);
+}
+
 
 export async function testDataSourceConnection(sourceId: string): Promise<{ success: boolean; message: string; database?: string; tables?: string[]; tableCount?: number }> {
   return await post<{ success: boolean; message: string }>('/api/admin/data-sources/test-connection', { sourceId });
@@ -45,7 +50,7 @@ export async function getSyncTask(taskId: string): Promise<Record<string, unknow
   return await get<Record<string, unknown>>(`/api/admin/data-sync-tasks/${taskId}`);
 }
 
-export async function updateDataSource(id: string, payload: DataSourceForm) {
+export async function updateDataSource(id: string, payload: DataSourceUpdateForm) {
   return put<DataSource>(`/api/admin/data-sources/${id}`, { ...payload, config: payload.config });
 }
 

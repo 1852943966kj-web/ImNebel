@@ -1,6 +1,6 @@
 <template>
   <div class="chart-bar-geometry-controls">
-    <a-form-item v-if="normalizedModel.widthMode === 'auto'" label="类目组间距">
+    <a-form-item label="类目组间距">
       <a-input-number
         :value="normalizedModel.categoryGapPercent"
         :min="0"

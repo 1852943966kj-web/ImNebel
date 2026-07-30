@@ -6,7 +6,12 @@ export type CategoryNavigatorInput = {
   plotWidth: number;
   plotHeight: number;
   longestValueLabelWidth: number;
+  labelHeight?: number;
   minimumCategorySpan: number;
+  minimumVisibleCategories?: number;
+  maximumVisibleCount?: number;
+  seriesCount?: number;
+  valueLabelsVisible?: boolean;
   leftBoundaryClearance?: number;
   rightBoundaryClearance?: number;
 };
@@ -37,7 +42,7 @@ type CategoryNavigatorOptionBase = {
   filterMode: 'filter';
   showDataShadow: boolean;
   showDetail: boolean;
-  handleSize: '50%';
+  handleSize: '80%';
   brushSelect: boolean;
   realtime: boolean;
 };
@@ -72,6 +77,50 @@ export type CategoryWindowState = {
   focusValue?: number;
 };
 
+export type CategoryWindowFrameScheduler = {
+  schedule: (window: CategoryWindowState) => void;
+  cancel: () => void;
+  reset: () => void;
+};
+
+export function createCategoryWindowFrameScheduler(input: {
+  requestFrame: (callback: () => void) => number;
+  cancelFrame: (frameId: number) => void;
+  commit: (window: CategoryWindowState) => void;
+  clear: () => void;
+}): CategoryWindowFrameScheduler {
+  let frameId: number | null = null;
+  let pendingWindow: CategoryWindowState | null = null;
+  let generation = 0;
+
+  const cancel = () => {
+    generation += 1;
+    if (frameId !== null) input.cancelFrame(frameId);
+    frameId = null;
+    pendingWindow = null;
+  };
+
+  return {
+    schedule(window) {
+      pendingWindow = window;
+      if (frameId !== null) return;
+      const scheduledGeneration = generation;
+      frameId = input.requestFrame(() => {
+        if (scheduledGeneration !== generation) return;
+        frameId = null;
+        const nextWindow = pendingWindow;
+        pendingWindow = null;
+        if (nextWindow) input.commit(nextWindow);
+      });
+    },
+    cancel,
+    reset() {
+      cancel();
+      input.clear();
+    },
+  };
+}
+
 export type ReconciledCategoryWindow = {
   startValue: number;
   endValue: number;
@@ -91,6 +140,37 @@ const supportedChartTypes = new Set(['bar', 'horizontalBar', 'line', 'area', 'co
 
 function nonNegativeNumber(value: number) {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+export function resolveCategoryValueLabelPacking(input: {
+  plotWidth: number;
+  plotHeight: number;
+  labelWidth: number;
+  labelHeight: number;
+  seriesCount: number;
+  visible: boolean;
+}) {
+  const plotWidth = nonNegativeNumber(input.plotWidth);
+  const plotHeight = nonNegativeNumber(input.plotHeight);
+  const labelWidth = nonNegativeNumber(input.labelWidth);
+  const labelHeight = nonNegativeNumber(input.labelHeight);
+  const seriesCount = Math.max(1, Math.trunc(nonNegativeNumber(input.seriesCount)));
+  if (!input.visible || plotWidth <= 0 || plotHeight <= 0 || labelWidth <= 0 || labelHeight <= 0) {
+    return { minimumSlotSpan: 0, capacity: Number.POSITIVE_INFINITY };
+  }
+
+  const laneGap = 1.25;
+  const verticalLanes = Math.max(1, Math.floor((plotHeight + laneGap) / (labelHeight + laneGap)));
+  const horizontalBands = Math.max(1, Math.floor(verticalLanes / seriesCount));
+  const interiorSlotSpan = labelWidth / horizontalBands;
+  const boundarySlotSpan = horizontalBands > 1
+    ? labelWidth * 1.5 / (horizontalBands + 0.5)
+    : labelWidth;
+  const minimumSlotSpan = Math.max(interiorSlotSpan, boundarySlotSpan);
+  return {
+    minimumSlotSpan,
+    capacity: Math.max(1, Math.floor(plotWidth / minimumSlotSpan)),
+  };
 }
 
 function sourceIndex(value: unknown, fallback: number): number {
@@ -383,7 +463,7 @@ export function reconcileCategoryWindow(input: {
 export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryNavigator {
   const horizontalBar = input.chartType === 'horizontalBar';
   const count = Math.trunc(nonNegativeNumber(input.categoryCount));
-  const band = horizontalBar ? 18 : 20;
+  const band = horizontalBar ? 18 : 28;
   const orientation = horizontalBar ? 'vertical' : 'horizontal';
   const dimensionsValid = Number.isFinite(input.plotWidth)
     && input.plotWidth > 0
@@ -395,16 +475,27 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
 
   const axisLength = nonNegativeNumber(horizontalBar ? input.plotHeight : input.plotWidth);
   const rawMinimumSlot = Math.max(1, nonNegativeNumber(input.minimumCategorySpan));
-  const valueLabelSlot = horizontalBar ? 0 : nonNegativeNumber(input.longestValueLabelWidth);
-  const sourceFitsValueLabels = valueLabelSlot > 0
-    && count > 0
-    && count * valueLabelSlot <= axisLength + 0.5;
-  const collisionSafeValueSlot = valueLabelSlot > 0 && !sourceFitsValueLabels
-    ? valueLabelSlot * 1.08
-    : valueLabelSlot;
-  const minimumSlot = Math.max(1, rawMinimumSlot, collisionSafeValueSlot);
-  const capacity = Math.max(1, Math.floor(axisLength / minimumSlot));
-  const visibleCount = count > 0 ? Math.min(count, Math.max(1, capacity)) : 0;
+  const minimumSlot = rawMinimumSlot;
+  const axisCapacity = Math.max(1, Math.floor(axisLength / minimumSlot));
+  const labelPacking = resolveCategoryValueLabelPacking({
+    plotWidth: input.plotWidth,
+    plotHeight: input.plotHeight,
+    labelWidth: input.longestValueLabelWidth,
+    labelHeight: input.labelHeight ?? 0,
+    seriesCount: input.seriesCount ?? 1,
+    visible: input.valueLabelsVisible === true && !horizontalBar,
+  });
+  const sharedMaximumVisibleCount = Number.isFinite(Number(input.maximumVisibleCount))
+    ? Math.max(1, Math.trunc(Number(input.maximumVisibleCount)))
+    : Number.POSITIVE_INFINITY;
+  const capacity = Math.min(axisCapacity, labelPacking.capacity, sharedMaximumVisibleCount);
+  const minimumVisibleCount = Math.max(
+    1,
+    Math.min(count || 1, Math.trunc(nonNegativeNumber(input.minimumVisibleCategories ?? 1))),
+  );
+  const visibleCount = count > 0
+    ? Math.min(count, Math.max(Math.min(minimumVisibleCount, capacity), capacity))
+    : 0;
   const enabled = supportedChartTypes.has(input.chartType)
     && count > visibleCount;
 
@@ -428,7 +519,7 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
       filterMode: 'filter',
       showDataShadow: false,
       showDetail: false,
-      handleSize: '50%',
+      handleSize: '80%',
       brushSelect: false,
       realtime: true,
     }
@@ -447,7 +538,7 @@ export function buildCategoryNavigator(input: CategoryNavigatorInput): CategoryN
       filterMode: 'filter',
       showDataShadow: false,
       showDetail: false,
-      handleSize: '50%',
+      handleSize: '80%',
       brushSelect: false,
       realtime: true,
     };

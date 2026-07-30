@@ -174,7 +174,12 @@ export type QueryFilter = {
 
 export type QuerySort = {
   field: string;
-  direction?: string;
+  direction: 'asc' | 'desc';
+};
+
+export type QuerySortInput = {
+  field?: unknown;
+  direction?: unknown;
 };
 
 export type QueryMeasure =
@@ -193,6 +198,8 @@ export type QueryPlan = {
   dimensions: Array<{ id: string; field: string }>;
   measures: QueryMeasure[];
   filters: QueryFilter[];
+  orderBy: QuerySort[];
+  /** @deprecated Compatibility mirror of orderBy[0]. New consumers should read orderBy. */
   sort?: QuerySort;
   requiredFields: string[];
   cacheFields: string[];
@@ -216,7 +223,8 @@ export type ChartDataResult = {
 
 export type ChartRuntimeState = {
   filters?: QueryFilter[];
-  sort?: QuerySort;
+  sort?: QuerySortInput | null;
+  orderBy?: QuerySortInput[];
 };
 
 function cleanText(value: unknown): string {
@@ -481,6 +489,121 @@ function uniqueText(values: Array<string | undefined>): string[] {
   return result;
 }
 
+function normalizeSortDirection(value: unknown): 'asc' | 'desc' {
+  return cleanText(value).toLowerCase() === 'desc' ? 'desc' : 'asc';
+}
+
+export function normalizeQuerySort(value: unknown): QuerySort | null {
+  const source = asRecord(value);
+  const field = cleanText(source.field);
+  if (!field) return null;
+  return { field, direction: normalizeSortDirection(source.direction) };
+}
+
+function uniqueQuerySorts(sorts: Array<QuerySort | null | undefined>): QuerySort[] {
+  const result: QuerySort[] = [];
+  const seen = new Set<string>();
+  for (const sort of sorts) {
+    if (!sort?.field || seen.has(sort.field)) continue;
+    seen.add(sort.field);
+    result.push({ field: sort.field, direction: normalizeSortDirection(sort.direction) });
+  }
+  return result;
+}
+
+export function buildQueryOrderBy(
+  dimensions: Array<{ id?: string; field?: unknown } | string>,
+  runtimeState: Pick<ChartRuntimeState, 'orderBy' | 'sort'> = {},
+  options: { allowExplicitWithoutDimensions?: boolean } = {},
+): QuerySort[] {
+  const firstDimensionField = cleanText(typeof dimensions[0] === 'string' ? dimensions[0] : dimensions[0]?.field);
+  const explicitOrderBy = Array.isArray(runtimeState.orderBy)
+    ? runtimeState.orderBy.map((item) => normalizeQuerySort(item))
+    : [];
+  const explicitSort = normalizeQuerySort(runtimeState.sort);
+  const primarySorts = explicitOrderBy.length > 0 ? explicitOrderBy : [explicitSort];
+  const hasExplicitSort = primarySorts.some(Boolean);
+  const dimensionSort = firstDimensionField
+    ? { field: firstDimensionField, direction: 'asc' as const }
+    : null;
+  if (!dimensionSort && !options.allowExplicitWithoutDimensions) return [];
+  return uniqueQuerySorts(hasExplicitSort
+    ? [...primarySorts, dimensionSort]
+    : [dimensionSort]);
+}
+
+export function queryMeasureSourceFields(measure: unknown): string[] {
+  const source = asRecord(measure);
+  const numerator = asRecord(source.numerator);
+  const denominator = asRecord(source.denominator);
+  const numeratorField = cleanText(source.numeratorField) || cleanText(numerator.field);
+  const denominatorField = cleanText(source.denominatorField) || cleanText(denominator.field);
+  const isRatio = cleanText(source.kind).toLowerCase() === 'ratio'
+    || cleanText(source.metricKind).toLowerCase() === 'ratio'
+    || cleanText(source.aggregation).toUpperCase() === 'RATIO'
+    || Boolean(numeratorField || denominatorField);
+  if (isRatio) return uniqueText([numeratorField, denominatorField]);
+  return uniqueText([cleanText(source.field)]);
+}
+
+export function buildQuerySourceFieldProjection(input: {
+  detailFields?: unknown[];
+  dimensions?: Array<{ id?: unknown; field?: unknown; alias?: unknown } | string>;
+  measures?: unknown[];
+}): Map<string, string[]> {
+  const sourceFieldsByKey = new Map<string, string[]>();
+  const remember = (key: unknown, fields: unknown[], overwrite = false) => {
+    const normalizedKey = cleanText(key);
+    if (!normalizedKey || (!overwrite && sourceFieldsByKey.has(normalizedKey))) return;
+    const normalizedFields = uniqueText(fields.map((field) => cleanText(field)).filter(Boolean));
+    if (normalizedFields.length > 0) sourceFieldsByKey.set(normalizedKey, normalizedFields);
+  };
+  (input.detailFields || []).forEach((field) => {
+    const normalized = cleanText(field);
+    if (normalized) remember(normalized, [normalized], true);
+  });
+  (input.dimensions || []).forEach((dimension) => {
+    const record = typeof dimension === 'string' ? { field: dimension } : asRecord(dimension);
+    const field = cleanText(record.field);
+    if (!field) return;
+    remember(field, [field], true);
+    remember(record.id, [field]);
+    remember(record.alias, [field]);
+  });
+  (input.measures || []).forEach((measure) => {
+    const record = asRecord(measure);
+    const dependencies = queryMeasureSourceFields(record);
+    if (dependencies.length === 0) return;
+    remember(record.alias, dependencies, true);
+    remember(record.id, dependencies, true);
+    remember(record.name, dependencies, true);
+    remember(record.outputName, dependencies, true);
+    remember(record.displayName, dependencies, true);
+    remember(record.field, dependencies);
+  });
+  return sourceFieldsByKey;
+}
+
+export function projectQuerySourceFields(
+  fields: unknown[],
+  projection: Map<string, string[]>,
+): string[] {
+  return uniqueText(fields.flatMap((field) => {
+    const normalized = cleanText(field);
+    if (!normalized) return [];
+    return projection.get(normalized) || [normalized];
+  }));
+}
+
+function queryOrderSourceFields(
+  orderBy: QuerySort[],
+  dimensions: Array<{ id: string; field: string }>,
+  measures: QueryMeasure[],
+): string[] {
+  const sourceFieldsByOrderKey = buildQuerySourceFieldProjection({ dimensions, measures });
+  return projectQuerySourceFields(orderBy.map((item) => item.field), sourceFieldsByOrderKey);
+}
+
 function measureIds(value: unknown): string[] {
   return asArray(value)
     .map((item, index) => normalizeRoleMeasure(item, index))
@@ -712,13 +835,10 @@ export function buildChartQueryPlan(
       value: filter.value,
     }))
     .filter((filter) => filter.field);
-  const sortField = cleanText(runtimeState.sort?.field);
-  const sort = sortField
-    ? {
-        field: sortField,
-        direction: cleanText(runtimeState.sort?.direction) || undefined,
-      }
-    : undefined;
+  const orderBy = buildQueryOrderBy(dimensions, runtimeState, {
+    allowExplicitWithoutDimensions: spec.chartType === 'table',
+  });
+  const sort = orderBy[0];
   const ratioFields = spec.measures.flatMap((measure) => measure.kind === 'ratio'
     ? [measure.numerator.field, measure.denominator.field]
     : []);
@@ -727,19 +847,20 @@ export function buildChartQueryPlan(
     : []);
   const dimensionFields = dimensions.map((dimension) => dimension.field);
   const filterFields = filters.map((filter) => filter.field);
+  const orderSourceFields = queryOrderSourceFields(orderBy, dimensions, measures);
   const requiredFields = uniqueText([
     ...dimensionFields,
     ...valueFields,
     ...ratioFields,
     ...filterFields,
-    sort?.field,
+    ...orderSourceFields,
   ]);
   const cacheFields = uniqueText([
     ...dimensionFields,
     ...valueFields,
     ...ratioFields,
     ...filterFields,
-    sort?.field,
+    ...orderSourceFields,
   ]);
   const inputNodeId = spec.dataSource.kind === 'analysis'
     ? cleanText(spec.dataSource.inputNodeId) || undefined
@@ -750,6 +871,7 @@ export function buildChartQueryPlan(
     dimensions,
     measures,
     filters,
+    orderBy,
     sort,
     cacheFields,
   };
@@ -760,6 +882,7 @@ export function buildChartQueryPlan(
     dimensions,
     measures,
     filters,
+    orderBy,
     sort,
     requiredFields,
     cacheFields,
@@ -846,7 +969,15 @@ export function buildChartDataResult(
   const normalizedRows = rows.map((row) => {
     const normalized = { ...row };
     for (const measure of spec.measures) {
-      if (measure.kind !== 'ratio') continue;
+      if (measure.kind === 'value') {
+        if (hasOwnField(row, measure.field)) {
+          normalized[measure.field] = finiteNumber(row[measure.field]);
+        }
+        if (measure.id !== measure.field && hasOwnField(row, measure.id)) {
+          normalized[measure.id] = finiteNumber(row[measure.id]);
+        }
+        continue;
+      }
       const hasNumerator = hasOwnField(row, measure.numerator.field);
       const hasDenominator = hasOwnField(row, measure.denominator.field);
       const numerator = finiteNumber(row[measure.numerator.field]);

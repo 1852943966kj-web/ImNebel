@@ -2,6 +2,7 @@
   <div
     :class="['chart-component', { 'chart-component-linked': showLinkedOutline, 'chart-component-filtered': showFilteredOutline }]"
     :style="chartTokenStyle"
+    :data-editor-viewport-scale="presentationMode === 'editor' ? editorViewportScale : undefined"
   >
     <div class="chart-body">
       <div v-if="drillBreadcrumbs.length > 1" class="drill-breadcrumb">
@@ -25,8 +26,6 @@
         :format-value="runtimeFormatValue"
         :table-rows="rawChartData"
         :table-columns="tableColumns"
-        :table-pagination="{ pageSize: 50, size: 'small' }"
-        :table-scroll="{ x: 'max-content', y: 240 }"
         :presentation="runtimePresentation"
         @chart-click="handleRuntimeChartClick"
         @retry="fetchData"
@@ -41,17 +40,18 @@ import dayjs from 'dayjs';
 import {
   buildChartDataResult,
   buildChartQueryPlan,
+  buildQueryOrderBy,
   migrateLegacyChartConfigToSpec,
   stableFingerprint,
 } from '@sanqingqi/schemas';
-import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec, QueryPlan } from '@sanqingqi/schemas';
+import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec, QueryPlan, QuerySort } from '@sanqingqi/schemas';
 import { useDashboardEditorStore } from '@/stores/dashboardEditor';
 import { useDatasetEngine } from '@/stores/datasetEngine';
 import type { EditorComponent } from '@/types/dashboard-center';
 import type { DatasetQueryMeasure } from '@/types/data-center';
 import RuntimeChartRenderer from '@shared/components/RuntimeChartRenderer.vue';
 import { chartMeasuresForQuery } from '@shared/chartConfig';
-import { resolveChartLabelVisibility } from '@shared/chartRuntimeOption';
+import { resolveChartLabelVisibility, type RuntimeChartContainer } from '@shared/chartRuntimeOption';
 import { barVisualOverridesFromViewConfig, mergeChartVisual } from '@shared/chartVisualConfig';
 import { activeDrillLevel, defaultClickField, drillBreadcrumbItems } from '@shared/dashboardInteractions';
 import { formatDashboardValue } from '@shared/dashboardValueFormat';
@@ -62,11 +62,12 @@ const DASHBOARD_CHART_FONT_WEIGHT = 650;
 
 const props = withDefaults(defineProps<{
   element: EditorComponent;
-  renderScale?: number;
+  editorViewportScale?: number;
   presentationMode?: 'editor' | 'dashboard';
+  runtimeContainer?: RuntimeChartContainer;
   themeRuntime: DashboardThemeRuntime;
 }>(), {
-  renderScale: 1,
+  editorViewportScale: 1,
   presentationMode: 'editor',
 });
 const store = useDashboardEditorStore();
@@ -274,9 +275,16 @@ const effectiveYFields = computed(() =>
 );
 
 function cloneQueryPlan(plan: QueryPlan): QueryPlan {
-  return typeof structuredClone === 'function'
-    ? structuredClone(plan)
-    : JSON.parse(JSON.stringify(plan)) as QueryPlan;
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(plan);
+    } catch {
+      // QueryPlan is a pure-data contract. In the dashboard editor it can pass
+      // through reactive wrappers during prop updates; fall back to JSON cloning
+      // so a non-cloneable proxy never breaks chart rendering.
+    }
+  }
+  return JSON.parse(JSON.stringify(plan)) as QueryPlan;
 }
 
 function snapshotQueryPlan(input: unknown): QueryPlan | null {
@@ -294,22 +302,39 @@ function queryPlanFingerprint(plan: QueryPlan): string {
     dimensions: plan.dimensions,
     measures: plan.measures,
     filters: plan.filters,
+    orderBy: plan.orderBy || (plan.sort ? [plan.sort] : []),
     sort: plan.sort,
     cacheFields: plan.cacheFields,
   });
 }
 
-function mergeRuntimeQueryPlan(snapshot: QueryPlan, runtime: QueryPlan, preserveSourceSort = false): QueryPlan {
+function planOrderBy(
+  plan: QueryPlan,
+  fallbackDimensions: QueryPlan['dimensions'] = [],
+  chartType: ChartSpec['chartType'] = 'bar',
+): QuerySort[] {
+  const dimensions = Array.isArray(plan.dimensions) && plan.dimensions.length > 0
+    ? plan.dimensions
+    : fallbackDimensions;
+  return buildQueryOrderBy(dimensions, {
+    orderBy: plan.orderBy,
+    sort: plan.sort,
+  }, {
+    allowExplicitWithoutDimensions: chartType === 'table',
+  });
+}
+
+function mergeRuntimeQueryPlan(snapshot: QueryPlan, runtime: QueryPlan, preserveSourceSort = false, chartType: ChartSpec['chartType'] = 'bar'): QueryPlan {
+  const orderBy = preserveSourceSort ? planOrderBy(snapshot, runtime.dimensions, chartType) : planOrderBy(runtime, [], chartType);
+  const sort = orderBy[0];
   const merged: QueryPlan = {
     ...snapshot,
     filters: runtime.filters,
-    ...(preserveSourceSort
-      ? (snapshot.sort ? { sort: snapshot.sort } : {})
-      : (runtime.sort ? { sort: runtime.sort } : {})),
+    orderBy,
+    ...(sort ? { sort } : {}),
     fingerprint: runtime.fingerprint,
   };
-  if (preserveSourceSort && !snapshot.sort) delete (merged as Partial<QueryPlan>).sort;
-  if (!preserveSourceSort && !runtime.sort) delete (merged as Partial<QueryPlan>).sort;
+  if (orderBy.length === 0) delete (merged as Partial<QueryPlan>).sort;
   return {
     ...merged,
     fingerprint: queryPlanFingerprint(merged),
@@ -344,7 +369,7 @@ const runtimeQueryPlan = computed<QueryPlan>(() => {
     sort: runtimeSort.value,
   });
   const snapshot = snapshotQueryPlan(vc.queryPlanSnapshot) || snapshotQueryPlan(vc.queryPlan);
-  return snapshot ? mergeRuntimeQueryPlan(snapshot, rebuilt, isAnalysisChartSource.value) : rebuilt;
+  return snapshot ? mergeRuntimeQueryPlan(snapshot, rebuilt, isAnalysisChartSource.value, spec.chartType) : rebuilt;
 });
 
 const hasData = computed(() => {
@@ -389,6 +414,10 @@ function getYFieldAgg(fieldName: string): string {
 
 let _lastTotalRows = 0;
 let requestGeneration = 0;
+
+function invalidatePendingChartDataRequest(_reason: 'query-change' | 'filter-change') {
+  requestGeneration++;
+}
 
 function normalizeChartDataResult(spec: ChartSpec, input: any): ChartDataResult {
   const normalized = buildChartDataResult(
@@ -458,6 +487,7 @@ async function fetchData() {
       const { post } = await import('@/utils/request');
       const resp = await post<any>('/api/admin/analysis-tables/' + spec.dataSource.analysisTableId + '/query', {
         queryPlan: runtimeQueryPlan.value,
+        chartType: spec.chartType,
         tableName: (vc as any).sourceTableName || undefined,
         fields: vc.chartType === 'table' ? ((vc as any).tableFields || []) : undefined,
         limit: 5000,
@@ -493,22 +523,11 @@ async function fetchData() {
         filters: plan.filters.length > 0
           ? plan.filters.map((filter) => ({ ...filter, operator: filter.operator || 'eq' }))
           : undefined,
-        orderBy: plan.sort
-          ? [{ field: plan.sort.field, direction: plan.sort.direction === 'desc' ? 'desc' : 'asc' }]
+        orderBy: plan.orderBy.length > 0
+          ? plan.orderBy.map((item) => ({ field: item.field, direction: item.direction === 'desc' ? 'desc' : 'asc' }))
           : undefined,
       });
       if (generation !== requestGeneration) return;
-      if (plan.sort) {
-        const sortRows = result.rows || [];
-        const sortDir = plan.sort.direction === 'desc' ? -1 : 1;
-        const sortField = plan.sort.field;
-        sortRows.sort((a: any, b: any) => {
-          const va = Number(a[sortField]) || 0;
-          const vb = Number(b[sortField]) || 0;
-          return (va - vb) * sortDir;
-        });
-        result = { ...result, rows: sortRows };
-      }
     }
     if (generation !== requestGeneration) return;
     applyChartResult(normalizeChartDataResult(spec, result), result?.total);
@@ -583,10 +602,16 @@ watch(queryFingerprint, (newFp) => {
   _lastQueryFp = newFp;
   const isFirst = _isFirstLoad;
   if (_isFirstLoad) _isFirstLoad = false;
+  if (_debounceTimer) {
+    clearTimeout(_debounceTimer);
+    _debounceTimer = null;
+  }
+  invalidatePendingChartDataRequest('query-change');
   if (hasData.value) {
     // Always fetch when config changes (including first meaningful change after mount)
-    if (_debounceTimer) clearTimeout(_debounceTimer);
     _debounceTimer = setTimeout(fetchData, isFirst ? 100 : 300);
+  } else {
+    dataLoading.value = false;
   }
 });
 
@@ -594,9 +619,15 @@ watch(queryFingerprint, (newFp) => {
 watch(filterFingerprint, (newFp) => {
   if (newFp === _lastFilterFp) return;
   _lastFilterFp = newFp;
+  if (_debounceTimer) {
+    clearTimeout(_debounceTimer);
+    _debounceTimer = null;
+  }
+  invalidatePendingChartDataRequest('filter-change');
   if (hasData.value) {
-    if (_debounceTimer) clearTimeout(_debounceTimer);
     _debounceTimer = setTimeout(() => { fetchData(); }, 300);
+  } else {
+    dataLoading.value = false;
   }
 });
 
@@ -647,14 +678,15 @@ const runtimeChartResult = computed(() =>
   chartResult.value || buildChartDataResult(chartSpec.value, filteredChartData.value),
 );
 
-const componentContainerContext = computed(() => ({
+const componentContainerContext = computed<RuntimeChartContainer>(() => ({
+  width: props.runtimeContainer?.width,
+  height: props.runtimeContainer?.height,
   role: chartSpec.value.chartType === 'metricCard' ? 'metric' : isTableType.value ? 'table' : 'panel',
-  density: props.presentationMode === 'dashboard' ? 'compact' : 'normal',
-} as const));
+  density: props.runtimeContainer?.density ?? (props.presentationMode === 'dashboard' ? 'compact' : 'normal'),
+}));
 
 const runtimePresentation = computed(() => ({
   enabled: props.presentationMode === 'dashboard' || store.editMode === 'edit',
-  renderScale: props.renderScale,
   fontWeight: DASHBOARD_CHART_FONT_WEIGHT,
 } as const));
 
@@ -680,8 +712,10 @@ function handleChartClick(params: any, runtimeRow?: Record<string, unknown> | nu
   const linkageField = vc.clickLinkage?.sourceField || activeDrillField.value || defaultClickField(props.element as any);
   const drillField = activeDrillField.value || defaultClickField(props.element as any);
   const valueField = linkageField || drillField;
-  const value = valueField ? row[valueField] : params?.name;
-  if (value === undefined || value === null || value === '') return;
+  const value = valueField
+    ? (Object.prototype.hasOwnProperty.call(row, valueField) ? row[valueField] : params?.name)
+    : params?.name;
+  if (value === undefined || value === '') return;
   if (vc.clickLinkage?.enabled && linkageField) {
     store.selectChartDataPoint(props.element.id, linkageField, value);
   }

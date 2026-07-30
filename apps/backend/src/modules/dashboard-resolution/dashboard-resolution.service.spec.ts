@@ -1,5 +1,5 @@
 import { DashboardResolutionService } from './dashboard-resolution.service';
-import { projectAnalysisInput } from './analysis-flow-projection';
+import { projectAnalysisInput, projectAnalysisInputNode } from './analysis-flow-projection';
 
 function repository(initial: any = null) {
   let current = initial;
@@ -27,6 +27,88 @@ function createService(input: { analysis?: any; previous?: any } = {}) {
 }
 
 describe('DashboardResolutionService', () => {
+  it('freezes a filter option source directly from an analysis input without a dashboard chart reference', async () => {
+    const { service } = createService({
+      analysis: {
+        id: 'analysis1',
+        datasetId: 'dataset1',
+        updatedAt: new Date('2026-07-29T00:00:00.000Z'),
+        flowConfig: {
+          flowVersion: 2,
+          nodes: [
+            {
+              nodeId: 'source1',
+              nodeType: 'source',
+              outputNodeId: 'source_out',
+              config: { fields: ['region', 'sales'] },
+            },
+            {
+              nodeId: 'calc1',
+              nodeType: 'computedField',
+              inputNodeId: 'source_out',
+              outputNodeId: 'calc_out',
+              config: { fieldName: 'profit_rate', expression: 'profit / sales' },
+            },
+          ],
+        },
+      },
+    });
+
+    const resolved = await service.resolveFilterOptionSource({
+      sourceId: 'analysis1',
+      inputNodeId: 'calc_out',
+      field: 'profit_rate',
+    });
+
+    expect(resolved).toMatchObject({
+      datasetId: 'dataset1',
+      inputNodeId: 'calc_out',
+      sourceRevision: String(new Date('2026-07-29T00:00:00.000Z').getTime()),
+      availableFields: ['region', 'sales', 'profit_rate'],
+    });
+    expect(JSON.stringify(resolved.flowSnapshot)).toContain('calc1');
+  });
+
+  it('does not rewrite a merged analysis filter option source back to the selected raw table', async () => {
+    const { service } = createService({
+      analysis: {
+        id: 'analysis_merge',
+        datasetId: 'dataset_merge',
+        selectedTable: 'person_sales_table',
+        updatedAt: new Date('2026-07-29T00:00:00.000Z'),
+        flowConfig: {
+          flowVersion: 2,
+          nodes: [
+            { nodeId: 'source_sales', nodeType: 'source', outputNodeId: 'sales_out', config: { tableName: 'person_sales_table', fields: ['person_name', 'sales_amount'] } },
+            { nodeId: 'source_target', nodeType: 'source', outputNodeId: 'target_out', config: { tableName: 'sales_target_table', fields: ['person_name', 'target_amount'] } },
+            {
+              nodeId: 'merge_sales_target',
+              nodeType: 'dataMerge',
+              inputNodeId: 'sales_out',
+              outputNodeId: 'merge_out',
+              config: {
+                relations: [{ rightInputNodeId: 'target_out', selectedFields: [{ field: 'target_amount', alias: 'target_amount' }] }],
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const resolved = await service.resolveFilterOptionSource({
+      sourceId: 'analysis_merge',
+      inputNodeId: 'merge_out',
+      field: 'target_amount',
+    });
+
+    expect(resolved).toMatchObject({
+      datasetId: 'dataset_merge',
+      inputNodeId: 'merge_out',
+      availableFields: ['person_name', 'sales_amount', 'target_amount'],
+    });
+    expect(resolved).not.toHaveProperty('sourceTableName');
+  });
+
   it('keeps last-good when the analysis reference is missing', async () => {
     const { service } = createService({ previous: { lastGoodDefinition: { title: '旧标题' } } });
     const result = await service.resolveComponent({ dashboardId: 'd1', componentId: 'c1', analysisTableId: 'missing', analysisStepId: 'chart1' }, {}, {} as never);
@@ -185,6 +267,106 @@ describe('DashboardResolutionService', () => {
     expect(result.definition).toBeNull();
     expect(result.issue).toMatchObject({ code: 'SOURCE_UNAVAILABLE', retryable: true, missingFields: [] });
     expect(result.status).toBe('stale');
+  });
+
+  it('returns an executable projection when the chart definition is locked', async () => {
+    const chartSpecSnapshot = {
+      version: 2,
+      id: 'chart1',
+      chartType: 'bar',
+      dataSource: {
+        kind: 'analysis',
+        analysisTableId: 'analysis1',
+        datasetId: 'dataset1',
+        inputNodeId: 'calc_out',
+      },
+      dimensions: [{ id: 'region', field: 'region' }],
+      measures: [{ id: 'profit', kind: 'value', field: 'profit', aggregation: 'SUM' }],
+      encodings: { x: ['region'], y: ['profit'] },
+      visual: {},
+      interaction: {},
+    };
+    const queryPlanSnapshot = {
+      chartId: 'chart1',
+      inputNodeId: 'calc_out',
+      dimensions: [{ id: 'region', field: 'region' }],
+      measures: [{ id: 'profit', field: 'profit', aggregation: 'SUM' }],
+      filters: [],
+      requiredFields: ['region', 'profit'],
+      cacheFields: ['region', 'profit'],
+      fingerprint: 'locked-query-plan',
+    };
+    const { service, analysisRepository } = createService({
+      analysis: {
+        id: 'analysis1',
+        datasetId: 'dataset1',
+        updatedAt: new Date('2026-07-29T00:00:00.000Z'),
+        flowConfig: {
+          flowVersion: 2,
+          nodes: [
+            {
+              nodeId: 'source1',
+              nodeType: 'source',
+              outputNodeId: 'source_out',
+              config: { datasetId: 'dataset1', tableName: 'orders', fields: ['region', 'sales', 'cost'] },
+            },
+            {
+              nodeId: 'calc1',
+              nodeType: 'computedField',
+              inputNodeId: 'source_out',
+              outputNodeId: 'calc_out',
+              config: { fieldName: 'profit', expression: '`sales` - `cost`' },
+            },
+            {
+              nodeId: 'chart1',
+              nodeType: 'chart',
+              inputNodeId: 'calc_out',
+              config: { chartType: 'bar', xField: ['region'], yFields: [{ field: 'profit' }] },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await service.resolveComponent(
+      {
+        dashboardId: 'd1',
+        componentId: 'c1',
+        sourceRef: {
+          kind: 'analysisChart',
+          analysisTableId: 'analysis1',
+          analysisStepId: 'chart1',
+          chartAssetId: 'chart1',
+          sourceRevision: 'locked-revision',
+          sourceFingerprint: 'locked-fingerprint',
+        },
+        chartSpecSnapshot,
+        queryPlanSnapshot,
+        dashboardOverrides: { lockSourceRevision: true },
+      },
+      {
+        chartSpecSnapshot,
+        queryPlanSnapshot,
+        dashboardOverrides: { lockSourceRevision: true },
+      },
+      {} as never,
+    );
+
+    expect(analysisRepository.findOne).toHaveBeenCalledWith({ where: { id: 'analysis1' } });
+    expect(result.status).toBe('ready');
+    expect(result.definition).toMatchObject({
+      datasetId: 'dataset1',
+      inputNodeId: 'calc_out',
+      chartSpecSnapshot,
+      queryPlanSnapshot,
+    });
+    expect(result.projection).toMatchObject({
+      inputNodeId: 'calc_out',
+      outputFields: expect.arrayContaining(['region', 'profit']),
+      datasetIds: ['dataset1'],
+    });
+    expect(JSON.stringify(result.projection.frozenFlowSnapshot)).toContain('calc1');
+    expect(JSON.stringify(result.projection.frozenFlowSnapshot)).toContain('chart1');
   });
 
   it('normalizes a successful chart definition, stores dependency closure, and keeps runtime data out of last-good', async () => {
@@ -572,6 +754,22 @@ describe('DashboardResolutionService', () => {
 });
 
 describe('projectAnalysisInput', () => {
+  it('projects a named input node without requiring a chart step', () => {
+    const projection = projectAnalysisInputNode({
+      flowVersion: 2,
+      nodes: [
+        { nodeId: 'source1', nodeType: 'source', outputNodeId: 'source_out', config: { fields: ['region', 'sales'] } },
+        { nodeId: 'calc1', nodeType: 'computedField', inputNodeId: 'source_out', outputNodeId: 'calc_out', config: { fieldName: 'profit_rate' } },
+        { nodeId: 'unrelated', nodeType: 'source', outputNodeId: 'other_out', config: { fields: ['other'] } },
+      ],
+    }, 'calc_out');
+
+    expect(projection.inputNodeId).toBe('calc_out');
+    expect(projection.upstreamNodeIds).toEqual(['source1', 'calc1']);
+    expect(projection.outputFields).toEqual(['region', 'sales', 'profit_rate']);
+    expect(JSON.stringify(projection.frozenFlowSnapshot)).not.toContain('unrelated');
+  });
+
   it('uses the exact v1 chart step and projects linear upstream output fields', () => {
     const projection = projectAnalysisInput([
       { stepId: 'calc1', stepType: 'computedField', outputNodeId: 'calc_out', config: { fieldName: 'profit_rate', expression: 'profit / sales' } },

@@ -51,7 +51,6 @@ export type DashboardRenderTokens = {
     };
     label: {
       color: string;
-      fontSize: number;
     };
     legend: {
       color: string;
@@ -299,7 +298,7 @@ const SAFE_TOKENS: DashboardRenderTokens = {
       glow: 'rgba(47, 107, 255, 0.18)',
     },
     line: { width: 2, glow: 'rgba(47, 107, 255, 0.18)', areaOpacity: 0.12, symbolSize: 5 },
-    label: { color: '#526078', fontSize: 11 },
+    label: { color: '#526078' },
     legend: { color: '#526078', inactiveColor: '#A0AABD', itemWidth: 12, itemHeight: 8 },
   },
   table: {
@@ -361,7 +360,7 @@ const SOFT_SIGNAL_TOKENS: DashboardRenderTokens = {
       glow: 'rgba(77, 135, 199, 0.16)',
     },
     line: { width: 2, glow: 'rgba(79, 162, 122, 0.2)', areaOpacity: 0.12, symbolSize: 5 },
-    label: { color: '#596E67', fontSize: 11 },
+    label: { color: '#596E67' },
     legend: { color: '#596E67', inactiveColor: '#9BAEA7', itemWidth: 12, itemHeight: 8 },
   },
   table: {
@@ -423,7 +422,7 @@ const PLATFORM_OPERATIONS_TOKENS: DashboardRenderTokens = {
       glow: 'rgba(81, 108, 182, 0.16)',
     },
     line: { width: 2, glow: 'rgba(85, 185, 179, 0.18)', areaOpacity: 0.1, symbolSize: 5 },
-    label: { color: '#61718B', fontSize: 11 },
+    label: { color: '#61718B' },
     legend: { color: '#61718B', inactiveColor: '#A1AEC1', itemWidth: 12, itemHeight: 8 },
   },
   table: {
@@ -485,7 +484,7 @@ const BUSINESS_MIST_TOKENS: DashboardRenderTokens = {
       glow: 'transparent',
     },
     line: { width: 2, glow: 'transparent', areaOpacity: 0.05, symbolSize: 5 },
-    label: { color: '#14314A', fontSize: 11 },
+    label: { color: '#14314A' },
     legend: { color: '#14314A', inactiveColor: '#385064', itemWidth: 12, itemHeight: 8 },
   },
   table: {
@@ -538,7 +537,7 @@ const BUSINESS_MANAGEMENT_TOKENS: DashboardRenderTokens = {
       glow: 'transparent',
     },
     line: { width: 2, glow: 'transparent', areaOpacity: 0.05, symbolSize: 5 },
-    label: { color: '#17324A', fontSize: 11 },
+    label: { color: '#17324A' },
     legend: { color: '#5D7082', inactiveColor: '#A4AFB9', itemWidth: 12, itemHeight: 8 },
   },
   table: {
@@ -600,7 +599,7 @@ const COMMERCE_COMMAND_TOKENS: DashboardRenderTokens = {
       glow: 'rgba(124, 244, 255, 0.34)',
     },
     line: { width: 3, glow: 'rgba(50, 224, 196, 0.34)', areaOpacity: 0.18, symbolSize: 7 },
-    label: { color: 'rgba(210, 236, 255, 0.82)', fontSize: 12 },
+    label: { color: 'rgba(210, 236, 255, 0.82)' },
     legend: { color: 'rgba(210, 236, 255, 0.82)', inactiveColor: 'rgba(210, 236, 255, 0.42)', itemWidth: 14, itemHeight: 8 },
   },
   table: {
@@ -902,7 +901,9 @@ export function normalizeDashboardVisualOverrides(input: unknown): DashboardVisu
 export function normalizeDashboardThemeSnapshot(input: unknown): DashboardRenderTokens {
   const source = input && typeof input === 'object' ? input as Partial<DashboardRenderTokens> : {};
   const merged = mergeTokenLayer(cloneTokenValue(SAFE_TOKENS), source as DashboardTokenLayer);
-  if (!Array.isArray(merged.chart.palette)) merged.chart.palette = cloneTokenValue(SAFE_TOKENS.chart.palette);
+  if (!Array.isArray(merged.chart.palette) || merged.chart.palette.length === 0) {
+    merged.chart.palette = cloneTokenValue(SAFE_TOKENS.chart.palette);
+  }
   if (!isTokenObject(merged.chart.bar)) merged.chart.bar = cloneTokenValue(SAFE_TOKENS.chart.bar);
   if (!isTokenObject(merged.chart.line)) merged.chart.line = cloneTokenValue(SAFE_TOKENS.chart.line);
   if (!isTokenObject(merged.chart.label)) merged.chart.label = cloneTokenValue(SAFE_TOKENS.chart.label);

@@ -1,12 +1,43 @@
 import type { ChartDataResult, ChartMeasure, ChartSpec, ChartThemeRole } from '@sanqingqi/schemas';
 import type { DashboardThemeRuntime } from './dashboardThemeRuntime';
+import type { ChartTypographyScale } from './chartTypography';
 import {
   buildDashboardChartOption,
   type ChartMeasure as LegacyChartMeasure,
   type ChartViewConfigLike,
 } from './chartConfig';
 
-function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
+type RuntimeSeriesVisualOverrides = NonNullable<ChartSpec['visual']['series']>;
+
+function trimmedText(value: unknown): string | undefined {
+  const text = String(value ?? '').trim();
+  return text || undefined;
+}
+
+function measureSeriesVisualColor(
+  measure: ChartMeasure,
+  seriesVisual: RuntimeSeriesVisualOverrides | undefined,
+): string | undefined {
+  const measureId = trimmedText(measure.id);
+  const measureField = measure.kind === 'value' ? trimmedText(measure.field) : undefined;
+  const candidateKeys = [
+    measureId,
+    measureId ? `measure:${encodeURIComponent(measureId)}` : undefined,
+    measureField,
+    measureField ? `measure:${encodeURIComponent(measureField)}` : undefined,
+  ].filter((key): key is string => Boolean(key));
+  for (const key of candidateKeys) {
+    const color = trimmedText(seriesVisual?.[key]?.color);
+    if (color) return color;
+  }
+  return undefined;
+}
+
+function legacyMeasure(
+  measure: ChartMeasure,
+  seriesVisual?: RuntimeSeriesVisualOverrides,
+): LegacyChartMeasure {
+  const color = measureSeriesVisualColor(measure, seriesVisual) ?? measure.color;
   if (measure.kind === 'ratio') {
     return {
       id: measure.id,
@@ -22,7 +53,7 @@ function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
       unit: measure.format.unit,
       unitSuffix: measure.format.unitSuffix,
       decimalPlaces: measure.format.decimalPlaces,
-      color: measure.color,
+      color,
       colorOpacity: measure.colorOpacity,
     };
   }
@@ -34,7 +65,7 @@ function legacyMeasure(measure: ChartMeasure): LegacyChartMeasure {
     unit: measure.format?.unit,
     unitSuffix: measure.format?.unitSuffix,
     decimalPlaces: measure.format?.decimalPlaces,
-    color: measure.color,
+    color,
     colorOpacity: measure.colorOpacity,
   };
 }
@@ -73,6 +104,11 @@ export type RuntimeChartSelection = {
   value: unknown;
 };
 
+function selectionValueMatches(candidate: unknown, expected: unknown): boolean {
+  if (expected === null || expected === undefined) return candidate === expected;
+  return String(candidate ?? '') === String(expected);
+}
+
 export function resolveChartLabelVisibility(value: unknown): boolean {
   return value !== false;
 }
@@ -80,11 +116,27 @@ export function resolveChartLabelVisibility(value: unknown): boolean {
 export type RuntimeChartContainer = {
   width?: number;
   height?: number;
-  renderScale?: number;
   topInset?: number;
   role?: ChartThemeRole;
   density?: 'compact' | 'normal' | 'roomy';
 };
+
+export function resolveRuntimeChartGeometryContext(container?: RuntimeChartContainer) {
+  return {
+    logicalSize: {
+      width: Number(container?.width) || 360,
+      height: Number(container?.height) || 240,
+    },
+  };
+}
+
+export function resolveRuntimeTableScroll(container?: RuntimeChartContainer) {
+  const { logicalSize } = resolveRuntimeChartGeometryContext(container);
+  return {
+    x: 'max-content' as const,
+    y: Math.max(40, Math.round(logicalSize.height - 64)),
+  };
+}
 
 type RuntimeChartRenderTokens = NonNullable<
   Parameters<typeof buildDashboardChartOption>[0]['renderTokens']
@@ -92,44 +144,53 @@ type RuntimeChartRenderTokens = NonNullable<
   state?: { accent?: string };
 };
 
-function selectionDataIndex(result: ChartDataResult, selection: RuntimeChartSelection): number {
-  const expected = String(selection.value ?? '');
+export function runtimeChartSelectionDataIndex(result: ChartDataResult, selection: RuntimeChartSelection): number {
+  const expected = selection.value;
   const rowIndex = result.rows.findIndex((row) =>
-    String((row as Record<string, unknown>)?.[selection.field] ?? '') === expected,
+    Object.prototype.hasOwnProperty.call((row || {}) as Record<string, unknown>, selection.field)
+      && selectionValueMatches((row as Record<string, unknown>)?.[selection.field], expected),
   );
   if (rowIndex >= 0) return rowIndex;
-  return result.categories.findIndex((category) => String(category) === expected);
+  if (expected === null || expected === undefined) {
+    return result.rows.findIndex((row) =>
+      Object.values((row || {}) as Record<string, unknown>).some((value) => value === expected),
+    );
+  }
+  const expectedText = String(expected);
+  const categoryIndex = result.categories.findIndex((category) => String(category) === expectedText);
+  if (categoryIndex >= 0) return categoryIndex;
+  return result.rows.findIndex((row) =>
+    Object.values((row || {}) as Record<string, unknown>).some((value) => selectionValueMatches(value, expected)),
+  );
 }
 
-function withPersistentSelection(
+export function applyRuntimeChartSelection(
   option: any,
   result: ChartDataResult,
   selection: RuntimeChartSelection | undefined,
   accent: string,
 ) {
   if (!selection || !Array.isArray(option?.series)) return option;
-  const selectedIndex = selectionDataIndex(result, selection);
+  const selectedIndex = runtimeChartSelectionDataIndex(result, selection);
   if (selectedIndex < 0) return option;
+  return applyRuntimeChartSelectionAtIndex(option, selectedIndex, accent);
+}
 
+export function applyRuntimeChartSelectionAtIndex(
+  option: any,
+  selectedIndex: number,
+  accent: string,
+) {
+  if (!Array.isArray(option?.series) || selectedIndex < 0) return option;
   return {
     ...option,
     series: option.series.map((series: any) => {
       if (!Array.isArray(series?.data) || !['bar', 'line', 'pie'].includes(series.type)) return series;
       return {
         ...series,
-        selectedMode: 'single',
-        ...(series.type === 'pie' ? { selectedOffset: 8 } : {}),
-        select: {
-          ...(series.select || {}),
-          itemStyle: {
-            ...(series.select?.itemStyle || {}),
-            opacity: 1,
-            borderColor: accent,
-            borderWidth: 3,
-          },
-        },
         data: series.data.map((datum: unknown, index: number) => {
           const selected = index === selectedIndex;
+          const lineSymbolSize = Math.max(7, Number(series.symbolSize ?? 7) || 7);
           const source = datum && typeof datum === 'object' && !Array.isArray(datum)
             ? datum as Record<string, unknown>
             : { value: datum };
@@ -138,8 +199,7 @@ function withPersistentSelection(
             : {};
           return {
             ...source,
-            selected,
-            ...(series.type === 'line' ? { symbolSize: selected ? 11 : 5 } : {}),
+            ...(series.type === 'line' ? { symbolSize: selected ? Math.max(11, lineSymbolSize) : lineSymbolSize } : {}),
             itemStyle: {
               ...sourceItemStyle,
               opacity: selected ? 1 : 0.38,
@@ -153,7 +213,8 @@ function withPersistentSelection(
 }
 
 export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfigLike {
-  const legacyMeasures = spec.measures.map(legacyMeasure);
+  const visual = spec.visual || {};
+  const legacyMeasures = spec.measures.map((measure) => legacyMeasure(measure, visual.series));
   const allMeasureIds = spec.measures.map((measure) => measure.id);
   const encodedYIds = spec.encodings.y?.length ? spec.encodings.y : allMeasureIds;
   let yIds = encodedYIds;
@@ -166,7 +227,6 @@ export function runtimeSpecToLegacyChartConfig(spec: ChartSpec): ChartViewConfig
   } else if ((spec.chartType === 'pie' || spec.chartType === 'funnel') && spec.encodings.value) {
     yIds = [spec.encodings.value];
   }
-  const visual = spec.visual || {};
   const hasExplicitSizeEncoding = Object.prototype.hasOwnProperty.call(spec.encodings, 'size');
   const explicitSizeId = hasExplicitSizeEncoding ? String(spec.encodings.size || '').trim() : '';
   const yFields = measuresForIds(yIds, legacyMeasures);
@@ -257,6 +317,8 @@ export function buildRuntimeChartOption(input: {
   result: ChartDataResult;
   size?: { width?: number; height?: number };
   container?: RuntimeChartContainer;
+  typography?: ChartTypographyScale;
+  categoryWindow?: { startValue: number; endValue: number } | null;
   theme?: DashboardThemeRuntime;
   renderTokens?: RuntimeChartRenderTokens;
   formatValue?: Parameters<typeof buildDashboardChartOption>[0]['formatValue'];
@@ -266,18 +328,19 @@ export function buildRuntimeChartOption(input: {
   if (!renderTokens) {
     throw new Error('Dashboard theme runtime is required to build a runtime chart option');
   }
-  const size = input.container || input.size;
+  const geometryContext = resolveRuntimeChartGeometryContext(input.container || input.size);
   const config = runtimeSpecToLegacyChartConfig(input.spec);
   const option = withResolvedDataLabelVisibility(buildDashboardChartOption({
     config,
     rows: input.result.rows,
-    size,
-    renderScale: input.container?.renderScale,
+    size: geometryContext.logicalSize,
+    typography: input.typography,
     viewportTopInset: input.container?.topInset,
+    categoryWindow: input.categoryWindow,
     renderTokens,
     formatValue: input.formatValue,
   }), config.showLabel !== false);
-  return withPersistentSelection(
+  return applyRuntimeChartSelection(
     option,
     input.result,
     input.selection,

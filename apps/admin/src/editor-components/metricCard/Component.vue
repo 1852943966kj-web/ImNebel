@@ -205,7 +205,7 @@ const renderItems = computed(() => {
 const metricTypography = computed(() =>
   solveMetricTypography({
     metrics: renderMetrics.value,
-    itemRects: metricLayout.value.itemRects,
+    layout: metricLayout.value,
     items: renderItems.value.map((item) => ({
       label: item.label,
       fullText: item.displayParts.fullText,

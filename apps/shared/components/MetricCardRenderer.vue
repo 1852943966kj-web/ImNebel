@@ -2,7 +2,7 @@
   <DashboardComponentState :render-state="renderState" :tokens="tokens" kind="chart">
     <div
       class="metric-card-renderer"
-      :class="[layoutModeClass, { 'metric-card-renderer--overflow': layout.overflow === 'vertical' }]"
+      :class="layoutModeClass"
       :style="rootStyle"
     >
       <article
@@ -46,7 +46,23 @@ import { visualPxToLogicalCssPx } from '../renderMetrics';
 import type { ComponentRenderState } from '../dashboardVisualState';
 import DashboardComponentState from './DashboardComponentState.vue';
 
-type Typography = { titleFontSize: number; valueFontSize: number; unitFontSize: number; statusFontSize: number };
+type Typography = {
+  titleFontSize: number;
+  valueFontSize: number;
+  unitFontSize: number;
+  statusFontSize: number;
+  titleLineHeight: number;
+  valueLineHeight: number;
+  unitLineHeight: number;
+  statusLineHeight: number;
+  labelFontSize?: number;
+  itemInlinePadding?: number;
+  itemColumnGap?: number;
+  unitGap?: number;
+  contentLayout: 'inline' | 'stacked';
+  itemBlockPadding?: number;
+  itemRowGap?: number;
+};
 type MetricRenderItem = { id: string; label: string; displayParts: MetricDisplayParts; statusText?: string; ariaLabel?: string };
 const props = defineProps<{ items: MetricRenderItem[]; metrics: RenderMetrics; layout: MetricLayoutSolution; typography: Typography[]; tokens: DashboardRenderTokens; renderState: ComponentRenderState }>();
 const openTooltipId = ref<string | null>(null);
@@ -54,8 +70,13 @@ const layoutModeClass = computed(() => `metric-card-renderer--${props.layout.res
 const tooltipId = (id: string) => `metric-tooltip-${id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
 const toggleTooltip = (id: string) => { openTooltipId.value = openTooltipId.value === id ? null : id; };
 function metricItemClass(index: number) {
-  if (props.layout.heroIndex === undefined) return {};
+  const classes = {
+    'metric-item--with-status': Boolean(props.items[index]?.statusText),
+    'metric-item--content-stacked': props.typography[index]?.contentLayout === 'stacked',
+  };
+  if (props.layout.heroIndex === undefined) return classes;
   return {
+    ...classes,
     'metric-item--hero': index === props.layout.heroIndex,
     'metric-item--support': index !== props.layout.heroIndex,
   };
@@ -71,7 +92,7 @@ function metricStatusClass(item: MetricRenderItem) {
 }
 const px = (value: number) => `${visualPxToLogicalCssPx(value, props.metrics)}px`;
 const rootStyle = computed(() => ({
-  height: props.layout.overflow === 'vertical' ? px(props.layout.contentVisualHeight) : '100%',
+  height: '100%',
   color: props.tokens.metric.valueColor ?? props.tokens.text.primary,
   '--metric-divider': props.tokens.metric.divider,
   '--metric-label': props.tokens.text.primary,
@@ -92,39 +113,58 @@ function itemStyle(index: number) {
     '--metric-value-size': px(type?.valueFontSize ?? 24),
     '--metric-unit-size': px(type?.unitFontSize ?? 12),
     '--metric-status-size': px(type?.statusFontSize ?? 11),
-    '--metric-row-label-size': px(Math.max(type?.titleFontSize ?? 12, Math.min(20, (type?.valueFontSize ?? 24) * 0.68))),
+    '--metric-title-line-height': px(type?.titleLineHeight ?? (type?.titleFontSize ?? 12) * 1.4),
+    '--metric-value-line-height': px(type?.valueLineHeight ?? (type?.valueFontSize ?? 24) * 1.2),
+    '--metric-unit-line-height': px(type?.unitLineHeight ?? (type?.unitFontSize ?? 12) * 1.2),
+    '--metric-status-line-height': px(type?.statusLineHeight ?? (type?.statusFontSize ?? 11) * 1.4),
+    '--metric-row-label-size': px(type?.labelFontSize ?? Math.max(type?.titleFontSize ?? 12, Math.min(20, (type?.valueFontSize ?? 24) * 0.68))),
+    '--metric-item-inline-padding': px(type?.itemInlinePadding ?? 12),
+    '--metric-column-gap': px(type?.itemColumnGap ?? 12),
+    '--metric-unit-gap': px(type?.unitGap ?? 4),
+    '--metric-item-block-padding': px(type?.itemBlockPadding ?? 4),
+    '--metric-row-gap': px(type?.itemRowGap ?? 0),
   };
 }
 </script>
 
 <style scoped>
-.metric-card-renderer { position: relative; width: 100%; min-height: 100%; overflow: hidden; background: transparent; }
-.metric-card-renderer--overflow { overflow-y: auto; overflow-x: hidden; }
-.metric-item { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 6px 12px; border-bottom: 1px solid var(--metric-divider); background: transparent; }
+.metric-card-renderer { position: relative; width: 100%; height: 100%; min-height: 0; overflow: hidden; background: transparent; }
+.metric-item { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 6px var(--metric-item-inline-padding); border-bottom: 1px solid var(--metric-divider); background: transparent; }
 .metric-item:last-child { border-bottom-color: transparent; }
-.metric-label { min-width: 0; color: var(--metric-label); font-size: var(--metric-title-size); line-height: 1.35; white-space: normal; word-break: break-word; }
-.metric-value-line { display: flex; align-items: baseline; width: 100%; min-width: 0; padding: 0; border: 0; color: var(--metric-value); background: transparent; white-space: nowrap; cursor: pointer; }
-.metric-value-text, .metric-value-prefix { font-size: var(--metric-value-size); font-weight: 700; font-variant-numeric: tabular-nums; }
-.metric-value-unit, .metric-value-suffix { flex: 0 0 auto; margin-left: 4px; font-size: var(--metric-unit-size); }
-.metric-status { color: var(--metric-label); font-size: var(--metric-status-size); }
+.metric-label { min-width: 0; color: var(--metric-label); font-size: var(--metric-title-size); line-height: var(--metric-title-line-height); white-space: normal; word-break: break-word; }
+.metric-value-line { display: flex; align-items: baseline; width: 100%; min-width: 0; padding: 0; border: 0; color: var(--metric-value); background: transparent; line-height: var(--metric-value-line-height); white-space: nowrap; cursor: pointer; }
+.metric-value-text, .metric-value-prefix { font-size: var(--metric-value-size); font-weight: 700; font-variant-numeric: tabular-nums; line-height: var(--metric-value-line-height); }
+.metric-value-unit, .metric-value-suffix { flex: 0 0 auto; margin-left: var(--metric-unit-gap); font-size: var(--metric-unit-size); line-height: var(--metric-unit-line-height); }
+.metric-status { color: var(--metric-label); font-size: var(--metric-status-size); line-height: var(--metric-status-line-height); }
 .metric-status--positive { color: var(--metric-status-positive); }
 .metric-status--warning { color: var(--metric-status-warning); }
 .metric-status--negative { color: var(--metric-status-negative); }
 .metric-tooltip { position: absolute; z-index: 2; left: 12px; bottom: 8px; max-width: calc(100% - 24px); padding: 6px 8px; color: var(--metric-tooltip-color); background: var(--metric-tooltip-bg); border-radius: 4px; }
 
 .metric-card-renderer--default-grid .metric-item,
+.metric-card-renderer--stacked-fit .metric-item,
 .metric-card-renderer--hero-1 .metric-item,
 .metric-card-renderer--hero-2 .metric-item--support,
 .metric-card-renderer--legacy-vertical .metric-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 12px;
+  column-gap: var(--metric-column-gap);
   align-items: center;
   padding-block: 4px;
 }
+.metric-card-renderer--stacked-fit .metric-item {
+  padding-block: 0;
+}
+.metric-card-renderer--stacked-fit .metric-item--with-status {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
 .metric-card-renderer--default-grid .metric-label,
+.metric-card-renderer--stacked-fit .metric-label,
 .metric-card-renderer--hero-1 .metric-label { font-size: var(--metric-row-label-size); color: var(--metric-value); }
+.metric-card-renderer--stacked-fit .metric-label { white-space: nowrap; word-break: keep-all; }
+.metric-card-renderer--stacked-fit .metric-status { justify-self: end; white-space: nowrap; }
 .metric-card-renderer--default-grid .metric-value-line,
+.metric-card-renderer--stacked-fit .metric-value-line,
 .metric-card-renderer--hero-1 .metric-value-line,
 .metric-card-renderer--hero-2 .metric-item--support .metric-value-line,
 .metric-card-renderer--legacy-vertical .metric-value-line { width: auto; justify-content: flex-end; }
@@ -153,4 +193,30 @@ function itemStyle(index: number) {
 }
 .metric-card-renderer--equal-pair .metric-value-line,
 .metric-card-renderer--equal-strip .metric-value-line { justify-content: center; }
+
+.metric-card-renderer--stacked-fit .metric-item.metric-item--content-stacked {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: var(--metric-title-line-height) var(--metric-value-line-height);
+  align-content: center;
+  align-items: start;
+  row-gap: var(--metric-row-gap);
+  padding-block: var(--metric-item-block-padding);
+}
+.metric-card-renderer--stacked-fit .metric-item--content-stacked .metric-label {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  width: 100%;
+  align-self: end;
+}
+.metric-card-renderer--stacked-fit .metric-item--content-stacked .metric-value-line {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: start;
+  justify-content: flex-start;
+}
+.metric-card-renderer--stacked-fit .metric-item--content-stacked .metric-status {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: center;
+}
 </style>

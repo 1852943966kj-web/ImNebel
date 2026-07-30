@@ -67,6 +67,25 @@ function createService() {
 }
 
 describe("DataService missing Excel file sync handling", () => {
+  it("rejects the pre-sync check when only stale worksheet metadata remains", async () => {
+    const { service, dataSources } = createService();
+    const missingFilePath = path.join(os.tmpdir(), `missing-excel-${Date.now()}.xlsx`);
+    const source = await dataSources.save({
+      id: "src1",
+      sourceType: "Excel",
+      configJson: {
+        filePath: missingFilePath,
+        fileName: "missing.xlsx",
+        sheets: [{ sheetName: "Sales", rowCount: 2, columns: [{ name: "amount", type: "integer" }] }],
+      },
+    });
+
+    await expect(service.testConnection(source.id)).resolves.toEqual(expect.objectContaining({
+      success: false,
+      message: expect.stringContaining("missing.xlsx"),
+    }));
+  });
+
   it("fails Excel sync instead of ingesting empty fallback metadata rows", async () => {
     const { service, dataSources, syncTasks, ingestion } = createService();
     const source = await dataSources.save({

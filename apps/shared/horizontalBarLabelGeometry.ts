@@ -217,28 +217,18 @@ export function resolveHorizontalBarRenderedLabels(
 
   const maximumBarRight = Math.max(plot.x, ...input.marks.map((mark) => rectRight(normalizedRect(mark.barRect))));
   const railGap = Math.max(DEFAULT_DISTANCE, minimumFontSize * 0.35);
-  const availableRailWidth = Math.max(1, rectRight(plot) - Math.min(rectRight(plot), maximumBarRight + railGap));
+  const availableRailWidth = Math.max(0, rectRight(plot) - Math.min(rectRight(plot), maximumBarRight + railGap));
   const targetRailWidth = Math.max(minimumFontSize * 3.6, plot.width * 0.34);
-  const railWidth = Math.max(1, Math.min(availableRailWidth, targetRailWidth));
-  const railRect = {
-    x: rectRight(plot) - railWidth,
-    y: plot.y,
-    width: railWidth,
-    height: plot.height,
-  };
-  const measuredRailColor = chooseTextColor(input.surfaceHostSamples, candidates);
-  const railColor = measuredRailColor.known && measuredRailColor.minimumContrast >= MINIMUM_CONTRAST
-    ? {
-        color: measuredRailColor.color,
-        backgroundColor: TRANSPARENT_RAIL_BACKGROUND,
-        minimumContrast: measuredRailColor.minimumContrast,
-      }
-    : chooseOwnedRailTextColor(candidates);
   const railItems: Array<{
     label: HorizontalBarRenderedLabelInput['labels'][number];
     mark: HorizontalBarRenderedLabelInput['marks'][number];
     size: { width: number; height: number };
   }> = [];
+  const labelCandidates = new Map<string, {
+    label: HorizontalBarRenderedLabelInput['labels'][number];
+    mark: HorizontalBarRenderedLabelInput['marks'][number];
+    size: { width: number; height: number };
+  }>();
   const items: HorizontalBarLabelDecision['items'] = [];
 
   for (const label of input.labels) {
@@ -247,6 +237,7 @@ export function resolveHorizontalBarRenderedLabels(
     if (!mark) continue;
     const barRect = normalizedRect(mark.barRect);
     const size = labelSize(label, minimumFontSize);
+    labelCandidates.set(key, { label, mark, size });
     const negative = isNegativeBar(mark);
     const outsideRect = outsideEndRect(barRect, size, negative);
     const outsideColor = chooseTextColor(input.surfaceHostSamples, candidates);
@@ -294,6 +285,62 @@ export function resolveHorizontalBarRenderedLabels(
     railItems.push({ label, mark, size });
   }
 
+  const resolveRailRect = (): Rect => {
+    const maximumLabelWidth = Math.max(minimumFontSize, ...railItems.map((item) => item.size.width));
+    const minimumReadableWidth = Math.min(plot.width, Math.max(44, minimumFontSize * 4));
+    const readableContentWidth = Math.min(maximumLabelWidth, Math.max(targetRailWidth, plot.width * 0.5));
+    const desiredRailWidth = Math.max(minimumReadableWidth, readableContentWidth);
+    const railWidth = Math.min(
+      plot.width,
+      availableRailWidth >= minimumReadableWidth
+        ? Math.min(availableRailWidth, desiredRailWidth)
+        : desiredRailWidth,
+    );
+    return {
+      x: rectRight(plot) - railWidth,
+      y: plot.y,
+      width: railWidth,
+      height: plot.height,
+    };
+  };
+
+  let railRect = resolveRailRect();
+  if (railItems.length > 0) {
+    let movedToRail = true;
+    while (movedToRail) {
+      movedToRail = false;
+      for (let index = items.length - 1; index >= 0; index -= 1) {
+        const item = items[index];
+        if (!intersects(item.rect, railRect)) continue;
+        const candidate = labelCandidates.get(item.key);
+        if (!candidate) continue;
+        railItems.push(candidate);
+        items.splice(index, 1);
+        movedToRail = true;
+      }
+      if (movedToRail) railRect = resolveRailRect();
+    }
+  }
+
+  const railOverlaysMarks = railItems.length > 0
+    && input.marks.some((mark) => intersects(railRect, normalizedRect(mark.barRect)));
+  const measuredRailColor = chooseTextColor(input.surfaceHostSamples, candidates);
+  const railColor = !railOverlaysMarks
+    && measuredRailColor.known
+    && measuredRailColor.minimumContrast >= MINIMUM_CONTRAST
+    ? {
+        color: measuredRailColor.color,
+        backgroundColor: TRANSPARENT_RAIL_BACKGROUND,
+        minimumContrast: measuredRailColor.minimumContrast,
+      }
+    : chooseOwnedRailTextColor(candidates);
+
+  const inputOrder = new Map(input.labels.map((label, index) => [`${label.seriesId}:${label.rawIndex}`, index]));
+  railItems.sort((left, right) => (
+    (inputOrder.get(`${left.label.seriesId}:${left.label.rawIndex}`) ?? 0)
+      - (inputOrder.get(`${right.label.seriesId}:${right.label.rawIndex}`) ?? 0)
+  ));
+
   const railStep = Math.max(minimumFontSize * 2.2, ...railItems.map((item) => item.size.height + 2), minimumFontSize);
   railItems.forEach((item, index) => {
     const key = `${item.label.seriesId}:${item.label.rawIndex}`;
@@ -306,7 +353,7 @@ export function resolveHorizontalBarRenderedLabels(
       rect: {
         x: railRect.x,
         y: railRect.y + index * railStep,
-        width: Math.min(item.size.width, railRect.width),
+        width: item.size.width,
         height: item.size.height,
       },
       color: railColor.color,

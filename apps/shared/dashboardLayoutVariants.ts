@@ -531,6 +531,11 @@ function competesWithSelectedLayoutSlot(
   return selectedSlots.some((slot) => slotScore(component, slot) > 0);
 }
 
+function layoutPageKey(component: DashboardComponentLike): string {
+  const pageId = String(component.pageId || '').trim();
+  return pageId || '__default_page__';
+}
+
 export function applyDashboardLayoutVariant<T extends DashboardComponentLike>(input: {
   layoutMode?: DashboardLayoutVariantMode | string | null;
   components?: T[];
@@ -546,14 +551,17 @@ export function applyDashboardLayoutVariant<T extends DashboardComponentLike>(in
   const selectedIds = new Map(selections.map(({ component, slot }) => [String(component.id || component.componentCode), slot]));
   const selectedComponentIds = new Set(selectedIds.keys());
   const selectedIdentityKeys = new Set(selections.map(({ component }) => identityKey(component)));
+  const selectedPageIds = new Set(selections.map(({ component }) => layoutPageKey(component)));
 
   const positionedComponents = [
       ...selections.map(({ component, slot }) => applySlotVisuals(component, slot, grid, layoutMode)),
       ...components
         .filter((component) => !selectedComponentIds.has(String(component.id || component.componentCode)))
-        .map((component) => selectedIdentityKeys.has(identityKey(component))
+        .map((component) => selectedPageIds.has(layoutPageKey(component)) && (
+          selectedIdentityKeys.has(identityKey(component))
           || isPlacedOnLayoutSlot(component, oppositeSlots)
           || competesWithSelectedLayoutSlot(component, selectedSlots)
+        )
           ? hideComponent(component)
           : preserveUnmatchedComponent(component, layoutMode, grid)),
   ] as T[];
@@ -654,10 +662,5 @@ export function materializeDashboardLayoutVariant<T extends DashboardComponentLi
     currentPageId: input.currentPageId,
   });
   if (!pageId) return { components: applied.components };
-
-  const components = applied.components.map((component) => {
-    if (!selectedLayoutVariantComponents([component], layoutMode).length) return component;
-    return { ...component, pageId };
-  }) as T[];
-  return { components, pageId };
+  return { components: applied.components, pageId };
 }

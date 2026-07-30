@@ -326,6 +326,22 @@
             <a-tooltip title="放大画布">
               <a-button size="small" aria-label="放大画布" @click="zoomCanvas(1)">＋</a-button>
             </a-tooltip>
+            <a-tooltip
+              v-if="selectedChartReadability"
+              :title="selectedChartReadability.requiresActualSizeInspection
+                ? `当前观察字号约 ${selectedChartReadability.screenMinimumFontSize}px，建议按 1:1 检查`
+                : '按实际尺寸检查当前图表'"
+            >
+              <a-button
+                size="small"
+                :danger="selectedChartReadability.requiresActualSizeInspection"
+                aria-label="1:1检查当前图表"
+                @click="focusSelectedChartAtActualSize"
+              >
+                <FullscreenOutlined aria-hidden="true" />
+                1:1检查
+              </a-button>
+            </a-tooltip>
           </div>
         </div>
       </div>
@@ -493,6 +509,7 @@ import {
   ClearOutlined,
   DeleteOutlined,
   EditOutlined,
+  FullscreenOutlined,
   LinkOutlined,
   RedoOutlined,
   UndoOutlined,
@@ -535,6 +552,7 @@ import {
   planDashboardRefresh,
   type DashboardComponentRequestToken,
   type DashboardRefreshReason,
+  type DashboardRuntimeChange,
 } from "@shared/dashboardRuntime";
 import { dashboardFilterValueKey } from "@shared/dashboardFilterLinkage";
 import {
@@ -542,6 +560,8 @@ import {
   type DashboardBeautifyPresetId,
 } from "@shared/dashboardBeautify";
 import { resolveDashboardThemeRuntime } from "@shared/dashboardThemes";
+import { resolveDashboardComponentFrame } from "@shared/dashboardCanvasPresentation";
+import { resolveChartEditorReadability } from "@shared/chartTypography";
 import DashboardCanvasBackground from "@shared/components/DashboardCanvasBackground.vue";
 import PageStatePanel from "@shared/components/PageStatePanel.vue";
 import { chartSpecForNewWrite, chartVisualSpecForNewWrite, normalizeAnalysisChartDefinition } from "@sanqingqi/schemas";
@@ -570,6 +590,9 @@ const editorThemeRuntime = computed(() => resolveDashboardThemeRuntime({
 const editorRequestCoordinator = new DashboardRequestCoordinator();
 let filterRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingFilterComponentIds = new Set<string>();
+let editorInteractionRefreshQueued = false;
+let editorInteractionRefreshGeneration = 0;
+let pendingEditorInteractionChanges: DashboardRuntimeChange[] = [];
 interface EditorLoadRequest {
   id: string;
   generation: number;
@@ -730,6 +753,16 @@ const fitCanvasScale = computed(() => {
   return Math.min(1, Math.max(0.1, Math.min(widthScale, heightScale)));
 });
 const canvasScale = computed(() => manualCanvasZoom.value ?? fitCanvasScale.value);
+const selectedChartReadability = computed(() => {
+  const component = store.curComponent;
+  if (!component || component.innerType !== 'chart') return null;
+  const frame = resolveDashboardComponentFrame(component, store.canvasStyle.grid);
+  return resolveChartEditorReadability({
+    width: frame.width,
+    height: frame.height,
+    editorViewportScale: canvasScale.value,
+  });
+});
 
 watch(canvasScale, (scale) => {
   customCanvasZoomPercent.value = Math.round(scale * 100);
@@ -768,6 +801,18 @@ function zoomCanvas(direction: -1 | 1) {
     ? zoomOptions.find((option) => option > current + 0.005)
     : [...zoomOptions].reverse().find((option) => option < current - 0.005);
   manualCanvasZoom.value = normalizeCanvasZoom(nextOption ?? current + direction * 0.1);
+}
+
+async function focusSelectedChartAtActualSize() {
+  const componentId = store.curComponent?.innerType === 'chart' ? store.curComponent.id : '';
+  if (!componentId) return;
+  manualCanvasZoom.value = 1;
+  await nextTick();
+  await nextTick();
+  const component = Array.from(canvasGridRef.value?.querySelectorAll<HTMLElement>('[data-component-id]') || [])
+    .find((element) => element.dataset.componentId === componentId);
+  component?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+  component?.focus({ preventScroll: true });
 }
 
 const canvasScalerStyle = computed(() => {
@@ -1764,12 +1809,70 @@ function activeEditorLayoutComponents() {
   return store.componentData.filter((component: any) => component.attr?.isShow !== false);
 }
 
+function mergeEditorRuntimeChanges(
+  previous: DashboardRuntimeChange[],
+  next: DashboardRuntimeChange[],
+): DashboardRuntimeChange[] {
+  const merged = new Map<string, DashboardRuntimeChange>();
+  [...previous, ...next].forEach((change) => {
+    merged.set(`${change.kind}:${change.componentId || ""}`, change);
+  });
+  return [...merged.values()];
+}
+
+function changedRuntimeRecordKeys(
+  next: Record<string, unknown>,
+  previous: Record<string, unknown>,
+): string[] {
+  return [...new Set([...Object.keys(next || {}), ...Object.keys(previous || {})])]
+    .filter((key) => JSON.stringify(next?.[key]) !== JSON.stringify(previous?.[key]));
+}
+
 function changedFilterValueKeys(
   nextValues: Record<string, unknown>,
   previousValues: Record<string, unknown>,
 ): string[] {
   const keys = new Set([...Object.keys(nextValues), ...Object.keys(previousValues)]);
   return [...keys].filter((key) => JSON.stringify(nextValues[key]) !== JSON.stringify(previousValues[key]));
+}
+
+function editorInteractionRefreshReason(changes: DashboardRuntimeChange[]): DashboardRefreshReason {
+  return changes.some((change) => change.kind === "selection") ? "clickLinkage" : "drilldown";
+}
+
+function editorInteractionTargetComponentIds(changes: DashboardRuntimeChange[]): string[] {
+  const components = activeEditorLayoutComponents();
+  const componentIds = new Set<string>();
+  changes
+    .filter((change) => change.kind === "selection" || change.kind === "drill")
+    .forEach((change) => {
+      planDashboardRefresh({
+        components: components as any,
+        currentPageId: store.currentPageId,
+        filterValues: store.filterValues,
+        chartSelections: store.chartSelections,
+        drillStates: store.drillStates,
+        reason: change.kind === "selection" ? "clickLinkage" : "drilldown",
+        sourceComponentId: change.componentId,
+      }).componentIds.forEach((componentId) => componentIds.add(componentId));
+    });
+  return [...componentIds];
+}
+
+function scheduleEditorInteractionRefresh(changes: DashboardRuntimeChange[]) {
+  pendingEditorInteractionChanges = mergeEditorRuntimeChanges(pendingEditorInteractionChanges, changes);
+  if (editorInteractionRefreshQueued) return;
+  editorInteractionRefreshQueued = true;
+  const generation = editorInteractionRefreshGeneration;
+  requestAnimationFrame(() => queueMicrotask(() => {
+    if (generation !== editorInteractionRefreshGeneration) return;
+    const changesToApply = pendingEditorInteractionChanges;
+    pendingEditorInteractionChanges = [];
+    editorInteractionRefreshQueued = false;
+    if (!store.dashboardId || changesToApply.length === 0) return;
+    const componentIds = editorInteractionTargetComponentIds(changesToApply);
+    if (componentIds.length > 0) void refreshEditorData(componentIds, editorInteractionRefreshReason(changesToApply));
+  }));
 }
 
 function scheduleFilterRefresh(filterComponentIds: string[]) {
@@ -1818,7 +1921,7 @@ async function refreshEditorData(componentIds?: string[], refreshReason?: Dashbo
     const preview = await editorRequestCoordinator.runAbortable(
       fingerprint,
       targetComponentIds,
-      (signal) => previewDashboard(id, payload, { signal }),
+      (signal) => previewDashboard(id, payload, { signal, suppressErrorMessage: true }),
     );
     const currentTargetComponentIds = editorRequestCoordinator.currentComponentIdsForRequest(requestToken, targetComponentIds);
     if (currentTargetComponentIds.length === 0) {
@@ -1897,7 +2000,6 @@ async function loadEditorData(request: EditorLoadRequest): Promise<boolean> {
     };
   });
   const canvasStyle = (config as any).canvasStyle || { width: 1920, height: 1080, scale: 1, backgroundColor: "#f0f2f5", backgroundImage: null, grid: 10 };
-  components.forEach((component) => clampComponentToCanvas(component, canvasStyle));
   store.loadConfig(components, canvasStyle, (config as any).pages, (config as any).currentPageId);
   if (!await syncInitialRevision(request)) return false;
   if (!canApplyEditorLoad(request)) return false;
@@ -1912,7 +2014,7 @@ async function loadEditorData(request: EditorLoadRequest): Promise<boolean> {
   const previewPromise = editorRequestCoordinator.runAbortable(
     `${id}:initial:${dashboardRuntimeFingerprint(initialPayload)}`,
     initialComponentIds,
-    (signal) => previewDashboard(id, initialPayload, { ...resourceLoadRequestConfig, signal }),
+    (signal) => previewDashboard(id, initialPayload, { ...resourceLoadRequestConfig, signal, suppressErrorMessage: true }),
   );
   void previewPromise.catch(() => undefined);
   void mergeInitialPreviewDataInBackground(request, requestToken, initialComponentIds, previewPromise);
@@ -1982,6 +2084,21 @@ watch(
 );
 
 watch(
+  () => JSON.stringify({ selections: store.chartSelections, drills: store.drillStates }),
+  (next, previous) => {
+    if (editorLoading.value || !store.dashboardId) return;
+    const nextState = JSON.parse(next || "{}") as { selections?: Record<string, unknown>; drills?: Record<string, unknown> };
+    const previousState = JSON.parse(previous || "{}") as { selections?: Record<string, unknown>; drills?: Record<string, unknown> };
+    const selectionChanges = changedRuntimeRecordKeys(nextState.selections || {}, previousState.selections || {})
+      .map((componentId) => ({ kind: "selection" as const, componentId }));
+    const drillChanges = changedRuntimeRecordKeys(nextState.drills || {}, previousState.drills || {})
+      .map((componentId) => ({ kind: "drill" as const, componentId }));
+    const changes = [...selectionChanges, ...drillChanges];
+    if (changes.length > 0) scheduleEditorInteractionRefresh(changes);
+  },
+);
+
+watch(
   () => route.params.id,
   (id, previousId) => {
     if (String(id || "") === String(previousId || "")) return;
@@ -2007,6 +2124,9 @@ onUnmounted(() => {
   if (filterRefreshTimer) clearTimeout(filterRefreshTimer);
   filterRefreshTimer = null;
   pendingFilterComponentIds = new Set<string>();
+  editorInteractionRefreshGeneration += 1;
+  editorInteractionRefreshQueued = false;
+  pendingEditorInteractionChanges = [];
   liveSync.stop();
   canvasResizeObserver?.disconnect();
   canvasResizeObserver = null;

@@ -17,6 +17,7 @@
       <template v-else-if="dashboard">
         <div :class="dashboardLayoutClass">
           <section v-if="portalLayoutMode === 'business'" class="dashboard-toolbar" aria-label="看板信息与分页">
+            <RouterLink class="portal-inline-directory" to="/dashboards">看板目录</RouterLink>
             <div class="dashboard-header">
               <div class="header-info">
                 <span class="dashboard-kicker">发布看板</span>
@@ -37,14 +38,27 @@
                   </template>
                 </a-dropdown>
                 <a-button v-if="hasActiveInteractions" @click="clearInteractions">清除全部</a-button>
-                <a-button v-if="dashboard.allowExport" :loading="exporting" @click="handleExport">
+                <a-button v-if="dashboard.allowExport" class="header-secondary-action" :loading="exporting" @click="handleExport">
                   <template #icon><DownloadOutlined aria-hidden="true" /></template>
                   导出
                 </a-button>
-                <a-button @click="toggleFavorite" :type="dashboard.isFavorite ? 'primary' : 'default'">
+                <a-button class="header-secondary-action" @click="toggleFavorite" :type="dashboard.isFavorite ? 'primary' : 'default'">
                   <template #icon><StarOutlined :fill="dashboard.isFavorite ? '#fff' : 'none'" aria-hidden="true" /></template>
                   {{ dashboard.isFavorite ? '已收藏' : '收藏' }}
                 </a-button>
+                <a-dropdown class="portal-secondary-actions" trigger="click">
+                  <a-button>更多</a-button>
+                  <template #overlay>
+                    <a-menu>
+                      <a-menu-item v-if="dashboard.allowExport" key="export" @click="handleExport">
+                        导出
+                      </a-menu-item>
+                      <a-menu-item key="favorite" @click="toggleFavorite">
+                        {{ dashboard.isFavorite ? '取消收藏' : '收藏' }}
+                      </a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
               </div>
             </div>
 
@@ -87,27 +101,36 @@
           </section>
 
           <main class="dashboard-canvas-panel">
-            <a-empty v-if="currentComponents.length === 0" class="portal-state-card" description="当前分页暂无组件" />
-
-            <div v-else ref="previewBodyRef" class="portal-reading-shell" :style="readingShellStyle">
-              <div class="portal-presentation-stage" :style="presentationStageStyle">
-                <div class="portal-presentation-canvas" :style="presentationCanvasStyle">
-                  <DashboardCanvasBackground
-                    :background-color="portalCanvasAppearance.backgroundColor"
-                    :background-image="portalCanvasAppearance.backgroundImage"
-                    :background-fit="portalCanvasAppearance.backgroundFit"
-                    :background-position="portalCanvasAppearance.backgroundPosition"
-                    :background-image-height="canvasStyleConfig.backgroundImageHeight"
-                    :background-overlay="portalCanvasAppearance.backgroundOverlay"
-                  />
-            <template v-for="comp in currentComponents" :key="comp.id">
-              <div
-                :data-component-id="comp.id"
-                :class="[readingWidgetClass(comp), { 'portal-widget-card--refreshing': refreshingComponentIds.has(comp.id) }]"
-                :style="presentationWidgetStyle(comp)"
+            <div class="portal-reading-mode-bar" data-portal-reading-mode-control>
+              <a-segmented
+                v-model:value="portalReadingMode"
+                :options="portalReadingModeOptions"
+                size="small"
+                aria-label="看板阅读模式"
+              />
+            </div>
+            <div
+              ref="previewBodyRef"
+              :class="['portal-reading-shell', `portal-reading-shell--${portalReadingMode}`]"
+              :data-portal-reading-mode="portalReadingMode"
+            >
+              <DashboardCanvasPresentationRenderer
+                :components="currentComponents"
+                :canvas-style="rendererCanvasStyle"
+                :layout-mode="portalCanvasLayoutMode"
+                :framing="portalCanvasFraming"
+                :scale-override="portalCanvasScaleOverride"
+                :viewport="previewBodySize"
+                :refreshing-component-ids="refreshingComponentIds"
+                :fit-padding="PORTAL_CANVAS_FIT_PADDING"
+                :text-color="portalRenderTokens.text.primary"
+                root-class="portal-presentation"
+                :widget-class="readingWidgetClass"
+                :widget-surface-style="readingWidgetStyle"
               >
-                <div v-if="isChartLike(comp)" class="portal-chart">
-                  <div v-if="drillBreadcrumbs(comp).length > 1" class="drill-breadcrumb">
+                <template #widget="{ component: comp, widget }">
+                  <div v-if="isChartLike(comp)" class="portal-chart">
+                    <div v-if="drillBreadcrumbs(comp).length > 1" class="drill-breadcrumb">
                     <button
                       v-for="item in drillBreadcrumbs(comp)"
                       :key="item.pathLength"
@@ -117,23 +140,21 @@
                     >
                       {{ item.label }}
                     </button>
-                  </div>
-                  <RuntimeChartRenderer
-                    :spec="chartSpecFor(comp)"
-                    :result="runtimeChartResult(comp)"
-                    :theme="componentTheme(comp)"
-                    :container="runtimeContainer(comp)"
-                    :render-state="runtimeRenderState(comp)"
-                    :selection="selectionFor(comp)"
-                    :format-value="runtimeFormatValue(comp)"
-                    :table-rows="tableRows(comp)"
-                    :table-columns="tableColumns(comp)"
-                    :table-pagination="{ pageSize: 20, size: 'small' }"
-                    :table-scroll="{ x: 'max-content', y: tableScrollHeight(comp) }"
-                    :metric="isMetricCard(comp) ? metricRuntimePayload(comp) : undefined"
-                    :presentation="runtimePresentation(comp)"
-                    @chart-click="(payload) => handleChartClick(comp, payload.params, payload.row)"
-                  >
+                    </div>
+                    <RuntimeChartRenderer
+                      :spec="chartSpecFor(comp)"
+                      :result="runtimeChartResult(comp)"
+                      :theme="componentTheme(comp)"
+                      :container="runtimeContainer(comp, widget)"
+                      :render-state="runtimeRenderState(comp)"
+                      :selection="selectionFor(comp)"
+                      :format-value="runtimeFormatValue(comp)"
+                      :table-rows="tableRows(comp)"
+                      :table-columns="tableColumns(comp)"
+                      :metric="isMetricCard(comp) ? metricRuntimePayload(comp, widget) : undefined"
+                      :presentation="runtimePresentation(comp, widget)"
+                      @chart-click="(payload) => handleChartClick(comp, payload.params, payload.row)"
+                    >
                     <template #overlay>
                       <button
                         v-if="!isMetricCard(comp) && chartHasData(comp)"
@@ -154,63 +175,46 @@
                     <template #empty>
                       <a-empty class="widget-empty portal-widget-card__state" description="当前条件下暂无数据" />
                     </template>
-                  </RuntimeChartRenderer>
-                </div>
+                    </RuntimeChartRenderer>
+                  </div>
 
-                <div
-                  v-else-if="comp.innerType === 'text'"
-                  class="text-component"
-                  v-html="comp.richTextConfig?.content || '文本'"
-                ></div>
+                  <div
+                    v-else-if="comp.innerType === 'text'"
+                    class="text-component"
+                    v-html="comp.richTextConfig?.content || '文本'"
+                  ></div>
 
-                <div v-else-if="comp.innerType === 'picture'" class="picture-component">
-                  <img
-                    v-if="comp.pictureConfig?.src"
-                    :src="comp.pictureConfig.src"
-                    :style="{ objectFit: pictureFit(comp) }"
-                  />
-                  <a-empty v-else class="widget-empty" description="暂无图片" />
-                </div>
+                  <div v-else-if="comp.innerType === 'picture'" class="picture-component">
+                    <img
+                      v-if="comp.pictureConfig?.src"
+                      :src="comp.pictureConfig.src"
+                      :style="{ objectFit: pictureFit(comp) }"
+                    />
+                    <a-empty v-else class="widget-empty" description="暂无图片" />
+                  </div>
 
-                <div v-else-if="comp.innerType === 'filter'" class="filter-component">
-                  <span class="filter-label">{{ comp.filterConfig?.title || '筛选器' }}</span>
-                  <a-select
-                    v-if="comp.filterConfig?.filterType === 'select'"
-                    :value="filterControlValue(comp)"
-                    class="filter-control"
-                    size="small"
-                    :options="filterOptions(comp)"
-                    allow-clear
-                    @change="(value: unknown) => updateFilter(comp, value)"
-                  />
-                  <a-input
-                    v-else-if="comp.filterConfig?.filterType === 'input'"
-                    :value="filterControlValue(comp)"
-                    class="filter-control"
-                    size="small"
-                    allow-clear
-                    @change="(event: any) => updateFilter(comp, event.target.value)"
-                    @press-enter="() => scheduleFilterChange([{ kind: 'filter', componentId: comp.id }], 0)"
-                  />
-                  <a-range-picker
-                    v-else-if="comp.filterConfig?.filterType === 'dateRange'"
-                    :value="dateRangeFilterValue(comp)"
-                    class="filter-control"
-                    size="small"
-                    @change="(_dates: unknown, dateStrings: string[]) => updateFilter(comp, dateStrings)"
-                  />
-                </div>
+                  <div v-else-if="comp.innerType === 'filter'" class="filter-component">
+                    <DashboardFilterRenderer
+                      :component="comp"
+                      :value="filterControlValue(comp)"
+                      :options="filterRuntimeOptions(comp)"
+                      :loading="filterOptionState(comp).loading"
+                      :error="filterOptionState(comp).error"
+                      @change="(value: unknown) => updateFilter(comp, value)"
+                      @retry="() => retryPortalFilterOptions(comp)"
+                    />
+                  </div>
 
-                <div v-else class="decoration-component">
-                  <span>{{ comp.label || comp.title || comp.innerType }}</span>
-                </div>
-                <div v-if="refreshingComponentIds.has(comp.id)" class="portal-widget-card__refresh-indicator">
-                  <span></span>正在联动更新
-                </div>
-              </div>
-            </template>
-                </div>
-              </div>
+                  <div v-else class="decoration-component">
+                    <span>{{ comp.label || comp.title || comp.innerType }}</span>
+                  </div>
+                </template>
+              </DashboardCanvasPresentationRenderer>
+              <a-empty
+                v-if="currentComponents.length === 0"
+                class="portal-state-card portal-empty-overlay"
+                description="当前分页暂无组件"
+              />
             </div>
           </main>
         </div>
@@ -270,23 +274,26 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
-import dayjs from "dayjs";
 import {
   DownloadOutlined,
   StarOutlined,
   TableOutlined,
 } from "@ant-design/icons-vue";
 import { buildChartDataResult, migrateLegacyChartConfigToSpec } from "@sanqingqi/schemas";
-import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec, DashboardChartOverrides, DashboardChartSourceRef, QueryPlan } from "@sanqingqi/schemas";
+import type { ChartDataResult, ChartDataSource, ChartSpec, ChartVisualSpec, DashboardChartOverrides, DashboardChartSourceRef, DashboardFilterOptionSource, QueryPlan } from "@sanqingqi/schemas";
 import { buildChartDetailTable, type ChartDetailTable } from "@shared/chartDetailTable";
 import { apiGet, apiGetRaw, apiPost } from "../../services/api";
 import { apiErrorStatus, resourceStatusPath } from "@shared/apiError";
+import { runBoundedAsyncPool } from "@shared/boundedAsyncPool";
 import { canApplyResourceRequest } from "@shared/resourceRequestGuard";
 import RuntimeChartRenderer from "@shared/components/RuntimeChartRenderer.vue";
-import DashboardCanvasBackground from "@shared/components/DashboardCanvasBackground.vue";
+import DashboardCanvasPresentationRenderer from "@shared/components/DashboardCanvasPresentationRenderer.vue";
+import DashboardFilterRenderer from "@shared/components/DashboardFilterRenderer.vue";
+import type { DashboardCanvasPresentationWidget } from "@shared/dashboardCanvasPresentation";
 import { chartMeasuresForQuery } from "@shared/chartConfig";
 import { resolveChartLabelVisibility } from "@shared/chartRuntimeOption";
-import { dashboardFilterValueKey } from "@shared/dashboardFilterLinkage";
+import { mergeChartVisual } from "@shared/chartVisualConfig";
+import { dashboardFilterValueKey, normalizeFilterOptionSource } from "@shared/dashboardFilterLinkage";
 import { formatDashboardValue, resolveMetricDisplayParts } from "@shared/dashboardValueFormat";
 import { resolveDashboardComponentRenderState } from "@shared/dashboardVisualState";
 import { resolveDashboardChartType } from "@shared/dashboardComponentSemantics";
@@ -319,16 +326,22 @@ import {
   resolveDashboardLayoutThemeId,
   resolveDashboardLayoutMode,
 } from "@shared/dashboardPreviewLayout";
-import {
-  materializeDashboardLayoutVariant,
-  visibleDashboardLayoutComponents,
-} from "@shared/dashboardLayoutVariants";
+import { visibleDashboardLayoutComponents } from "@shared/dashboardLayoutVariants";
 import {
   acceptPortalDataResponse,
+  enforcePortalPartialDataGuard,
+  hasExactPortalComponentSet,
+  parsePortalRevisionIdentity,
+  portalDashboardDataComponentIds,
   portalThemeFromSnapshot,
+  resolvePortalDataApplyPlan,
+  resolvePortalPartialDataGuard,
+  samePortalRevisionIdentity,
   usePortalRevisionSync,
+  type PortalRevisionActivation,
   type PortalRevisionIdentity,
   type PortalRevisionResponse,
+  type PortalRevisionState,
 } from "../../composables/usePortalRevisionSync";
 import {
   activeDrillLevel,
@@ -342,6 +355,7 @@ import {
 import {
   affectedRuntimeComponentIds,
   buildDashboardRuntimePayload,
+  buildDashboardRuntimePayloadForAllPages,
   chartSelectionChangeComponentIds,
   dashboardFilterRefreshDebounceMs,
   dashboardRuntimeFingerprint,
@@ -473,6 +487,7 @@ interface FilterConfig {
   defaultValue?: unknown;
   contextKey?: string;
   options?: Array<{ label: string; value: unknown }>;
+  optionSource?: DashboardFilterOptionSource;
   fieldMapping?: Record<string, string>;
   targetMappings?: Array<{
     componentId: string;
@@ -583,6 +598,24 @@ const dashboard = ref<DashboardDetail | null>(null);
 const componentData = ref<DashboardData | null>(null);
 const exporting = ref(false);
 const filterValues = ref<Record<string, unknown>>({});
+type PortalFilterOptionState = {
+  options: Array<{ label: string; value: unknown }>;
+  loading: boolean;
+  error: string;
+  revisionKey: string;
+};
+const filterOptionStates = ref<Record<string, PortalFilterOptionState>>({});
+let filterOptionLoadGeneration = 0;
+const PORTAL_FILTER_OPTION_CONCURRENCY = 3;
+type PortalReadingMode = 'adaptive' | 'authored';
+const portalReadingMode = ref<PortalReadingMode>('adaptive');
+const portalReadingModeOptions = [
+  { label: '适应阅读', value: 'adaptive' },
+  { label: '原始布局', value: 'authored' },
+];
+const portalCanvasLayoutMode = computed(() => portalReadingMode.value === 'adaptive' ? 'adaptive' : 'canvas');
+const portalCanvasFraming = computed(() => portalReadingMode.value === 'authored' ? 'authored' : 'optimize');
+const portalCanvasScaleOverride = computed(() => portalReadingMode.value === 'authored' ? 1 : null);
 const previewBodyRef = ref<HTMLElement | null>(null);
 const previewBodySize = ref({ width: 1440, height: 760 });
 const refreshingComponentIds = ref(new Set<string>());
@@ -596,6 +629,7 @@ const currentPublishRevision = ref<string | null>(null);
 const currentDataRevision = ref<string | null>(null);
 const currentPermissionRevision = ref<string | null>(null);
 const PORTAL_CANVAS_FIT_PADDING = 8;
+const transparentReadingComponentKinds = new Set(["metricCard", "filter"]);
 const portalThemeRuntime = computed(() => resolveDashboardThemeRuntime({
   layoutMode: portalLayoutMode.value,
   themeId: canvasStyleConfig.value.themeId,
@@ -639,27 +673,31 @@ const focusedChart = ref<EditorComponent | null>(null);
 const focusTitleRef = ref<HTMLElement | null>(null);
 const restoreChartFocusTrigger = ref<HTMLElement | null>(null);
 const MIN_REFRESH_FEEDBACK_MS = 180;
-const CLICK_LINKAGE_BATCH_MS = 50;
 const requestCoordinator = new DashboardRequestCoordinator();
 let dashboardRouteGeneration = 0;
 let dashboardViewActive = true;
+let suppressCommittedPageRefresh = false;
 let filterRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-let interactionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let interactionRefreshQueued = false;
+let interactionRefreshGeneration = 0;
 let pendingFilterChanges: DashboardRuntimeChange[] = [];
 let pendingInteractionChanges: DashboardRuntimeChange[] = [];
 const portalRevisionSync = usePortalRevisionSync({
   fetchRevision: fetchPortalRevisionSnapshot,
-  onReload: () => reloadProtectedPortalDashboard(),
-  onRefreshData: async () => {
+  onReload: (revision) => reloadProtectedPortalDashboard(revision),
+  onRefreshData: async (revision) => {
     const id = route.params.id as string;
     if (!id) throw new Error("看板标识缺失");
-    const componentIds = currentDataComponentIds();
-    return fetchComponentData(id, buildRuntimePayload(componentIds, "dataRevision"), false, {
+    const componentIds = portalDashboardDataComponentIds(activeLayoutComponents.value);
+    if (componentIds.length === 0) return revision;
+    return fetchComponentData(id, buildAllPagesRuntimePayload(componentIds, "dataRevision"), true, {
       rethrow: true,
-      commitRevision: false,
+      expectedRevision: revision,
+      deferApply: true,
     });
   },
-  onRevalidatePermission: () => reloadProtectedPortalDashboard(),
+  onRevalidatePermission: (revision) => revalidateProtectedPortalDashboard(revision),
+  onCommit: (state) => updatePortalRevisionRefs(state.revision),
 });
 
 const currentPageIndex = computed(() => {
@@ -705,24 +743,6 @@ const portalFilterChips = computed<PortalFilterChip[]>(() => {
   return resolvePortalFilterChips({ filters, interactions });
 });
 
-const presentationFitScale = computed(() => {
-  const canvasWidth = Number(canvasStyleConfig.value.width || 1920);
-  const canvasHeight = Number(canvasStyleConfig.value.height || 1080);
-  const availableWidth = Math.max(0, previewBodySize.value.width - PORTAL_CANVAS_FIT_PADDING);
-  const availableHeight = Math.max(0, previewBodySize.value.height - PORTAL_CANVAS_FIT_PADDING);
-  if (portalLayoutMode.value === "business") return Math.min(1, Math.max(0.62, availableWidth / canvasWidth));
-  return Math.min(1, Math.max(0.22, availableWidth / canvasWidth), Math.max(0.22, availableHeight / canvasHeight));
-});
-const presentationStageStyle = computed(() => ({
-  width: `${Math.round((canvasStyleConfig.value.width || 1920) * presentationFitScale.value)}px`,
-  height: `${Math.round((canvasStyleConfig.value.height || 1080) * presentationFitScale.value)}px`,
-}));
-const presentationCanvasStyle = computed(() => ({
-  width: `${canvasStyleConfig.value.width || 1920}px`,
-  height: `${canvasStyleConfig.value.height || 1080}px`,
-  transform: `scale(${presentationFitScale.value})`,
-  transformOrigin: 'top left',
-}));
 const publishedThemeCanvas = computed(() =>
   isDashboardThemeRuntimeSnapshot(dashboard.value?.themeSnapshot)
     ? portalThemeRuntime.value.canvas
@@ -741,8 +761,9 @@ const portalCanvasAppearance = computed(() => ({
     ? publishedThemeCanvas.value.backgroundOverlay
     : canvasStyleConfig.value.backgroundOverlay,
 }));
-const readingShellStyle = computed(() => ({
-  backgroundColor: portalCanvasAppearance.value.backgroundColor,
+const rendererCanvasStyle = computed(() => ({
+  ...canvasStyleConfig.value,
+  ...portalCanvasAppearance.value,
 }));
 const readingComponentMap = computed(() => new Map(currentComponents.value.map((component) => [component.id, component])));
 const focusedChartTitle = computed(() => focusedChart.value ? chartTitle(focusedChart.value) : "图表明细");
@@ -772,6 +793,10 @@ function componentTheme(comp: EditorComponent) {
 
 function componentTokens(comp: EditorComponent) {
   return componentTheme(comp).tokens;
+}
+
+function asEditorComponent(component: unknown): EditorComponent {
+  return component as EditorComponent;
 }
 
 function normalizePages(rawPages: DashboardPage[] | undefined): DashboardPage[] {
@@ -843,22 +868,6 @@ function chartDataSourceFor(comp: EditorComponent): ChartDataSource {
 
 function hasOwn(source: Record<string, unknown>, key: string) {
   return Object.prototype.hasOwnProperty.call(source, key);
-}
-
-function mergeChartVisual(...layers: Array<Partial<ChartVisualSpec> | undefined>): ChartVisualSpec {
-  const merged: ChartVisualSpec = {};
-  for (const layer of layers) {
-    if (!layer || typeof layer !== "object") continue;
-    Object.assign(merged, layer);
-    if (layer.label) merged.label = { ...(merged.label || {}), ...layer.label };
-    if (layer.axis) merged.axis = { ...(merged.axis || {}), ...layer.axis };
-    if (layer.bar) merged.bar = { ...(merged.bar || {}), ...layer.bar };
-    if (layer.line) merged.line = { ...(merged.line || {}), ...layer.line };
-    if (layer.legend) merged.legend = { ...(merged.legend || {}), ...layer.legend };
-    if (layer.table) merged.table = { ...(merged.table || {}), ...layer.table };
-    if (layer.metric) merged.metric = { ...(merged.metric || {}), ...layer.metric };
-  }
-  return merged;
 }
 
 function visualOverridesFromCurrentViewConfig(viewConfig: Record<string, unknown>): Partial<ChartVisualSpec> {
@@ -1037,13 +1046,7 @@ function normalizeComponents(
       : null;
     return normalizedComponent;
   });
-  return materializeDashboardLayoutVariant({
-    layoutMode: canvasStyleConfig.value.layoutMode,
-    components: normalized,
-    canvasStyle: canvasStyleConfig.value,
-    pages: pages.value,
-    currentPageId: currentPageId.value,
-  }).components as EditorComponent[];
+  return normalized;
 }
 
 function mergePreviewComponents(previewComponents: ComponentDataItem[]) {
@@ -1103,28 +1106,18 @@ function componentForReadingItem(id: string): EditorComponent {
   return readingComponentMap.value.get(id) as EditorComponent;
 }
 
-function presentationWidgetStyle(comp: EditorComponent): Record<string, string | number> {
-  const style = readingWidgetStyle(comp);
-  const px = (canvasStyleConfig.value.grid || 10) * 2;
-  return {
-    ...style,
-    position: 'absolute',
-    left: `${(comp.x || 0) * px}px`,
-    top: `${(comp.y || 0) * px}px`,
-    width: `${(comp.sizeX || 18) * px}px`,
-    height: `${(comp.sizeY || 12) * px}px`,
-  };
-}
-
-function readingWidgetClass(comp: EditorComponent) {
+function readingWidgetClass(component: unknown) {
+  const comp = asEditorComponent(component);
   const kind = comp.innerType || comp.componentType || "unknown";
   return `portal-widget-card portal-widget-card--${kind}`;
 }
 
-function readingWidgetStyle(comp: EditorComponent): Record<string, string | number> {
+function readingWidgetStyle(component: unknown): Record<string, string | number> {
+  const comp = asEditorComponent(component);
   const theme = componentTheme(comp);
   const tokens = theme.tokens;
   const style = comp.style || {};
+  const transparentSurface = transparentReadingComponentKinds.has(comp.innerType);
   const surface = resolveDashboardComponentSurface({
     componentKind: comp.innerType,
     chartType: chartType(comp),
@@ -1136,9 +1129,9 @@ function readingWidgetStyle(comp: EditorComponent): Record<string, string | numb
     opacity: style.opacity ?? 1,
     borderRadius: `${theme.component.radius}px`,
     border: surface.border,
-    backgroundColor: surface.backgroundColor,
+    backgroundColor: transparentReadingComponentKinds.has(comp.innerType) ? "transparent" : surface.backgroundColor,
     color: style.color || tokens.text.primary,
-    boxShadow: surface.boxShadow,
+    boxShadow: transparentSurface ? "none" : surface.boxShadow,
     backgroundSize: "cover",
     "--portal-surface-canvas": tokens.canvas.background,
     "--portal-surface-component": tokens.surface.component,
@@ -1153,22 +1146,6 @@ function readingWidgetStyle(comp: EditorComponent): Record<string, string | numb
   };
   if (style.backgroundImage) nextStyle.backgroundImage = `url(${style.backgroundImage})`;
   return nextStyle;
-}
-
-function componentLogicalSize(comp: EditorComponent) {
-  return {
-    width: Math.max(240, (comp.sizeX || 18) * (canvasStyleConfig.value.grid || 10) * 2),
-    height: Math.max(160, (comp.sizeY || 12) * (canvasStyleConfig.value.grid || 10) * 2),
-  };
-}
-
-function componentPixelSize(comp: EditorComponent) {
-  const logical = componentLogicalSize(comp);
-  const scale = Math.max(0.01, Number(presentationFitScale.value) || 1);
-  return {
-    width: Math.max(1, Math.round(logical.width * scale)),
-    height: Math.max(1, Math.round(logical.height * scale)),
-  };
 }
 
 function pictureFit(comp: EditorComponent) {
@@ -1325,11 +1302,6 @@ function chartDetailTable(comp: EditorComponent): ChartDetailTable {
   });
 }
 
-function tableScrollHeight(comp: EditorComponent) {
-  const px = (canvasStyleConfig.value.grid || 10) * 2;
-  return Math.max(120, comp.sizeY * px - 64);
-}
-
 function formatNumber(value: number, comp: EditorComponent, fieldName?: string) {
   const fieldConfig = fieldName ? yFieldConfigs(comp).find((field) => field.field === fieldName) : yFieldConfigs(comp)[0];
   return formatDashboardValue(value, comp.viewConfig || {}, fieldConfig);
@@ -1339,8 +1311,8 @@ function metricCardConfigFor(comp: EditorComponent) {
   return normalizeMetricCardConfig((comp.viewConfig || {}) as Record<string, unknown>);
 }
 
-function metricRenderMetrics(comp: EditorComponent) {
-  return createRenderMetrics(componentLogicalSize(comp), 1, window.devicePixelRatio || 1);
+function metricRenderMetrics(_comp: EditorComponent, widget: DashboardCanvasPresentationWidget) {
+  return createRenderMetrics(widget.runtimeContainer, 1, window.devicePixelRatio || 1);
 }
 
 function metricRenderItems(comp: EditorComponent) {
@@ -1378,24 +1350,24 @@ function metricAccessibilityText(comp: EditorComponent, item: MetricCardItem, va
   return `${label}：${valueText}，显示单位：${unitText}，口径：${numerator} 除以 ${denominator} 后乘以 ${multiplier}`;
 }
 
-function metricLayout(comp: EditorComponent) {
+function metricLayout(comp: EditorComponent, widget: DashboardCanvasPresentationWidget) {
   const config = metricCardConfigFor(comp);
   const tokens = componentTokens(comp);
   return solveMetricCardLayout({
     layout: config.requestedLayout,
     itemCount: config.metricItems.length,
-    metrics: metricRenderMetrics(comp),
+    metrics: metricRenderMetrics(comp, widget),
     spacing: tokens.metric.itemGap,
     legacyMode: config.legacyMode,
   });
 }
 
-function metricTypography(comp: EditorComponent) {
+function metricTypography(comp: EditorComponent, widget: DashboardCanvasPresentationWidget) {
   const tokens = componentTokens(comp);
-  const layout = metricLayout(comp);
+  const layout = metricLayout(comp, widget);
   return solveMetricTypography({
-    metrics: metricRenderMetrics(comp),
-    itemRects: layout.itemRects,
+    metrics: metricRenderMetrics(comp, widget),
+    layout,
     items: metricRenderItems(comp).map((item) => ({
       label: item.label,
       fullText: item.displayParts.fullText,
@@ -1426,12 +1398,12 @@ function metricRenderState(comp: EditorComponent) {
   });
 }
 
-function metricRuntimePayload(comp: EditorComponent) {
+function metricRuntimePayload(comp: EditorComponent, widget: DashboardCanvasPresentationWidget) {
   return {
     items: metricRenderItems(comp),
-    metrics: metricRenderMetrics(comp),
-    layout: metricLayout(comp),
-    typography: metricTypography(comp),
+    metrics: metricRenderMetrics(comp, widget),
+    layout: metricLayout(comp, widget),
+    typography: metricTypography(comp, widget),
   };
 }
 
@@ -1467,20 +1439,15 @@ function runtimeRenderState(comp: EditorComponent) {
   return isMetricCard(comp) ? metricRenderState(comp) : componentRenderState(comp);
 }
 
-function runtimeContainer(comp: EditorComponent) {
+function runtimeContainer(comp: EditorComponent, widget: DashboardCanvasPresentationWidget) {
   return {
-    ...componentPixelSize(comp),
+    ...widget.runtimeContainer,
     role: isMetricCard(comp) ? "metric" : isTableChart(comp) ? "table" : "panel",
-    density: presentationFitScale.value < 0.74 ? "compact" : "normal",
   } as const;
 }
 
-function runtimePresentation(comp: EditorComponent) {
-  return {
-    enabled: true,
-    renderScale: presentationFitScale.value,
-    fontWeight: 650,
-  } as const;
+function runtimePresentation(_comp: EditorComponent, widget: DashboardCanvasPresentationWidget) {
+  return widget.runtimePresentation;
 }
 
 function runtimeFormatValue(comp: EditorComponent) {
@@ -1531,9 +1498,9 @@ function clearDashboardInteractions() {
 
 function clearScheduledRefreshes() {
   if (filterRefreshTimer) clearTimeout(filterRefreshTimer);
-  if (interactionRefreshTimer) clearTimeout(interactionRefreshTimer);
   filterRefreshTimer = null;
-  interactionRefreshTimer = null;
+  interactionRefreshGeneration += 1;
+  interactionRefreshQueued = false;
   pendingFilterChanges = [];
   pendingInteractionChanges = [];
 }
@@ -1548,9 +1515,15 @@ function clearProtectedPortalState() {
   currentPageId.value = "page_1";
   canvasStyleConfig.value = { ...defaultCanvasStyle };
   filterValues.value = {};
+  filterOptionLoadGeneration += 1;
+  filterOptionStates.value = {};
   refreshingComponentIds.value = new Set();
   refreshingVersions.clear();
   clearDashboardInteractions();
+}
+
+function isAbortError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { name?: string }).name === "AbortError");
 }
 
 function clearDashboardInteractionSource(componentId: string) {
@@ -1583,8 +1556,10 @@ function handleChartClick(comp: EditorComponent, params: unknown, runtimeRow?: R
   const linkageField = vc.clickLinkage?.sourceField || activeDrillFieldFor(comp) || defaultClickField(comp as any);
   const drillField = activeDrillFieldFor(comp) || defaultClickField(comp as any);
   const valueField = linkageField || drillField;
-  const value = valueField ? row[valueField] : (params as any)?.name;
-  if (value === undefined || value === null || value === "") return;
+  const value = valueField
+    ? (Object.prototype.hasOwnProperty.call(row, valueField) ? row[valueField] : (params as any)?.name)
+    : (params as any)?.name;
+  if (value === undefined || value === "") return;
   const changes: DashboardRuntimeChange[] = [];
   if (vc.clickLinkage?.enabled && linkageField) {
     changes.push(
@@ -1620,10 +1595,6 @@ function focusChartTitleAfterOpen() {
   );
 }
 
-function filterOptions(comp: EditorComponent) {
-  return (comp.filterConfig?.options || []).map((item) => ({ label: String(item.label), value: item.value }));
-}
-
 function filterValueKey(comp: EditorComponent) {
   return dashboardFilterValueKey(comp as any);
 }
@@ -1632,16 +1603,104 @@ function filterControlValue(comp: EditorComponent) {
   return filterValues.value[filterValueKey(comp)];
 }
 
-function currentDataComponentIds() {
-  return currentComponents.value
-    .filter((component) => isChartLike(component))
-    .map((component) => component.id);
+function filterOptionState(comp: EditorComponent): PortalFilterOptionState {
+  return filterOptionStates.value[comp.id] || { options: [], loading: false, error: '', revisionKey: '' };
 }
 
-function dateRangeFilterValue(comp: EditorComponent) {
-  const value = filterControlValue(comp);
-  if (!Array.isArray(value) || value.length !== 2 || !value[0] || !value[1]) return undefined;
-  return [dayjs(value[0] as any), dayjs(value[1] as any)];
+function filterRuntimeOptions(comp: EditorComponent) {
+  const source = normalizeFilterOptionSource(comp.filterConfig as any);
+  return source.mode === 'static' ? source.options : filterOptionState(comp).options;
+}
+
+function portalFilterOptionRevisionKey(revision: PortalRevisionIdentity): string {
+  return [revision.publishRevision, revision.dataRevision, revision.permissionRevision].join(':');
+}
+
+async function loadPortalFilterOptions(
+  comp: EditorComponent,
+  revision: PortalRevisionIdentity,
+  generation: number,
+) {
+  const source = normalizeFilterOptionSource(comp.filterConfig as any);
+  if (source.mode === 'static' || (comp.filterConfig?.filterType !== 'select' && comp.filterConfig?.filterType !== 'checkbox')) return;
+  const dashboardId = String(route.params.id || '');
+  if (!dashboardId) return;
+  const revisionKey = portalFilterOptionRevisionKey(revision);
+  const previous = filterOptionState(comp);
+  filterOptionStates.value = {
+    ...filterOptionStates.value,
+    [comp.id]: {
+      options: previous.revisionKey === revisionKey ? previous.options : [],
+      loading: true,
+      error: '',
+      revisionKey,
+    },
+  };
+  try {
+    const response = await apiPost<{
+      options: Array<{ label: string; value: unknown }>;
+    }>(`/api/portal/dashboards/${dashboardId}/filter-options/${comp.id}`, {
+      publishRevision: revision.publishRevision,
+    });
+    const committed = portalRevisionSync.getState().revision;
+    if (
+      generation !== filterOptionLoadGeneration
+      || String(route.params.id || '') !== dashboardId
+      || !committed
+      || portalFilterOptionRevisionKey(committed) !== revisionKey
+    ) return;
+    filterOptionStates.value = {
+      ...filterOptionStates.value,
+      [comp.id]: { options: response.data.options || [], loading: false, error: '', revisionKey },
+    };
+  } catch (requestError: any) {
+    if (generation !== filterOptionLoadGeneration || String(route.params.id || '') !== dashboardId) return;
+    filterOptionStates.value = {
+      ...filterOptionStates.value,
+      [comp.id]: {
+        options: previous.revisionKey === revisionKey ? previous.options : [],
+        loading: false,
+        error: requestError?.response?.data?.message || requestError?.message || '筛选选项加载失败',
+        revisionKey,
+      },
+    };
+  }
+}
+
+async function loadPortalFilterOptionsForCommittedRevision(revision: PortalRevisionIdentity) {
+  const generation = ++filterOptionLoadGeneration;
+  const dynamicFilters = components.value.filter((component) => {
+    if (component.innerType !== 'filter') return false;
+    const source = normalizeFilterOptionSource(component.filterConfig as any);
+    return source.mode !== 'static'
+      && (component.filterConfig?.filterType === 'select' || component.filterConfig?.filterType === 'checkbox');
+  });
+  const revisionKey = portalFilterOptionRevisionKey(revision);
+  markPortalFilterOptionsLoading(dynamicFilters, revisionKey);
+  await runBoundedAsyncPool(dynamicFilters, PORTAL_FILTER_OPTION_CONCURRENCY, async (comp) => {
+    if (generation !== filterOptionLoadGeneration) return;
+    await loadPortalFilterOptions(comp, revision, generation);
+  });
+}
+
+function markPortalFilterOptionsLoading(filters: EditorComponent[], revisionKey: string) {
+  const nextStates = { ...filterOptionStates.value };
+  for (const comp of filters) {
+    const previous = filterOptionState(comp);
+    nextStates[comp.id] = {
+      options: previous.revisionKey === revisionKey ? previous.options : [],
+      loading: true,
+      error: '',
+      revisionKey,
+    };
+  }
+  filterOptionStates.value = nextStates;
+}
+
+function retryPortalFilterOptions(comp: EditorComponent) {
+  const revision = portalRevisionSync.getState().revision;
+  if (!revision) return;
+  void loadPortalFilterOptions(comp, revision, filterOptionLoadGeneration);
 }
 
 function dashboardRuntimeInput() {
@@ -1654,8 +1713,23 @@ function dashboardRuntimeInput() {
   };
 }
 
-function buildRuntimePayload(componentIds?: string[], refreshReason?: DashboardRefreshReason) {
+function buildRuntimePayload(
+  componentIds?: string[],
+  refreshReason?: DashboardRefreshReason,
+) {
   const payload = buildDashboardRuntimePayload(dashboardRuntimeInput());
+  return {
+    ...payload,
+    ...(componentIds?.length ? { componentIds } : {}),
+    ...(refreshReason ? { refreshReason } : {}),
+  };
+}
+
+function buildAllPagesRuntimePayload(
+  componentIds?: string[],
+  refreshReason?: DashboardRefreshReason,
+) {
+  const payload = buildDashboardRuntimePayloadForAllPages(dashboardRuntimeInput());
   return {
     ...payload,
     ...(componentIds?.length ? { componentIds } : {}),
@@ -1721,29 +1795,11 @@ function mergeRuntimeChanges(
 }
 
 function revisionIdentityFromDetail(detail: DashboardDetail): PortalRevisionIdentity | null {
-  if (!detail.publishRevision || !detail.dataRevision || !detail.permissionRevision) return null;
-  return {
-    dashboardId: detail.dashboardId,
-    publishRevision: detail.publishRevision,
-    dashboardConfigRevision: detail.dashboardConfigRevision,
-    dataRevision: detail.dataRevision,
-    permissionRevision: detail.permissionRevision,
-    presentationPolicyVersion: detail.presentationPolicyVersion,
-    presentationPolicyFingerprint: detail.presentationPolicyFingerprint,
-  };
+  return parsePortalRevisionIdentity(detail);
 }
 
 function revisionIdentityFromData(data: DashboardData): PortalRevisionIdentity | null {
-  if (!data.publishRevision || !data.dataRevision || !data.permissionRevision) return null;
-  return {
-    dashboardId: data.dashboardId,
-    publishRevision: data.publishRevision,
-    dashboardConfigRevision: data.dashboardConfigRevision,
-    dataRevision: data.dataRevision,
-    permissionRevision: data.permissionRevision,
-    presentationPolicyVersion: data.presentationPolicyVersion,
-    presentationPolicyFingerprint: data.presentationPolicyFingerprint,
-  };
+  return parsePortalRevisionIdentity(data);
 }
 
 function updatePortalRevisionRefs(revision: PortalRevisionIdentity | null) {
@@ -1752,9 +1808,15 @@ function updatePortalRevisionRefs(revision: PortalRevisionIdentity | null) {
   currentPermissionRevision.value = revision?.permissionRevision ?? null;
 }
 
-function setCurrentPortalRevision(revision: PortalRevisionIdentity | null) {
-  updatePortalRevisionRefs(revision);
-  portalRevisionSync.setCurrentRevision(revision);
+function commitPortalRevisionState(
+  revision: PortalRevisionIdentity | null,
+  etag?: string,
+) {
+  const committed = portalRevisionSync.getState();
+  portalRevisionSync.commitState({
+    revision,
+    etag: etag ?? (samePortalRevisionIdentity(committed.revision, revision) ? committed.etag : undefined),
+  });
 }
 
 type ResourceRequestContext = {
@@ -1791,6 +1853,7 @@ async function navigateToResourceStatus(
   const statusPath = resourceStatusPath(requestError);
   if (!statusPath) return false;
   clearProtectedPortalState();
+  commitPortalRevisionState(null, undefined);
   error.value = true;
   loading.value = false;
   if (route.path !== statusPath) {
@@ -1808,7 +1871,9 @@ async function fetchPortalRevisionSnapshot(etag?: string): Promise<PortalRevisio
     if (!isCurrentResourceRequest(requestContext)) return { status: 304, etag: response.etag, data: null };
     if (response.status === 304) return { status: 304, etag: response.etag, data: null };
     if (response.code !== 0 || !response.data) throw new Error(response.message || "发布版本检查失败");
-    return { status: response.status, etag: response.etag, data: response.data };
+    const revision = parsePortalRevisionIdentity(response.data);
+    if (!revision) throw new Error("发布版本身份不完整");
+    return { status: response.status, etag: response.etag, data: revision };
   } catch (requestError: any) {
     await navigateToResourceStatus(requestError, requestContext);
     throw requestError;
@@ -1839,13 +1904,16 @@ function scheduleFilterChange(
 
 function scheduleInteractionRefresh(changes: DashboardRuntimeChange[]) {
   pendingInteractionChanges = mergeRuntimeChanges(pendingInteractionChanges, changes);
-  if (interactionRefreshTimer) clearTimeout(interactionRefreshTimer);
-  interactionRefreshTimer = setTimeout(() => {
+  if (interactionRefreshQueued) return;
+  interactionRefreshQueued = true;
+  const generation = interactionRefreshGeneration;
+  requestAnimationFrame(() => queueMicrotask(() => {
+    if (generation !== interactionRefreshGeneration) return;
     const changesToApply = pendingInteractionChanges;
     pendingInteractionChanges = [];
-    interactionRefreshTimer = null;
+    interactionRefreshQueued = false;
     void handleFilterChange(changesToApply);
-  }, CLICK_LINKAGE_BATCH_MS);
+  }));
 }
 
 function clearPortalChip(chip: PortalFilterChip) {
@@ -1870,14 +1938,98 @@ async function handleFilterChange(changes: DashboardRuntimeChange[] = [], explic
 type PortalLoadOptions = {
   rethrow?: boolean;
   commitRevision?: boolean;
+  expectedRevision?: PortalRevisionIdentity;
+  preserveVisibleSnapshot?: boolean;
+  deferCommit?: boolean;
 };
 
-async function reloadProtectedPortalDashboard() {
-  clearProtectedPortalState();
-  return loadAll({ rethrow: true, commitRevision: false });
+type PortalDashboardSnapshot = {
+  dashboard: DashboardDetail;
+  canvasStyle: CanvasStyle;
+  pages: DashboardPage[];
+  currentPageId: string;
+  components: EditorComponent[];
+  componentData: DashboardData;
+  revision: PortalRevisionIdentity;
+};
+
+function assertExpectedPortalRevision(
+  actual: PortalRevisionIdentity,
+  expected?: PortalRevisionIdentity,
+) {
+  if (!expected) return;
+  if (!samePortalRevisionIdentity(actual, expected)) throw new Error("发布版本身份在加载期间已变化");
 }
 
-async function loadAll(options: PortalLoadOptions = {}): Promise<PortalRevisionIdentity | void> {
+function buildPortalDashboardSnapshot(
+  detail: DashboardDetail,
+  data: DashboardData,
+  dataComponents: ComponentDataItem[],
+): PortalDashboardSnapshot {
+  const detailRevision = revisionIdentityFromDetail(detail);
+  const dataRevision = revisionIdentityFromData(data);
+  if (!detailRevision || !dataRevision) throw new Error("发布版本信息缺失");
+  if (!samePortalRevisionIdentity(detailRevision, dataRevision)) {
+    throw new Error("看板定义与数据响应版本身份不匹配");
+  }
+
+  const snapshotPages = normalizePages(data.pages || detail.pages);
+  const firstPageId = snapshotPages[0]?.id || "page_1";
+  const requestedPageId = data.currentPageId || detail.currentPageId;
+  const snapshotCurrentPageId = requestedPageId && snapshotPages.some((page) => page.id === requestedPageId)
+    ? requestedPageId
+    : firstPageId;
+  const snapshotDashboard = {
+    ...detail,
+    themeSnapshot: detailThemeSnapshot(detail),
+  };
+  const snapshotData = { ...data, components: dataComponents };
+
+  return {
+    dashboard: snapshotDashboard,
+    canvasStyle: mergeCanvasStyle(data.canvasStyle || detail.canvasStyle),
+    pages: snapshotPages,
+    currentPageId: snapshotCurrentPageId,
+    components: normalizeComponents(detail.components || [], firstPageId, dataComponents),
+    componentData: snapshotData,
+    revision: dataRevision,
+  };
+}
+
+function commitPortalSnapshot(candidate: PortalDashboardSnapshot) {
+  clearScheduledRefreshes();
+  clearDashboardInteractions();
+  dashboard.value = candidate.dashboard;
+  componentData.value = candidate.componentData;
+  canvasStyleConfig.value = candidate.canvasStyle;
+  pages.value = candidate.pages;
+  suppressCommittedPageRefresh = candidate.currentPageId !== currentPageId.value;
+  currentPageId.value = candidate.currentPageId;
+  components.value = candidate.components;
+  filterValues.value = {};
+  refreshingComponentIds.value = new Set();
+  refreshingVersions.clear();
+  document.title = `${candidate.dashboard.dashboardName} - 三青漆 BI`;
+}
+
+async function reloadProtectedPortalDashboard(expectedRevision: PortalRevisionIdentity) {
+  return loadAll({
+    rethrow: true,
+    commitRevision: false,
+    expectedRevision,
+    preserveVisibleSnapshot: true,
+    deferCommit: true,
+  });
+}
+
+async function revalidateProtectedPortalDashboard(expectedRevision: PortalRevisionIdentity) {
+  clearProtectedPortalState();
+  return loadAll({ rethrow: true, commitRevision: false, expectedRevision, deferCommit: true });
+}
+
+async function loadAll(
+  options: PortalLoadOptions = {},
+): Promise<PortalRevisionIdentity | PortalRevisionActivation | void> {
   const id = route.params.id as string;
   if (!id) {
     error.value = true;
@@ -1886,9 +2038,9 @@ async function loadAll(options: PortalLoadOptions = {}): Promise<PortalRevisionI
     return;
   }
 
-  loading.value = true;
+  const keepVisibleSnapshot = options.preserveVisibleSnapshot === true && Boolean(dashboard.value);
+  if (!keepVisibleSnapshot) loading.value = true;
   error.value = false;
-  clearDashboardInteractions();
   const version = requestCoordinator.nextVersion();
   const requestContext = resourceRequestContext(id, version);
 
@@ -1896,61 +2048,98 @@ async function loadAll(options: PortalLoadOptions = {}): Promise<PortalRevisionI
     const detailRes = await apiGet<DashboardDetail>(`/api/portal/dashboards/${id}`);
     if (!isCurrentResourceRequest(requestContext)) return;
     if (detailRes.code !== 0 || !detailRes.data) throw new Error(detailRes.message || "加载失败");
-    const revision = revisionIdentityFromDetail(detailRes.data);
-    if (!revision) throw new Error("发布版本信息缺失");
-    detailRes.data = {
+    const detail = {
       ...detailRes.data,
       themeSnapshot: detailThemeSnapshot(detailRes.data),
     };
-    dashboard.value = detailRes.data;
-    document.title = `${detailRes.data.dashboardName} - 三青漆 BI`;
-    canvasStyleConfig.value = mergeCanvasStyle(detailRes.data.canvasStyle);
-    pages.value = normalizePages(detailRes.data.pages);
-    currentPageId.value = detailRes.data.currentPageId && pages.value.some((page) => page.id === detailRes.data.currentPageId)
-      ? detailRes.data.currentPageId
-      : pages.value[0].id;
-    components.value = normalizeComponents(detailRes.data.components || [], pages.value[0].id);
-    const initialLayout = materializeDashboardLayoutVariant({
-      layoutMode: canvasStyleConfig.value.layoutMode,
-      components: components.value,
-      canvasStyle: canvasStyleConfig.value,
-      pages: pages.value,
-      currentPageId: currentPageId.value,
-    });
-    components.value = initialLayout.components as EditorComponent[];
-    if (initialLayout.pageId) currentPageId.value = initialLayout.pageId;
-    loading.value = false;
+    const revision = revisionIdentityFromDetail(detail);
+    if (!revision) throw new Error("发布版本信息缺失");
+    assertExpectedPortalRevision(revision, options.expectedRevision);
 
-    const initialComponentIds = currentDataComponentIds();
-    const initialPayload = { ...buildRuntimePayload(initialComponentIds, "initialLoad"), publishRevision: revision.publishRevision };
+    const candidatePages = normalizePages(detail.pages);
+    const firstPageId = candidatePages[0]?.id || "page_1";
+    const candidatePageId = detail.currentPageId && candidatePages.some((page) => page.id === detail.currentPageId)
+      ? detail.currentPageId
+      : firstPageId;
+    const candidateComponents = normalizeComponents(detail.components || [], firstPageId);
+    const candidateActiveComponents = visibleDashboardLayoutComponents(candidateComponents);
+    const initialComponentIds = candidateActiveComponents
+      .filter((component) => (component.pageId || firstPageId) === candidatePageId && isChartLike(component))
+      .map((component) => component.id);
+    const initialPayload = {
+      ...buildDashboardRuntimePayload({
+        components: candidateActiveComponents as any[],
+        currentPageId: candidatePageId,
+        filterValues: {},
+        chartSelections: {},
+        drillStates: {},
+      }),
+      componentIds: initialComponentIds,
+      refreshReason: "initialLoad" as const,
+      publishRevision: revision.publishRevision,
+    };
     const requestToken = requestCoordinator.beginComponentRequest(initialComponentIds);
-    const dataRes = await requestCoordinator.runAbortable(
-      `${id}:initial:${revision.publishRevision}`,
-      initialComponentIds,
-      (signal) => apiPost<DashboardData>(`/api/portal/dashboards/${id}/data`, initialPayload, { signal }),
-    );
+    let initialData: DashboardData;
+    if (initialComponentIds.length === 0) {
+      initialData = {
+        dashboardId: revision.dashboardId,
+        publishRevision: revision.publishRevision,
+        dashboardConfigRevision: revision.dashboardConfigRevision,
+        dataRevision: revision.dataRevision,
+        permissionRevision: revision.permissionRevision,
+        presentationPolicyVersion: revision.presentationPolicyVersion,
+        presentationPolicyFingerprint: revision.presentationPolicyFingerprint,
+        themeSnapshot: detail.themeSnapshot,
+        canvasStyle: detail.canvasStyle,
+        pages: candidatePages,
+        currentPageId: candidatePageId,
+        filters: {},
+        components: [],
+      };
+    } else {
+      const dataRes = await requestCoordinator.runAbortable(
+        `${id}:initial:${revision.publishRevision}`,
+        initialComponentIds,
+        (signal) => apiPost<DashboardData>(`/api/portal/dashboards/${id}/data`, initialPayload, { signal }),
+      );
+      if (dataRes.code !== 0 || !dataRes.data) throw new Error(dataRes.message || "数据加载失败");
+      initialData = dataRes.data;
+    }
     if (!isCurrentResourceRequest(requestContext)) {
       if (options.rethrow) throw new Error("看板加载请求已失效");
       return;
     }
-    if (dataRes.code !== 0 || !dataRes.data) throw new Error(dataRes.message || "数据加载失败");
-    const currentResponseComponents = requestCoordinator.currentComponentsFromResponse(requestToken, dataRes.data.components || [], initialComponentIds);
-    if (currentResponseComponents.length === 0) {
+    const responseRevision = revisionIdentityFromData(initialData);
+    if (!responseRevision) throw new Error("数据响应版本信息缺失");
+    assertExpectedPortalRevision(responseRevision, options.expectedRevision ?? revision);
+    if (!hasExactPortalComponentSet(initialComponentIds, initialData.components || [])) {
+      requestCoordinator.discardStaleForComponents(requestToken, initialComponentIds);
+      throw new Error("看板数据组件集合不完整");
+    }
+    const currentResponseComponents = requestCoordinator.currentComponentsFromResponse(requestToken, initialData.components || [], initialComponentIds);
+    if (!requestCoordinator.isCurrentForComponents(requestToken, initialComponentIds)) {
       requestCoordinator.discardStaleForComponents(requestToken, initialComponentIds);
       if (options.rethrow) throw new Error("看板加载请求已失效");
       return;
     }
-    const canReplaceAll = currentResponseComponents.length === (dataRes.data.components || []).length
-      && requestCoordinator.isCurrentForComponents(requestToken, initialComponentIds);
 
-    const appliedRevision = applyComponentData({ ...dataRes.data, components: currentResponseComponents }, canReplaceAll, {
-      expectedPublishRevision: revision.publishRevision,
-      commitRevision: options.commitRevision !== false,
-    });
-    if (!appliedRevision) throw new Error("数据响应发布版本不匹配");
+    const candidate = buildPortalDashboardSnapshot(detail, initialData, currentResponseComponents);
+    assertExpectedPortalRevision(candidate.revision, options.expectedRevision);
+    if (options.deferCommit) {
+      return {
+        revision: candidate.revision,
+        commit: () => {
+          commitPortalSnapshot(candidate);
+          apiPost(`/api/portal/dashboards/${id}/recent-view`, { filters: filterValues.value }).catch(() => {});
+        },
+      };
+    }
+    commitPortalSnapshot(candidate);
+    if (options.commitRevision !== false) commitPortalRevisionState(candidate.revision);
     apiPost(`/api/portal/dashboards/${id}/recent-view`, { filters: filterValues.value }).catch(() => {});
-    return appliedRevision;
+    return candidate.revision;
   } catch (e) {
+    if (isAbortError(e)) return;
     if (!dashboardViewActive || !isCurrentResourceRequest(requestContext)) return;
     if (apiErrorStatus(e) === 401) return;
     if (await navigateToResourceStatus(e, requestContext)) return;
@@ -1962,38 +2151,19 @@ async function loadAll(options: PortalLoadOptions = {}): Promise<PortalRevisionI
   }
 }
 
-type ApplyComponentDataOptions = {
-  expectedPublishRevision?: string | null;
-  commitRevision?: boolean;
-};
-
 function applyComponentData(
   data: DashboardData,
   replaceAll: boolean,
-  options: ApplyComponentDataOptions = {},
+  expectedRevision: PortalRevisionIdentity,
 ): PortalRevisionIdentity | null {
-  const expectedPublishRevision = options.expectedPublishRevision ?? currentPublishRevision.value;
-  if (!acceptPortalDataResponse(data, expectedPublishRevision)) return null;
   const revision = revisionIdentityFromData(data);
-  if (revision) {
-    updatePortalRevisionRefs(revision);
-    if (options.commitRevision !== false) portalRevisionSync.setCurrentRevision(revision);
-  }
+  if (!revision || !acceptPortalDataResponse(revision, expectedRevision)) return null;
   if (replaceAll) {
     componentData.value = data;
     const firstPageId = pages.value[0]?.id || "page_1";
     if (data.canvasStyle) canvasStyleConfig.value = mergeCanvasStyle(data.canvasStyle);
     if (data.pages) pages.value = normalizePages(data.pages);
     components.value = normalizeComponents(dashboard.value?.components || [], firstPageId, data.components || []);
-    const layoutVariant = materializeDashboardLayoutVariant({
-      layoutMode: canvasStyleConfig.value.layoutMode,
-      components: components.value,
-      canvasStyle: canvasStyleConfig.value,
-      pages: pages.value,
-      currentPageId: currentPageId.value,
-    });
-    components.value = layoutVariant.components as EditorComponent[];
-    if (layoutVariant.pageId) currentPageId.value = layoutVariant.pageId;
   } else {
     const mergedComponents = mergeComponentDataItems(componentData.value?.components, data.components || []);
     componentData.value = componentData.value
@@ -2006,7 +2176,8 @@ function applyComponentData(
 
 type PortalDataFetchOptions = {
   rethrow?: boolean;
-  commitRevision?: boolean;
+  expectedRevision?: PortalRevisionIdentity;
+  deferApply?: boolean;
 };
 
 async function fetchComponentData(
@@ -2014,14 +2185,16 @@ async function fetchComponentData(
   filterPayload: Record<string, unknown> = {},
   replaceAll = false,
   options: PortalDataFetchOptions = {},
-): Promise<PortalRevisionIdentity | void> {
-  const publishRevision = currentPublishRevision.value;
-  if (!publishRevision) {
+): Promise<PortalRevisionIdentity | PortalRevisionActivation | void> {
+  const requestRevision = options.expectedRevision ?? portalRevisionSync.getState().revision;
+  if (!requestRevision) {
     if (options.rethrow) throw new Error("当前发布版本缺失");
     return;
   }
+  const publishRevision = requestRevision.publishRevision;
   const requestContext = resourceRequestContext(id);
   const requestPayload = { ...filterPayload, publishRevision };
+  const coordinatedRevisionTarget = Boolean(options.expectedRevision);
   const componentIds = Array.isArray(filterPayload.componentIds)
     ? filterPayload.componentIds.map((componentId) => String(componentId))
     : currentComponents.value.filter((component) => isChartLike(component)).map((component) => component.id);
@@ -2040,27 +2213,75 @@ async function fetchComponentData(
       return;
     }
     if (dataRes.code !== 0 || !dataRes.data) throw new Error(dataRes.message || "数据加载失败");
-    const currentResponseComponents = requestCoordinator.currentComponentsFromResponse(requestToken, dataRes.data.components || [], componentIds);
-    if (currentResponseComponents.length === 0) {
+    const responseRevision = revisionIdentityFromData(dataRes.data);
+    if (!responseRevision) throw new Error("数据响应版本信息缺失");
+    const revisionGuard = resolvePortalPartialDataGuard({
+      committedRevision: portalRevisionSync.getState().revision,
+      requestRevision,
+      responseRevision,
+      coordinatedRevisionTarget,
+    });
+    if (!revisionGuard.apply) {
       requestCoordinator.discardStaleForComponents(requestToken, componentIds);
-      if (options.rethrow) throw new Error("看板数据请求已失效");
+    }
+    const canApplyPartialResponse = enforcePortalPartialDataGuard(revisionGuard, {
+      clearProtected: () => {
+        clearProtectedPortalState();
+        loading.value = true;
+      },
+      reconcile: () => {
+        void portalRevisionSync.coordinator.checkNow().catch(() => {});
+      },
+    });
+    if (!canApplyPartialResponse) {
+      if (options.rethrow) throw new Error("局部数据响应版本身份已变化");
+      return;
+    }
+    const responseComponents = dataRes.data.components || [];
+    const requestStillFullyCurrent = requestCoordinator.isCurrentForComponents(requestToken, componentIds);
+    const currentResponseComponents = requestCoordinator.currentComponentsFromResponse(requestToken, responseComponents, componentIds);
+    const applyPlan = resolvePortalDataApplyPlan({
+      coordinatedRevisionTarget,
+      expectedComponentIds: componentIds,
+      responseComponents,
+      currentResponseComponents,
+      requestStillFullyCurrent,
+    });
+    if (!applyPlan.apply) {
+      requestCoordinator.discardStaleForComponents(requestToken, componentIds);
+      const reason = applyPlan.reason === "component-set-mismatch"
+        ? "看板数据组件集合不完整"
+        : "看板数据请求已失效";
+      if (coordinatedRevisionTarget || options.rethrow) throw new Error(reason);
       return;
     }
     const canReplaceAll = replaceAll
-      && currentResponseComponents.length === (dataRes.data.components || []).length
-      && requestCoordinator.isCurrentForComponents(requestToken, componentIds);
-    if (!requestCoordinator.isCurrentForComponents(requestToken, componentIds)) {
+      && applyPlan.components.length === responseComponents.length
+      && requestStillFullyCurrent;
+    if (!requestStillFullyCurrent) {
       requestCoordinator.discardStaleForComponents(requestToken, componentIds);
     }
-    const appliedRevision = applyComponentData({ ...dataRes.data, components: currentResponseComponents }, canReplaceAll, {
-      expectedPublishRevision: publishRevision,
-      commitRevision: options.commitRevision !== false,
-    });
+    const candidateData = { ...dataRes.data, components: applyPlan.components };
+    if (options.deferApply) {
+      return {
+        revision: responseRevision,
+        commit: () => applyComponentData(candidateData, canReplaceAll, requestRevision),
+      };
+    }
+    const appliedRevision = applyComponentData(candidateData, canReplaceAll, requestRevision);
     if (!appliedRevision) throw new Error("数据响应发布版本不匹配");
     await nextTick();
     return appliedRevision;
   } catch (e) {
+    if (isAbortError(e)) {
+      if (options.rethrow) throw e;
+      return;
+    }
     if (!dashboardViewActive || !isCurrentResourceRequest(requestContext)) return;
+    if (!requestCoordinator.isCurrentForComponents(requestToken, componentIds)) {
+      requestCoordinator.discardStaleForComponents(requestToken, componentIds);
+      if (!coordinatedRevisionTarget) return;
+    }
     if (apiErrorStatus(e) === 401) return;
     if (await navigateToResourceStatus(e, requestContext)) return;
     console.error("[PortalDashboard] Data fetch failed:", e);
@@ -2115,10 +2336,27 @@ async function handleExport() {
   }
 }
 
+async function loadCurrentRouteAndResumeRevisionSync() {
+  const dashboardId = String(route.params.id || "");
+  const routeGeneration = dashboardRouteGeneration;
+  portalRevisionSync.stop();
+  try {
+    await loadAll();
+  } finally {
+    if (
+      dashboardViewActive
+      && dashboardId
+      && routeGeneration === dashboardRouteGeneration
+      && String(route.params.id || "") === dashboardId
+    ) {
+      portalRevisionSync.start();
+    }
+  }
+}
+
 onMounted(() => {
-  portalRevisionSync.start();
   window.addEventListener('beforeunload', invalidateDashboardViewRequests);
-  loadAll();
+  void loadCurrentRouteAndResumeRevisionSync();
 });
 
 onUnmounted(() => {
@@ -2141,6 +2379,14 @@ watch(previewBodyRef, (body) => {
   }
 });
 
+watch(
+  () => [currentPublishRevision.value, currentDataRevision.value, currentPermissionRevision.value],
+  () => {
+    const revision = portalRevisionSync.getState().revision;
+    if (revision) void loadPortalFilterOptionsForCommittedRevision(revision);
+  },
+);
+
 watch(chartFocusOpen, (open) => {
   if (open) {
     focusChartTitleAfterOpen();
@@ -2158,13 +2404,16 @@ watch(() => route.params.id, (next, prev) => {
   if (next && next !== prev) {
     dashboardRouteGeneration += 1;
     clearProtectedPortalState();
-    setCurrentPortalRevision(null);
-    portalRevisionSync.setEtag(undefined);
-    loadAll();
+    commitPortalRevisionState(null, undefined);
+    void loadCurrentRouteAndResumeRevisionSync();
   }
 });
 
 watch(currentPageId, (pageId, previousPageId) => {
+  if (suppressCommittedPageRefresh) {
+    suppressCommittedPageRefresh = false;
+    return;
+  }
   if (!previousPageId || pageId === previousPageId || loading.value || !dashboard.value) return;
   handleFilterChange([{ kind: "page", componentId: pageId }]);
 });
@@ -2174,7 +2423,7 @@ watch(currentPageId, (pageId, previousPageId) => {
 .dashboard-view {
   width: 100%;
   min-width: 0;
-  height: calc(100dvh - 138px);
+  height: 100%;
   min-height: 0;
   overflow: hidden;
   display: flex;
@@ -2212,10 +2461,13 @@ watch(currentPageId, (pageId, previousPageId) => {
   flex: 0 0 auto;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  overflow: hidden;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  max-height: 56px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  overflow: visible;
   border: 1px solid var(--portal-table-border);
   border-radius: var(--product-radius-control);
   background: color-mix(in srgb, var(--portal-page-inactive-surface) 88%, transparent);
@@ -2224,37 +2476,68 @@ watch(currentPageId, (pageId, previousPageId) => {
   -webkit-backdrop-filter: blur(12px) saturate(130%);
 }
 
+.portal-inline-directory {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--portal-table-border);
+  border-radius: 999px;
+  background: var(--portal-page-inactive-surface);
+  color: var(--portal-text-primary);
+  font-size: var(--portal-ui-font-size);
+  font-weight: 760;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.portal-inline-directory:hover,
+.portal-inline-directory:focus-visible {
+  border-color: var(--portal-focus-ring);
+  color: var(--portal-text-primary);
+  outline: 0;
+}
+
 .dashboard-canvas-panel {
-  flex: 1;
+  position: relative;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
 }
 
 .dashboard-layout--business .dashboard-canvas-panel {
-  overflow: auto;
+  overflow: hidden;
 }
 
 .dashboard-header {
-  flex-shrink: 0;
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   padding: 0;
 }
 
 .header-info {
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px 10px;
+  overflow: hidden;
 }
 
 .dashboard-kicker {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 60px;
   min-height: 22px;
   margin: 0;
   padding: 0 8px;
@@ -2264,9 +2547,16 @@ watch(currentPageId, (pageId, previousPageId) => {
   color: var(--portal-text-secondary);
   font-size: 12px;
   font-weight: 650;
+  line-height: 20px;
+  white-space: nowrap;
 }
 
 .dashboard-title {
+  min-width: 0;
+  max-width: min(28vw, 420px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 20px;
   line-height: 1.25;
   font-weight: 650;
@@ -2275,6 +2565,7 @@ watch(currentPageId, (pageId, previousPageId) => {
 }
 
 .dashboard-desc {
+  display: none;
   flex-basis: 100%;
   margin: 0;
   font-size: var(--portal-ui-font-size);
@@ -2282,22 +2573,32 @@ watch(currentPageId, (pageId, previousPageId) => {
 }
 
 .dashboard-meta {
+  flex: 0 0 auto;
   margin: 0;
   font-size: 13px;
+  white-space: nowrap;
   color: var(--portal-text-secondary);
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .header-actions :deep(.ant-btn) {
   flex: 0 0 auto;
-  min-width: 96px;
+  min-width: 72px;
+}
+
+.header-secondary-action {
+  display: none;
+}
+
+.portal-secondary-actions {
+  flex: 0 0 auto;
 }
 
 .page-switcher {
@@ -2305,6 +2606,7 @@ watch(currentPageId, (pageId, previousPageId) => {
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: min(42vw, 520px);
   min-width: 0;
   margin-bottom: 0;
   padding: 6px 8px;
@@ -2370,38 +2672,65 @@ watch(currentPageId, (pageId, previousPageId) => {
 }
 
 .portal-reading-shell {
-  flex: 1;
+  position: relative;
+  flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
   display: flex;
-  align-items: flex-start;
-  justify-content: center;
+  align-items: stretch;
   overflow: hidden;
   padding: 0;
   box-sizing: border-box;
-  background: var(--portal-surface-canvas, transparent);
+  background: transparent;
+}
+
+.portal-reading-mode-bar {
+  flex: 0 0 34px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  padding: 3px 0;
+  box-sizing: border-box;
+}
+
+.portal-reading-mode-bar :deep(.ant-segmented) {
+  color: var(--portal-text-secondary);
+  background: var(--portal-page-inactive-surface);
+  border: 1px solid var(--portal-table-border);
+}
+
+.portal-reading-mode-bar :deep(.ant-segmented-item-selected) {
+  color: var(--portal-text-primary);
+  background: var(--portal-page-active-surface);
+}
+
+.portal-reading-shell--adaptive,
+.portal-reading-shell--authored {
+  align-items: flex-start;
+  overflow: auto;
+}
+
+.portal-empty-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
 }
 
 .dashboard-layout--business .portal-reading-shell {
-  min-height: 640px;
-  overflow: auto;
-  align-items: flex-start;
-}
-
-.dashboard-layout--business .portal-presentation-stage {
-  margin-bottom: 24px;
-}
-
-.portal-presentation-stage {
-  position: relative;
-  margin: 0 auto;
-  flex: 0 0 auto;
-}
-
-.portal-presentation-canvas {
-  position: relative;
   overflow: hidden;
-  transform-origin: top left;
+  align-items: stretch;
+}
+
+.dashboard-layout--business .portal-reading-shell--adaptive,
+.dashboard-layout--business .portal-reading-shell--authored {
+  align-items: flex-start;
+  overflow: auto;
 }
 
 .portal-widget-card {
@@ -2416,7 +2745,6 @@ watch(currentPageId, (pageId, previousPageId) => {
   transition: opacity 0.16s ease, box-shadow 0.16s ease;
 }
 
-.portal-widget-card--refreshing { opacity: 0.86; }
 .portal-chart-adjacent-summary { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .portal-chart-detail-button { position: absolute; right: 8px; bottom: 8px; z-index: 7; display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 9px; border: 1px solid var(--portal-table-border); border-radius: 999px; background: color-mix(in srgb, var(--portal-surface-component) 88%, transparent); color: var(--portal-text-primary); font-size: var(--portal-chart-font-size); font-weight: 650; cursor: pointer; }
 .portal-chart-detail-button:hover,
@@ -2499,19 +2827,17 @@ watch(currentPageId, (pageId, previousPageId) => {
 .portal-chart-focus-modal__table :deep(.ant-pagination-item-active a) {
   color: var(--product-text-primary);
 }
-.portal-widget-card__refresh-indicator { position: absolute; top: 8px; right: 8px; z-index: 8; display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border: 1px solid var(--portal-border-subtle); border-radius: 999px; background: var(--portal-state-refreshing-surface); color: var(--portal-text-primary); font-size: 12px; line-height: 18px; pointer-events: none; }
-.portal-widget-card__refresh-indicator span { width: 7px; height: 7px; border: 1.5px solid var(--portal-state-accent); border-right-color: transparent; border-radius: 50%; animation: portal-presentation-refresh-spin 0.7s linear infinite; }
-@keyframes portal-presentation-refresh-spin { to { transform: rotate(360deg); } }
-
 .portal-filter-chip-bar {
   flex-shrink: 0;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  max-width: min(32vw, 420px);
   min-height: 0;
   margin-bottom: 0;
-  padding: 10px;
+  padding: 4px 6px;
   border: 1px solid var(--portal-table-border);
   border-radius: 8px;
   background: color-mix(in srgb, var(--portal-surface-component) 86%, transparent);
@@ -2524,23 +2850,35 @@ watch(currentPageId, (pageId, previousPageId) => {
 }
 
 .portal-filter-chip {
+  flex: 0 1 240px;
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 6px;
-  width: 100%;
-  max-width: none;
-  min-height: 32px;
+  width: auto;
+  max-width: 240px;
+  min-width: 0;
+  min-height: 28px;
   padding: 0 8px;
   border: 1px solid var(--portal-border-subtle);
   border-radius: 999px;
   background: var(--portal-state-selected-surface);
   color: var(--portal-text-primary);
   font-size: var(--portal-ui-font-size);
+  line-height: 26px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
+.portal-filter-chip span,
+.portal-filter-chip i {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .portal-filter-chip strong {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2774,9 +3112,9 @@ watch(currentPageId, (pageId, previousPageId) => {
 .filter-component :deep(.ant-input),
 .filter-component :deep(.ant-input-affix-wrapper) {
   min-height: var(--portal-filter-control-height);
-  background: var(--portal-filter-control-surface);
-  border-color: var(--portal-filter-control-border);
-  color: var(--portal-filter-control-text);
+  background: var(--portal-filter-control-surface) !important;
+  border-color: var(--portal-filter-control-border) !important;
+  color: var(--portal-filter-control-text) !important;
 }
 .filter-component :deep(.ant-select-selection-item),
 .filter-component :deep(.ant-picker-input > input),

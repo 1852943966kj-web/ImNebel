@@ -249,6 +249,26 @@ export function buildDashboardRuntimePayload(input: DashboardRuntimeInput): Dash
   };
 }
 
+export function buildDashboardRuntimePayloadForAllPages(
+  input: DashboardRuntimeInput,
+): DashboardRuntimePayload {
+  const pageIds = [...new Set(input.components.map(componentPageId))];
+  const payload: DashboardRuntimePayload = {
+    filters: {},
+    interactionFilters: {},
+    drillStates: {},
+  };
+
+  for (const pageId of pageIds) {
+    const pagePayload = buildDashboardRuntimePayload({ ...input, currentPageId: pageId });
+    Object.assign(payload.filters, pagePayload.filters);
+    Object.assign(payload.interactionFilters, pagePayload.interactionFilters);
+    Object.assign(payload.drillStates, pagePayload.drillStates);
+  }
+
+  return payload;
+}
+
 export function runtimeFiltersForComponent(
   payload: DashboardRuntimePayload,
   componentId: string,

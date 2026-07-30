@@ -75,6 +75,43 @@ try {
   assert.equal(decision.items[0].minimumContrast >= 4.5, true);
   assert.equal(intersect(decision.items[0].rect, railMark.barRect).width, 0);
 
+  const edgeOccupied = labels.resolveHorizontalBarRenderedLabels({
+    plotRect: { x: 20, y: 8, width: 120, height: 80 },
+    marks: [{
+      seriesId: 'edge',
+      rawIndex: 0,
+      categoryIndex: 0,
+      value: 100,
+      barRect: { x: 20, y: 20, width: 120, height: 10 },
+      barHostSamples: [unknown],
+    }],
+    labels: [{
+      seriesId: 'edge',
+      rawIndex: 0,
+      text: '60.5px-wide-label',
+      fontFamily: 'SimSun',
+      fontSize: 11,
+      measuredWidth: 60.5,
+      measuredHeight: 12,
+    }],
+    surfaceHostSamples: [unknown],
+    themeTextCandidates: ['#1f2329', '#ffffff', '#000000'],
+  });
+  const [edgeLabel] = edgeOccupied.items;
+  const edgeVisibleIntersection = intersect(edgeLabel.rect, edgeOccupied.rail.rect);
+  assert.equal(edgeLabel.placement, 'safe-rail');
+  assert.equal(
+    edgeOccupied.rail.rect.width >= 44,
+    true,
+    `a normal horizontal-bar plot must provide an operable readable rail: ${JSON.stringify(edgeOccupied.rail)}`,
+  );
+  assert.equal(edgeLabel.rect.width, 60.5, 'rail label geometry must retain its measured content width');
+  assert.equal(
+    edgeVisibleIntersection.width >= Math.min(44, edgeLabel.rect.width),
+    true,
+    `the rail viewport must expose a readable part of the label: ${JSON.stringify({ edgeLabel, rail: edgeOccupied.rail })}`,
+  );
+
   const unknownHost = labels.resolveHorizontalBarRenderedLabels({
     plotRect: { x: 0, y: 0, width: 200, height: 80 },
     marks: [{

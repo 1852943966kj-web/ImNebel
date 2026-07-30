@@ -147,11 +147,62 @@ assert.throws(
 const {
   applyCategoryNavigatorRuntimeOption,
   buildCategoryNavigator,
+  createCategoryWindowFrameScheduler,
   DASHBOARD_CATEGORY_NAVIGATOR_ID,
   focusCategoryNavigatorWindow,
   reconcileCategoryWindow,
+  resolveCategoryValueLabelPacking,
   selectCategoryNavigatorWindowEvent,
 } = await import(`${pathToFileURL(categoryNavigatorOutfile).href}?v=${Date.now()}`);
+
+{
+  let nextFrameId = 1;
+  const callbacks = new Map();
+  const cancelled = [];
+  const committed = [];
+  let clearCount = 0;
+  const scheduler = createCategoryWindowFrameScheduler({
+    requestFrame(callback) {
+      const id = nextFrameId;
+      nextFrameId += 1;
+      callbacks.set(id, callback);
+      return id;
+    },
+    cancelFrame(id) {
+      cancelled.push(id);
+    },
+    commit(window) {
+      committed.push(window);
+    },
+    clear() {
+      clearCount += 1;
+    },
+  });
+
+  scheduler.schedule({ startValue: 0, endValue: 8 });
+  scheduler.schedule({ startValue: 18, endValue: 26 });
+  scheduler.schedule({ startValue: 37, endValue: 45 });
+  assert.equal(callbacks.size, 1, '同一动画帧只能申请一次窗口提交');
+  callbacks.get(1)();
+  assert.deepEqual(
+    committed,
+    [{ startValue: 37, endValue: 45 }],
+    '同一帧连续窗口事件只提交最后一个窗口',
+  );
+
+  scheduler.schedule({ startValue: 75, endValue: 83 });
+  scheduler.cancel();
+  callbacks.get(2)();
+  assert.deepEqual(committed, [{ startValue: 37, endValue: 45 }], '取消后不得提交待处理窗口');
+  assert.deepEqual(cancelled, [2]);
+
+  scheduler.schedule({ startValue: 9, endValue: 17 });
+  scheduler.reset();
+  callbacks.get(3)();
+  assert.equal(clearCount, 1, '类目身份变化时必须清空旧窗口状态');
+  assert.deepEqual(committed, [{ startValue: 37, endValue: 45 }], '重置后不得提交旧类目的待处理窗口');
+  assert.deepEqual(cancelled, [2, 3]);
+}
 const { resolveRuntimeChartComponentRenderState } = await import(
   `${pathToFileURL(dashboardVisualStateOutfile).href}?v=${Date.now()}`
 );
@@ -242,9 +293,12 @@ async function renderRuntimeRendererTemplate({
         effectiveRenderState,
         tokens: {},
         rootStyle: {},
+        normalizedContainer: { width: 360, height: 240, role: 'panel', density: 'normal' },
+        runtimeTypography: { family: 'SimSun, "宋体", STSong, serif', title: 13, axis: 12, dataLabel: 12, legend: 12, annotation: 12, minimumVisual: 11 },
         spec: { chartType: isTableChart ? 'table' : 'bar' },
         hasCategoryNavigator: false,
         runtimeGeometrySignature: undefined,
+        serializedRenderedAxisTextBounds: '{}',
         serializedChartOption: '{}',
         runtimeTitleText: '',
         plotRef: null,
@@ -252,7 +306,7 @@ async function renderRuntimeRendererTemplate({
         resolvedTableColumns: [],
         resolvedTableRows: rows,
         tablePagination: false,
-        tableScroll: {},
+        resolvedTableScroll: {},
         hasChartData,
         chartSeriesAccessibilitySummary: summary,
         sharedHorizontalLabels: null,
@@ -416,7 +470,7 @@ const verticalNavigator = buildCategoryNavigator(verticalNavigatorInput);
 assert.equal(verticalNavigator.enabled, true);
 assert.equal(verticalNavigator.orientation, 'horizontal');
 assert.equal(verticalNavigator.visibleCount, 4);
-assert.equal(verticalNavigator.band, 20);
+assert.equal(verticalNavigator.band, 28);
 assert.equal(verticalNavigator.option.id, DASHBOARD_CATEGORY_NAVIGATOR_ID);
 assert.equal(verticalNavigator.option.type, 'slider');
 assert.equal(verticalNavigator.option.orient, 'horizontal');
@@ -433,6 +487,17 @@ assert.equal(verticalNavigator.option.showDetail, false);
 assert.equal(verticalNavigator.option.brushSelect, false);
 assert.equal(verticalNavigator.option.realtime, true);
 assert.equal(Object.values(verticalNavigator.option).includes(undefined), false);
+
+const solverConstrainedNavigator = buildCategoryNavigator({
+  ...verticalNavigatorInput,
+  maximumVisibleCount: 2,
+});
+assert.equal(solverConstrainedNavigator.enabled, true);
+assert.equal(solverConstrainedNavigator.visibleCount, 2, '共享求解器容量必须收紧同一个横向 navigator');
+assert.deepEqual(
+  [solverConstrainedNavigator.option.startValue, solverConstrainedNavigator.option.endValue],
+  [0, 1],
+);
 
 const horizontalNavigatorInput = {
   chartType: 'horizontalBar',
@@ -477,6 +542,79 @@ const smallNavigator = buildCategoryNavigator({
   minimumCategorySpan: 32,
 });
 assert.equal(smallNavigator.enabled, false);
+
+const valueLabelHeavyNavigator = buildCategoryNavigator({
+  chartType: 'combo',
+  categoryCount: 21,
+  plotWidth: 680,
+  plotHeight: 240,
+  longestCategoryWidth: 32,
+  longestValueLabelWidth: 96,
+  labelHeight: 10,
+  minimumCategorySpan: 34,
+  minimumVisibleCategories: 2,
+});
+assert.equal(
+  valueLabelHeavyNavigator.visibleCount >= 12,
+  true,
+  '类目导航容量不得把长数据标签当作硬槽宽而把 21 个常规类目裁成少数几个',
+);
+if (valueLabelHeavyNavigator.enabled) {
+  assert.equal(valueLabelHeavyNavigator.option.height >= 28, true, '横向类目 slider 必须提供足够拖拽高度');
+  assert.equal(valueLabelHeavyNavigator.option.handleSize, '80%', '横向类目 slider 手柄不能过小导致拖动困难');
+}
+
+const denseMultiSeriesReadableNavigator = buildCategoryNavigator({
+  chartType: 'combo',
+  categoryCount: 84,
+  plotWidth: 160,
+  plotHeight: 91,
+  longestCategoryWidth: 32,
+  longestValueLabelWidth: 43,
+  labelHeight: 11,
+  minimumCategorySpan: 24,
+  minimumVisibleCategories: 2,
+  seriesCount: 3,
+  valueLabelsVisible: true,
+});
+assert.equal(
+  denseMultiSeriesReadableNavigator.visibleCount,
+  Math.floor(160 / 24),
+  '紧凑多系列图必须同时满足类目槽位与二维标签排布容量',
+);
+assert.equal(
+  denseMultiSeriesReadableNavigator.visibleCount >= 2,
+  true,
+  '软容量不得回退成单点或隐藏数据，放不下时仍通过滑动轴阅读',
+);
+
+const labelPackingBoundedNavigator = buildCategoryNavigator({
+  chartType: 'combo',
+  categoryCount: 84,
+  plotWidth: 160,
+  plotHeight: 91,
+  longestCategoryWidth: 32,
+  longestValueLabelWidth: 43,
+  labelHeight: 11,
+  minimumCategorySpan: 12,
+  minimumVisibleCategories: 2,
+  seriesCount: 3,
+  valueLabelsVisible: true,
+});
+const labelPackingCapacity = resolveCategoryValueLabelPacking({
+  plotWidth: 160,
+  plotHeight: 91,
+  labelWidth: 43,
+  labelHeight: 11,
+  seriesCount: 3,
+  visible: true,
+}).capacity;
+assert.equal(
+  labelPackingBoundedNavigator.visibleCount,
+  Math.min(Math.floor(160 / 12), labelPackingCapacity),
+  '多系列标签首窗必须受二维可排布面积约束，不能塞入注定重叠的类目数',
+);
+assert.equal(labelPackingBoundedNavigator.enabled, true);
 
 function assertNavigatorDisabled(navigator, categoryCount, description) {
   assert.equal(navigator.enabled, false, `${description} 不得启用导航器`);
@@ -656,9 +794,9 @@ const compactNavigatedHorizontal = resolveChartViewport({
 assert.equal(compactNavigatedHorizontal.navigator.enabled, true, '密集横条图必须保留纵向滑动轴');
 assert.equal(
   compactNavigatedHorizontal.navigator.visibleCount
-    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / 15)),
+    <= Math.max(1, Math.floor(compactNavigatedHorizontal.safePlot.height * 0.485 / (11 * 1.25))),
   true,
-  '真实业务尺寸容量不得超过最终 safePlot 与最小字号行高给出的上界',
+  '真实业务尺寸容量不得超过最终 safePlot 与最小字号派生行高给出的上界',
 );
 assert.equal(compactNavigatedHorizontal.navigator.visibleCount >= 1, true);
 assert.equal(
@@ -774,7 +912,7 @@ const mediumCategoryFixture = comboFixture({ width: 240, height: 170, categories
   labelHeight: 10,
 };
 const mediumCompact = resolveChartViewport(mediumCategoryFixture);
-assert.equal(mediumCompact.navigator.enabled, true, '中等类目集缩小后必须出现 slider');
+assert.equal(mediumCompact.navigator.enabled, false, '中等类目集经测量可完整容纳时不得机械启用 slider');
 const mediumExpanded = resolveChartViewport({
   ...mediumCategoryFixture,
   logicalSize: { width: 960, height: 520 },
@@ -1162,16 +1300,20 @@ assert.equal(combo.grid.left >= combo.axes.yLeft.labelWidth + combo.axes.yLeft.m
 assert.equal(combo.grid.right >= combo.axes.yRight.labelWidth + combo.axes.yRight.margin, true);
 assert.equal(combo.axes.x.fontSize >= 9 && combo.axes.x.fontSize <= 11, true);
 assert.equal(combo.axes.x.slotWidth > 0, true);
-assert.equal(['character-wrap', 'staggered-wrap'].includes(combo.axes.x.wrapMode), true);
-assert.equal(combo.axes.x.maxLines >= 1, true);
+assert.equal(combo.axes.x.wrapMode, 'single-line', '密集类目转为竖排后不应继续插入两行换行');
+assert.equal(combo.axes.x.maxLines, 1);
 assert.equal(combo.axes.x.labelBand + 24 <= 360 * 0.22 + 1, true, '横轴文字带与底部图例不能挤占超过约 22% 视觉高度');
 assert.equal(combo.plotAreaRatio >= 0.56, true, '独立双轴 gutter 不得让绘图区低于可读布局下限');
 
 const compressedDenseCombo = comboFixture({ width: 598, height: 322, categories: 163 });
 compressedDenseCombo.renderScale = 0.485;
 const compressedDenseViewport = resolveChartViewport(compressedDenseCombo);
-assert.notEqual(compressedDenseViewport.axes.x.wrapMode, 'single-line');
-assert.equal(compressedDenseViewport.axes.x.maxLines, 1, '缩放后的密集类目应暴露文字带不足这一约束');
+assert.equal(
+  compressedDenseViewport.axes.x.wrapMode,
+  'staggered-wrap',
+  '缩放后净跨轴空间不足以容纳完整竖排文本时，应切换为单行错层横排',
+);
+assert.equal(compressedDenseViewport.axes.x.maxLines, 1);
 assert.equal(
   compressedDenseViewport.axes.x.inside,
   false,
@@ -1210,8 +1352,8 @@ for (const labels of [
   Array.from({ length: 30 }, (_, index) => `Long English category name ${index + 1}`),
 ]) {
   const denseLongLabels = resolveChartViewport(comboFixture({ width: 420, height: 260, labels }));
-  assert.equal(denseLongLabels.axes.x.wrapMode === 'single-line', false, '密集长标签必须启用换行或错层');
-  assert.equal(denseLongLabels.axes.x.maxLines >= 1, true, '11px 最低字号下仍必须保留至少一行标签带');
+  assert.notEqual(denseLongLabels.axes.x.wrapMode, 'single-line', '交叉轴放不下的长标签必须转为横排换行');
+  assert.ok(denseLongLabels.axes.x.maxLines >= 1 && denseLongLabels.axes.x.maxLines <= 2, '长标签不得突破两行布局上限');
   assert.equal(
     denseLongLabels.grid.left >= denseLongLabels.axes.yLeft.labelWidth + denseLongLabels.axes.yLeft.margin,
     true,
@@ -1493,9 +1635,9 @@ moderateSemanticStarvedFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const moderateSemanticStarvedViewport = resolveChartViewport(moderateSemanticStarvedFixture);
-assert.equal(moderateSemanticStarvedViewport.legend.visible, false, '有效高度仍受压且需要 slider 时，统一几何策略必须隐藏视觉图例');
-assert.equal(moderateSemanticStarvedViewport.legend.position, 'none');
-assert.equal(moderateSemanticStarvedViewport.legend.mode, 'plain');
+assert.equal(moderateSemanticStarvedViewport.legend.visible, true, '宽度足够且底部带可容纳时，紧凑 slider 图仍必须保留视觉图例');
+assert.equal(moderateSemanticStarvedViewport.legend.position, 'bottom');
+assert.equal(moderateSemanticStarvedViewport.legend.mode, 'scroll');
 assert.equal(moderateSemanticStarvedViewport.navigator.enabled, true);
 const tallSemanticNavigatorFixture = {
   ...moderateSemanticStarvedFixture,
@@ -1545,14 +1687,14 @@ assert.equal(
   '横向类目导航必须从底部 grid 预留独立交互带',
 );
 assert.equal(
-  Math.abs(compressedNavigatorViewport.navigator.band * compressedNavigatorFixture.renderScale - 20) < 0.01,
+  Math.abs(compressedNavigatorViewport.navigator.band * compressedNavigatorFixture.renderScale - 28) < 0.01,
   true,
-  '横向导航带在屏幕上必须保留约 20px 的可拖动空间',
+  '横向导航带在屏幕上必须保留约 28px 的可拖动空间',
 );
 assert.equal(
-  Math.abs(compressedNavigatorViewport.navigator.option.height * compressedNavigatorFixture.renderScale - 20) < 0.01,
+  Math.abs(compressedNavigatorViewport.navigator.option.height * compressedNavigatorFixture.renderScale - 28) < 0.01,
   true,
-  '横向导航 option 高度必须恢复为 Task1 的 20px 视觉值',
+  '横向导航 option 高度必须提供更易拖动的 28px 视觉值',
 );
 assert.equal(
   Math.abs(compressedNavigatorViewport.navigator.option.left - compressedNavigatorViewport.grid.left) < 0.01,
@@ -1648,16 +1790,16 @@ expandedPortalComboFixture.categoryNavigation = {
   labelHeight: 10,
 };
 const expandedPortalComboViewport = resolveChartViewport(expandedPortalComboFixture);
-assert.equal(expandedPortalComboViewport.navigator.enabled, true, '门户放大组合图必须保留横向滑动轴');
-assert.equal(expandedPortalComboViewport.legend.visible, false, '宽扁且需要 slider 的门户组合图必须隐藏视觉图例');
-assert.equal(expandedPortalComboViewport.legend.position, 'none');
-assert.equal(expandedPortalComboViewport.legend.mode, 'plain');
+assert.equal(expandedPortalComboViewport.navigator.enabled, false, '门户放大组合图可容纳 25 类目时不得机械保留滑动轴');
+assert.equal(expandedPortalComboViewport.legend.visible, true, '宽扁且底部带可容纳时，门户组合图必须保留视觉图例');
+assert.equal(expandedPortalComboViewport.legend.position, 'bottom');
+assert.equal(expandedPortalComboViewport.legend.mode, 'scroll');
 assert.equal(
   expandedPortalComboViewport.legend.band * expandedPortalComboFixture.renderScale <= 73,
   true,
-  '隐藏视觉图例后不得继续预留底部图例带',
+  '视觉图例必须被压缩在门户底部语义带预算内',
 );
-assert.equal(expandedPortalComboViewport.legend.band, 0, '隐藏视觉图例时 legend band 必须为 0');
+assert.equal(expandedPortalComboViewport.legend.band > 0, true, '显示视觉图例时 legend band 必须为正');
 assert.equal(
   expandedPortalComboViewport.safePlot.width > 0 && expandedPortalComboViewport.safePlot.height > 0,
   true,
@@ -1730,12 +1872,12 @@ assert.equal(
 assert.equal(
   Math.abs(horizontalNavigatorViewport.navigator.band * horizontalNavigatorFixture.renderScale - 18) < 0.01,
   true,
-  '纵向导航带在屏幕上必须保留约 18px 的可拖动空间',
+  '纵向导航带必须保持约 18px，避免极小横条图 right 标签被导航区挤压隐藏',
 );
 assert.equal(
   Math.abs(horizontalNavigatorViewport.navigator.option.width * horizontalNavigatorFixture.renderScale - 18) < 0.01,
   true,
-  '纵向导航 option 宽度必须恢复为 Task1 的 18px 视觉值',
+  '纵向导航 option 宽度必须保持约 18px，拖拽易用性主要由手柄比例提升承担',
 );
 assert.equal(
   Math.abs(

@@ -23,10 +23,140 @@ const {
   buildDashboardLinkageGraph,
   dashboardFilterValueKey,
   normalizeFilterConfig,
+  normalizeFilterOptionSource,
   resolveFilterTargets,
 } = linkageModule;
 
 assert.equal(typeof dashboardFilterValueKey, 'function');
+assert.equal(typeof normalizeFilterOptionSource, 'function');
+
+assert.deepEqual(
+  normalizeFilterOptionSource({
+    field: ' store_name ',
+    datasetId: ' dataset-sales ',
+    sourceTableName: ' sales ',
+    options: [{ label: '不应覆盖字段来源', value: 'ignored' }],
+  }),
+  {
+    mode: 'field',
+    sourceType: 'dataset',
+    sourceId: 'dataset-sales',
+    sourceTableName: 'sales',
+    field: 'store_name',
+  },
+  '旧字段配置必须迁移为显式字段来源，不能因为存在静态 options 就改变来源模式',
+);
+const sameSourceLegacyMappings = [
+  { componentId: 'chart-a', field: 'region', sourceType: 'analysis', sourceId: 'analysis-current' },
+  { componentId: 'chart-b', field: 'shop', sourceType: 'analysis', sourceId: 'analysis-current' },
+];
+const expectedConsensusSource = {
+  mode: 'field',
+  sourceType: 'analysis',
+  sourceId: 'analysis-current',
+  field: 'store_name',
+};
+for (const mappings of [sameSourceLegacyMappings, [...sameSourceLegacyMappings].reverse()]) {
+  assert.deepEqual(
+    normalizeFilterOptionSource({
+      field: 'store_name',
+      datasetId: 'stale-dataset-id',
+      targetMappings: mappings,
+    }),
+    expectedConsensusSource,
+    '完整同源目标共识必须优先于陈旧顶层 datasetId，且不受目标顺序影响',
+  );
+}
+assert.equal(
+  normalizeFilterOptionSource({
+    field: 'store_name',
+    datasetId: 'stale-dataset-id',
+    targetMappings: [
+      { componentId: 'chart-a', field: 'region', sourceType: 'analysis', sourceId: 'analysis-a' },
+      { componentId: 'chart-b', field: 'shop', sourceType: 'analysis', sourceId: 'analysis-b' },
+    ],
+  }).sourceId,
+  '',
+  '跨来源目标不能回退陈旧顶层来源，必须保持待选择状态',
+);
+assert.deepEqual(
+  normalizeFilterOptionSource({
+    optionSource: {
+      mode: 'field',
+      sourceType: 'analysis',
+      sourceId: ' analysis-a ',
+      sourceTableName: ' orders ',
+      analysisStepId: ' chart-store ',
+      inputNodeId: ' source-out ',
+      field: ' store_name ',
+    },
+  }),
+  {
+    mode: 'field',
+    sourceType: 'analysis',
+    sourceId: 'analysis-a',
+    analysisStepId: 'chart-store',
+    inputNodeId: 'source-out',
+    field: 'store_name',
+  },
+  '分析节点字段来源的实际口径由 analysisStepId/inputNodeId 决定，不能保留旧的原始 sourceTableName',
+);
+assert.deepEqual(
+  normalizeFilterOptionSource({
+    options: [
+      { label: ' 华东 ', value: 'east' },
+      { value: 0 },
+      { value: false },
+      { label: '空值', value: null },
+      { label: '空白', value: '   ' },
+      null,
+    ],
+  }),
+  {
+    mode: 'static',
+    options: [
+      { label: '华东', value: 'east' },
+      { label: '0', value: 0 },
+      { label: 'false', value: false },
+      { label: '空值', value: null },
+    ],
+  },
+  '静态选项必须保留可执行的 0/false/null，并删除没有可读标签的空白值',
+);
+
+assert.deepEqual(
+  normalizeFilterOptionSource({
+    field: 'store_name',
+    targetMappings: [
+      { componentId: 'chart-a', field: 'store_name', sourceType: 'analysis', sourceId: 'analysis-a', sourceTableName: 'sales' },
+      { componentId: 'chart-b', field: 'shop', sourceType: 'analysis', sourceId: 'analysis-a', sourceTableName: 'sales' },
+    ],
+  }),
+  {
+    mode: 'field',
+    sourceType: 'analysis',
+    sourceId: 'analysis-a',
+    sourceTableName: 'sales',
+    field: 'store_name',
+  },
+  '旧目标映射只有一个来源共识时可迁移来源，但不能依赖目标顺序',
+);
+assert.deepEqual(
+  normalizeFilterOptionSource({
+    field: 'store_name',
+    targetMappings: [
+      { componentId: 'chart-a', field: 'store_name', sourceType: 'analysis', sourceId: 'analysis-a' },
+      { componentId: 'chart-b', field: 'shop', sourceType: 'analysis', sourceId: 'analysis-b' },
+    ],
+  }),
+  {
+    mode: 'field',
+    sourceType: 'analysis',
+    sourceId: '',
+    field: 'store_name',
+  },
+  '旧目标映射存在多个来源时必须保持来源不完整并由发布拒绝，不能猜第一个目标',
+);
 
 const charts = [
   {
@@ -68,6 +198,183 @@ const charts = [
   },
 ];
 
+const sourceTargetSeparated = normalizeFilterConfig({
+  filterType: 'select',
+  optionSource: {
+    mode: 'field',
+    sourceType: 'analysis',
+    sourceId: 'analysis_a',
+    sourceTableName: 'sales',
+    field: 'store_name',
+  },
+  targetMappings: [
+    { componentId: 'chart_stat_date', field: 'shop_name' },
+    { componentId: 'card_sales_month', field: 'sales_month' },
+  ],
+}, charts, 'page_1');
+
+assert.deepEqual(sourceTargetSeparated.optionSource, {
+  mode: 'field',
+  sourceType: 'analysis',
+  sourceId: 'analysis_a',
+  sourceTableName: 'sales',
+  field: 'store_name',
+});
+assert.deepEqual(
+  normalizeFilterConfig({
+    ...sourceTargetSeparated,
+    targetMappings: [...sourceTargetSeparated.targetMappings].reverse(),
+  }, charts, 'page_1').optionSource,
+  sourceTargetSeparated.optionSource,
+  'target ordering must not rewrite the field that supplies filter options',
+);
+assert.deepEqual(
+  normalizeFilterConfig({
+    ...sourceTargetSeparated,
+    targetMappings: sourceTargetSeparated.targetMappings.slice(0, 1),
+  }, charts, 'page_1').optionSource,
+  sourceTargetSeparated.optionSource,
+  'removing a target must not rewrite the field that supplies filter options',
+);
+
+const operatorFixtures = [
+  { id: 'filter_select', filterType: 'select', value: '旗舰店', operator: 'eq' },
+  { id: 'filter_checkbox', filterType: 'checkbox', value: ['旗舰店', '直营网店'], operator: 'in' },
+  { id: 'filter_input', filterType: 'input', value: '旗舰', operator: 'contains' },
+  { id: 'filter_date', filterType: 'dateRange', value: ['2026-07-01', '2026-07-29'], operator: 'between' },
+];
+for (const fixture of operatorFixtures) {
+  const payload = buildDashboardFilterPayload([{
+    id: fixture.id,
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: fixture.filterType,
+      optionSource: sourceTargetSeparated.optionSource,
+      targetMappings: [{ componentId: 'chart_stat_date', field: 'shop_name' }],
+    },
+  }], charts, { [fixture.id]: fixture.value }, 'page_1');
+  assert.deepEqual(payload.chart_stat_date, [{
+    field: 'shop_name',
+    operator: fixture.operator,
+    value: fixture.value,
+  }], `${fixture.filterType} must use ${fixture.operator}`);
+}
+
+assert.deepEqual(
+  buildDashboardFilterPayload([{
+    id: 'filter_checkbox_scalar',
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: 'checkbox',
+      optionSource: sourceTargetSeparated.optionSource,
+      targetMappings: [{ componentId: 'chart_stat_date', field: 'shop_name' }],
+    },
+  }], charts, { filter_checkbox_scalar: '旗舰店' }, 'page_1'),
+  { chart_stat_date: [{ field: 'shop_name', operator: 'in', value: ['旗舰店'] }] },
+  '复选框历史标量值必须规范化为数组',
+);
+assert.deepEqual(
+  buildDashboardFilterPayload([{
+    id: 'filter_checkbox_empty',
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: 'checkbox',
+      optionSource: sourceTargetSeparated.optionSource,
+      targetMappings: [{ componentId: 'chart_stat_date', field: 'shop_name' }],
+    },
+  }], charts, { filter_checkbox_empty: [] }, 'page_1'),
+  {},
+  '复选框空数组不得生成筛选条件',
+);
+assert.deepEqual(
+  buildDashboardFilterPayload([{
+    id: 'filter_select_null',
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: 'select',
+      optionSource: { mode: 'static', options: [{ label: '空值', value: null }] },
+      targetMappings: [{ componentId: 'chart_stat_date', field: 'shop_name' }],
+    },
+  }], charts, { filter_select_null: null }, 'page_1'),
+  { chart_stat_date: [{ field: 'shop_name', operator: 'eq', value: null }] },
+  '显式选择 NULL 必须生成等值空值条件，不能被当作清空控件',
+);
+assert.deepEqual(
+  buildDashboardFilterPayload([{
+    id: 'filter_checkbox_null',
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: 'checkbox',
+      optionSource: { mode: 'static', options: [{ label: '空值', value: null }, { label: '旗舰店', value: '旗舰店' }] },
+      targetMappings: [{ componentId: 'chart_stat_date', field: 'shop_name' }],
+    },
+  }], charts, { filter_checkbox_null: [null, '旗舰店'] }, 'page_1'),
+  { chart_stat_date: [{ field: 'shop_name', operator: 'in', value: [null, '旗舰店'] }] },
+  '复选框必须保留 NULL 与普通值的组合选择',
+);
+assert.deepEqual(
+  buildDashboardFilterPayload([{
+    id: 'filter_blank_input',
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: 'input',
+      optionSource: sourceTargetSeparated.optionSource,
+      targetMappings: [{ componentId: 'chart_stat_date', field: 'shop_name' }],
+    },
+  }], charts, { filter_blank_input: '   ' }, 'page_1'),
+  {},
+  '输入值规范化为空后不得生成筛选条件',
+);
+
+const explicitlyUnboundFilter = {
+  id: 'filter_explicitly_unbound',
+  innerType: 'filter',
+  pageId: 'page_1',
+  filterConfig: {
+    filterType: 'select',
+    field: 'legacy_region',
+    linkageTargets: ['chart_stat_date'],
+    fieldMapping: { chart_stat_date: 'legacy_region' },
+    targetMappings: [],
+  },
+};
+assert.deepEqual(
+  buildDashboardFilterPayload(
+    [explicitlyUnboundFilter],
+    charts,
+    { filter_explicitly_unbound: '华东' },
+    'page_1',
+  ),
+  {},
+  'canonical 空 targetMappings 必须表示未绑定目标，不能回退到旧目标或全页图表',
+);
+assert.deepEqual(
+  normalizeFilterConfig(explicitlyUnboundFilter.filterConfig, charts, 'page_1').targetMappings,
+  [],
+  '删除最后一个 canonical 目标后必须保持空数组',
+);
+assert.deepEqual(
+  buildDashboardFilterPayload([{
+    id: 'filter_legacy_without_target_mappings',
+    innerType: 'filter',
+    pageId: 'page_1',
+    filterConfig: {
+      filterType: 'select',
+      field: 'legacy_region',
+      linkageTargets: ['chart_stat_date'],
+      fieldMapping: { chart_stat_date: 'legacy_region' },
+    },
+  }], charts, { filter_legacy_without_target_mappings: '华东' }, 'page_1'),
+  { chart_stat_date: [{ field: 'legacy_region', operator: 'eq', value: '华东' }] },
+  '只有缺少 targetMappings 属性的 legacy 配置才允许回退迁移',
+);
+
 const filterComponent = {
   id: 'filter_date',
   innerType: 'filter',
@@ -96,6 +403,18 @@ assert.deepEqual(
     card_sales_month: [{ field: 'sales_month', operator: 'between', value: ['2026-06-01', '2026-06-30'] }],
   },
 );
+for (const invalidRange of [
+  ['2026-07-01', null],
+  ['2026-07-01', ''],
+  ['', '2026-07-31'],
+  ['not-a-date', '2026-07-31'],
+]) {
+  assert.deepEqual(
+    buildDashboardFilterPayload([filterComponent], charts, { filter_date: invalidRange }, 'page_1'),
+    {},
+    `不完整或非法日期范围不得生成 between：${JSON.stringify(invalidRange)}`,
+  );
+}
 
 const crossPageCharts = [
   { id: 'page_one_chart', innerType: 'chart', pageId: 'page_1', viewConfig: { xField: ['stat_date', 'category'] } },
@@ -217,9 +536,26 @@ assert.deepEqual(
       },
     },
   ], charts, { filter_legacy_mapping: 'Alice' }, 'page_1'),
-  {
-    chart_stat_date: [{ field: 'owner_name', operator: 'contains', value: 'Alice' }],
-  },
+  {},
+  'canonical targetMappings 存在时不得回退 legacy fieldMapping',
+);
+
+assert.deepEqual(
+  normalizeFilterConfig({
+    filterType: 'input',
+    field: 'owner',
+    linkageTargets: ['chart_stat_date'],
+    fieldMapping: { chart_stat_date: 'owner_name' },
+    targetMappings: [{ componentId: 'chart_stat_date', field: '', status: 'ok' }],
+  }, charts, 'page_1').targetMappings,
+  [{
+    componentId: 'chart_stat_date',
+    field: '',
+    sourceType: 'analysis',
+    sourceId: 'analysis_a',
+    status: 'ok',
+  }],
+  'canonical 空字段在规范化时必须保持为空，不能被 legacy fieldMapping 恢复',
 );
 
 assert.deepEqual(
@@ -405,6 +741,80 @@ assert.deepEqual(
 assert.deepEqual(
   linkageModule.filterFieldsForChartSource(duplicatedFieldChart, duplicatedFieldAnalysisFields, { flowConfig: duplicatedFieldFlowConfig }).map((field) => field.code),
   ['store_name', 'main_product'],
+);
+
+const mergedAnalysisFields = [
+  { code: 'person_name', name: '人员', type: 'string', origin: 'dataset', sourceTable: 'person_sales_table' },
+  { code: 'sales_amount', name: '销售额', type: 'number', origin: 'dataset', sourceTable: 'person_sales_table' },
+  { code: 'target_amount', name: '目标额', type: 'number', origin: 'dataset', sourceTable: 'sales_target_table' },
+  { code: 'completion_rate', name: '完成率', type: 'number', origin: 'computed', sourceTable: null },
+];
+const mergedAnalysisFlowConfig = {
+  flowVersion: 2,
+  nodes: [
+    {
+      nodeId: 'source_person_sales',
+      nodeType: 'source',
+      outputNodeId: 'person_sales_out',
+      config: { tableName: 'person_sales_table', fields: ['person_name', 'sales_amount'] },
+    },
+    {
+      nodeId: 'source_sales_target',
+      nodeType: 'source',
+      outputNodeId: 'sales_target_out',
+      config: { tableName: 'sales_target_table', fields: ['person_name', 'target_amount'] },
+    },
+    {
+      nodeId: 'merge_people_sales',
+      nodeType: 'dataMerge',
+      inputNodeId: 'person_sales_out',
+      outputNodeId: 'merge_out',
+      config: {
+        relations: [{
+          rightInputNodeId: 'sales_target_out',
+          selectedFields: [{ field: 'target_amount', alias: 'target_amount', type: 'number' }],
+        }],
+      },
+    },
+    {
+      nodeId: 'calc_completion_rate',
+      nodeType: 'computedField',
+      inputNodeId: 'merge_out',
+      outputNodeId: 'people_sales_chart_in',
+      config: { fieldName: 'completion_rate', expression: 'sales_amount / target_amount' },
+    },
+    { nodeId: 'chart_people_sales', nodeType: 'chart', inputNodeId: 'people_sales_chart_in', config: { title: '人员销售' } },
+  ],
+};
+const mergedAnalysisChart = {
+  id: 'chart_people_sales',
+  innerType: 'chart',
+  viewConfig: {
+    analysisTableId: 'analysis_people_sales',
+    analysisStepId: 'chart_people_sales',
+    inputNodeId: 'people_sales_chart_in',
+    xField: ['person_name'],
+    yFields: [{ field: 'sales_amount' }, { field: 'target_amount' }],
+    tableFields: ['person_name', 'sales_amount', 'target_amount', 'completion_rate'],
+  },
+};
+assert.deepEqual(
+  linkageModule.resolveChartSourceScope(mergedAnalysisChart, mergedAnalysisFields, { flowConfig: mergedAnalysisFlowConfig }),
+  {
+    kind: 'analysisInput',
+    sourceType: 'analysis',
+    sourceId: 'analysis_people_sales',
+    inputNodeId: 'people_sales_chart_in',
+    sourceTableNames: [],
+    outputFields: ['person_name', 'sales_amount', 'target_amount', 'completion_rate'],
+    key: 'analysis:analysis_people_sales:input:people_sales_chart_in',
+  },
+  '合并/计算后的分析图表必须以分析输出节点为来源作用域，不能追溯成任一原始物理表',
+);
+assert.deepEqual(
+  linkageModule.filterFieldsForChartSource(mergedAnalysisChart, mergedAnalysisFields, { flowConfig: mergedAnalysisFlowConfig }).map((field) => field.code),
+  ['person_name', 'sales_amount', 'target_amount', 'completion_rate'],
+  '合并/计算后的筛选字段候选必须来自图表实际分析输出，不能只保留左侧原始表字段',
 );
 
 const autoLinkageFlowConfig = {

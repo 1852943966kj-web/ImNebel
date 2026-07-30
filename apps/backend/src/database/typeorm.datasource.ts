@@ -10,5 +10,5 @@ export default new DataSource({
   url: process.env.DATABASE_URL,
   synchronize: false,
   entities: [`${__dirname}/entities/**/*.entity.{js,ts}`],
-  migrations: [`${__dirname}/migrations/*.{js,ts}`],
+  migrations: [`${__dirname}/migrations/[0-9]*.{js,ts}`],
 });

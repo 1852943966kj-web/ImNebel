@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 
 const dashboardEditorSource = await readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8');
 const editorComponentSource = await readFile('apps/admin/src/editor-components/canvas/EditorComponent.vue', 'utf8');
+const editorInteractionSource = await readFile('apps/admin/src/editor-components/canvas/editorInteraction.ts', 'utf8').catch(() => '');
 const filterAttrSource = await readFile('apps/admin/src/editor-components/filter/Attr.vue', 'utf8');
 const filterLinkageSource = await readFile('apps/shared/dashboardFilterLinkage.ts', 'utf8');
 const chartComponentSource = await readFile('apps/admin/src/editor-components/chart/Component.vue', 'utf8');
@@ -22,6 +23,7 @@ const dashboardTypesSource = await readFile('apps/admin/src/types/dashboard-cent
 const groupComponentSource = await readFile('apps/admin/src/editor-components/group/Component.vue', 'utf8');
 const textComponentSource = await readFile('apps/admin/src/editor-components/text/Component.vue', 'utf8');
 const filterComponentSource = await readFile('apps/admin/src/editor-components/filter/Component.vue', 'utf8');
+const sharedFilterRendererSource = await readFile('apps/shared/components/DashboardFilterRenderer.vue', 'utf8');
 const dashboardServiceSource = await readFile('apps/backend/src/modules/dashboard/dashboard.service.ts', 'utf8');
 const publishBundleServiceSource = await readFile('apps/backend/src/modules/publish/dashboard-publish-bundle.service.ts', 'utf8');
 const portalServiceSource = await readFile('apps/backend/src/modules/portal/portal.service.ts', 'utf8');
@@ -87,6 +89,17 @@ assert.match(editorComponentSource, /themeRuntime:\s*DashboardThemeRuntime/, '�
 assert.match(editorComponentSource, /deriveDashboardComponentThemeRuntime/, '画布组件外壳应从页面主题纯派生组件覆盖，而不是重新解析 token');
 assert.doesNotMatch(editorComponentSource, /resolveDashboardRenderTokens/, '画布组件外壳不应逐组件重新解析主题 token');
 assert.doesNotMatch(editorComponentSource, /SOFT_CARD_SHADOW|polishedShadow|polishedBorderColor/, '画布组件不应保留旧投影/边框 fallback');
+assert.match(editorInteractionSource, /data-filter-control|input|textarea|select|button/, '编辑器必须识别表单控件为可交互目标');
+assert.match(editorComponentSource, /isEditorInteractiveTarget\(e\.target\)/, '内部表单交互只能选中组件，不能同时启动拖拽');
+const editorMouseDownBlock = sourceBlock(editorComponentSource, 'function handleMouseDown', '// ---- 缩放 ----');
+assert.ok(
+  editorMouseDownBlock.indexOf('isEditorInteractiveTarget(e.target)') < editorMouseDownBlock.indexOf('selectComponent()'),
+  '表单控件事件必须在组件选中之前返回，避免属性面板挂载打断原生 change',
+);
+assert.doesNotMatch(editorComponentSource, /@keydown\.enter\.space\.prevent/, '父容器不得阻止内部控件的 Enter/Space 默认行为');
+assert.match(editorComponentSource, /@keydown="handleKeyDown"/, '编辑器外壳必须通过目标感知的键盘处理器选择组件');
+const editorKeyDownBlock = sourceBlock(editorComponentSource, 'function handleKeyDown', '// ---- 动态加载内部组件 ----');
+assert.match(editorKeyDownBlock, /isEditorInteractiveTarget\(event\.target\)/, '键盘处理器必须跳过内部表单控件');
 assert.match(editorComponentSource, /border:\s*1px solid #13a8a8/, '画布组件选中态应使用 1px 青色轮廓');
 assert.match(
   editorComponentSource,
@@ -100,6 +113,50 @@ assert.match(
 );
 
 assert.match(filterAttrSource, /singleLinkedChart/, '筛选器参考字段应按单个联动图表收敛');
+assert.match(
+  filterComponentSource,
+  /DashboardFilterRenderer/,
+  'Admin 筛选器必须委托共享运行时控件渲染',
+);
+assert.match(
+  portalDashboardSource,
+  /DashboardFilterRenderer/,
+  'Portal 筛选器必须委托同一个共享运行时控件渲染',
+);
+assert.match(sharedFilterRendererSource, /select[\s\S]*checkbox[\s\S]*input[\s\S]*dateRange/, '共享控件必须覆盖四种公开筛选模式');
+assert.match(filterAttrSource, /value="checkbox">复选框/, '筛选器属性必须允许配置复选多选控件');
+assert.match(filterAttrSource, /optionSourceMode/, '选项型筛选器必须显式区分字段值与固定选项来源');
+assert.match(filterAttrSource, /optionSourceMode\s*===\s*['"]static['"]/, '固定选项文本框只能在静态来源模式显示');
+assert.match(filterAttrSource, /showOptionSourceModal/, '字段选项来源必须先选择图表，再选择该图表来源表字段');
+assert.match(filterAttrSource, /openTargetBindingAfterSource/, '字段选项来源确认后必须进入关联图表绑定链路');
+assert.match(filterAttrSource, /applySameSourceSuggestion/, '同来源目标映射必须由用户显式应用，不能隐式改写');
+const bindingFieldSelectBody = filterAttrSource.match(/async function onBindingFieldSelect\([^)]*\)\s*\{([\s\S]*?)\n\}/)?.[1] || '';
+assert.doesNotMatch(bindingFieldSelectBody, /updateTargetMappingWithSameSource/, '选择单个目标字段时不得隐式改写同来源图表映射');
+assert.match(filterComponentSource, /filterComponent:\s*props\.element/, 'Admin 未保存筛选器必须把当前草稿组件发送到选项端点');
+assert.match(filterComponentSource, /optionLoadGeneration/, 'Admin 动态选项请求必须防止旧响应覆盖新来源');
+assert.match(filterComponentSource, /!optionSource\.value\.sourceId\s*\|\|\s*!optionSource\.value\.field/, '字段型筛选器来源未配置时不得请求远程选项');
+assert.match(filterComponentSource, /suppressErrorMessage:\s*true/, '筛选器选项加载失败应停留在控件内部错误态，不弹全局服务器错误');
+assert.match(filterComponentSource, /catch[\s\S]*remoteOptionsError[\s\S]*finally/, '选项请求失败必须保留配置并提供可重试错误状态');
+for (const hook of [
+  'data-dashboard-filter-id',
+  'data-filter-control',
+  'data-filter-control-type',
+  'data-filter-option-source-mode',
+  'data-filter-option-count',
+  'data-filter-option',
+  'data-filter-option-value',
+  'data-filter-value',
+  'data-filter-state',
+]) {
+  assert.match(sharedFilterRendererSource, new RegExp(hook), `共享筛选器必须输出稳定 QA hook：${hook}`);
+}
+assert.match(
+  filterAttrSource,
+  /Object\.prototype\.hasOwnProperty\.call\(props\.element\.filterConfig, ['"]optionSource['"]\)/,
+  '属性面板挂载时只能规范化已明确存在的 canonical optionSource，不能固化无上下文 legacy 推断',
+);
+assert.match(sharedFilterRendererSource, /format="YYYY-MM-DD"/, '共享日期范围控件必须输出稳定的 YYYY-MM-DD 日期');
+assert.doesNotMatch(portalDashboardSource, /function\s+filterOptions\s*\(/, 'Portal 不得保留独立的静态选项解析规则');
 assert.match(filterAttrSource, /referenceFieldDisabled/, '多个图表联动时应禁用混合参考字段下拉');
 assert.doesNotMatch(filterAttrSource, /filterFields\.value\s*=\s*\[\.\.\.union\.values\(\)\]/, '筛选器不应再把多个图表字段并集作为参考字段');
 assert.match(filterAttrSource, /clearMissingMappings/, '筛选器属性应支持一键清理失效联动目标');
@@ -165,7 +222,11 @@ assert.match(
   '图表运行查询应优先消费 queryPlanSnapshot，再叠加运行态筛选排序',
 );
 assert.match(chartConfigSource, /dashboardTight/, '常用看板尺寸图表应在共享构建器启用紧凑布局，而不只处理极小图表');
-assert.match(chartConfigSource, /radius:[\s\S]*dashboardTight/, '常用尺寸饼图应在共享构建器按紧凑尺寸调整半径和中心');
+assert.match(
+  chartConfigSource,
+  /if \(config\.chartType === 'pie'\)[\s\S]*axisOptionSize\(input\.size\)[\s\S]*radialChartLayout\(size,[\s\S]*radius:[\s\S]*center:/,
+  '常用尺寸饼图应在共享构建器按紧凑尺寸调整半径和中心',
+);
 assert.match(chartComponentSource, /getRuntimeFiltersForChart/, '图表请求应统一读取筛选器和点击联动过滤条件');
 assert.match(chartComponentSource, /buildInteractionPayload\(\)\.interactionFilters/, '编辑器图表请求必须合并点击联动产生的目标过滤条件');
 assert.match(chartComponentSource, /chart-component-filtered/, '被点击联动影响的目标图表应有可见状态反馈');
@@ -183,6 +244,11 @@ assert.match(chartAttrSource, /availableFilterFields/, '点击联动目标图应
 assert.match(chartAttrSource, /一键启用同源图表联动/, '图表属性应提供一键启用同源联动入口');
 assert.match(chartAttrSource, /buildAutomaticClickLinkagePlan/, '同源联动目标发现应复用共享物理来源解析');
 assert.match(chartAttrSource, /automaticLinkagePreview/, '图表属性应预览自动联动与跳过关系');
+assert.doesNotMatch(
+  chartAttrSource,
+  /class="automatic-linkage-button"[\s\S]{0,120}type="primary"[\s\S]{0,120}ghost/,
+  '一键联动按钮不能同时使用 primary 和 ghost，否则会被全局 primary !important 背景覆盖导致文字对比度不稳定',
+);
 assert.match(chartAttrSource, /invalidDrillLevels/, '图表属性应提示无效下钻层级');
 assert.match(chartAttrSource, /图表联动配置流程/, '图表联动属性应用流程提示说明配置顺序');
 assert.match(chartAttrSource, /每个目标图用哪个字段接收点击值/, '图表联动属性应解释目标字段的接收含义');
@@ -197,13 +263,18 @@ assert.match(linkagePanelSource, /record\.origin/, '联动管理面板应区分�
 assert.match(dashboardPreviewSource, /activeInteractionSources/, '看板预览应展示当前生效联动来源');
 assert.match(dashboardPreviewSource, /clearInteractionSource/, '看板预览应支持按来源清除联动');
 assert.match(dashboardPreviewSource, /buildRuntimeFilterPayload|runtimeFilterPayloadFor/, '预览请求应复用运行时过滤载荷构造，避免筛选器和点击联动分叉');
-assert.match(dashboardPreviewSource, /const previewPromise = requestCoordinator\.runAbortable[\s\S]*previewDashboard\(id,\s*initialPayload,\s*\{\s*signal\s*\}\)/, '管理预览应独立启动带 initialLoad 载荷且可取消的 preview 请求，先渲染配置骨架');
+assert.match(
+  dashboardPreviewSource,
+  /const previewPromise = requestCoordinator\.runAbortable[\s\S]*previewDashboard\(id,\s*initialPayload,\s*\{\s*signal,\s*suppressErrorMessage:\s*true\s*\}\)/,
+  '管理预览应独立启动带 initialLoad 载荷且可取消的 preview 请求，主动 abort 不应触发全局网络错误',
+);
 assert.match(dashboardPreviewSource, /void previewPromise\.catch\(\(\) => undefined\)/, '管理预览 previewPromise 启动后必须立即挂降级 catch，避免 revision 失败时产生未处理 Promise');
 assert.match(
   dashboardPreviewSource,
-  /const normalizedComponents = normalizeComponents\([\s\S]*materializeDashboardLayoutVariant\([\s\S]*components\.value = layoutVariant\.components[\s\S]*const requestToken = requestCoordinator\.beginComponentRequest\(initialComponentIds\)[\s\S]*mergeInitialPreviewDataInBackground\(requestToken,\s*initialComponentIds,\s*previewPromise\)/,
-  '管理预览应先创建组件树并实体化当前布局，再用组件级后台 helper 异步合并整板数据',
+  /const normalizedComponents = normalizeComponents\([\s\S]*components\.value = normalizedComponents[\s\S]*const requestToken = requestCoordinator\.beginComponentRequest\(initialComponentIds\)[\s\S]*mergeInitialPreviewDataInBackground\(requestToken,\s*initialComponentIds,\s*previewPromise\)/,
+  '管理预览应直接采用已保存组件树，再用组件级后台 helper 异步合并整板数据',
 );
+assert.doesNotMatch(dashboardPreviewSource, /materializeDashboardLayoutVariant/, '管理预览读取链路不得重新物化已保存布局');
 assert.doesNotMatch(
   dashboardPreviewSource,
   /component\.pageId\s*=\s*currentPageId\.value/,
@@ -215,7 +286,7 @@ assert.match(dashboardPreviewSource, /onUnmounted\([\s\S]*requestCoordinator\.ne
 assert.match(dashboardPreviewSource, /refreshingComponentIds/, '管理预览联动时应立即标记受影响组件');
 assert.match(dashboardPreviewSource, /MIN_REFRESH_FEEDBACK_MS\s*=\s*180/, '管理预览刷新提示应至少保留 180ms，避免缓存命中时一闪而过');
 assert.doesNotMatch(dashboardPreviewSource, /setTimeout\(\(\) => refreshPreviewData\(\[\.\.\.selectionChanges, \.\.\.drillChanges\]\),\s*120\)/, '点击联动不应再人为等待 120ms');
-assert.match(dashboardPreviewSource, /scheduleInteractionRefresh\(\[\.\.\.selectionChanges,\s*\.\.\.drillChanges\]\)/, '点击联动应进入 50ms 批处理后触发局部查询，避免请求风暴');
+assert.match(dashboardPreviewSource, /scheduleInteractionRefresh\(\[\.\.\.selectionChanges,\s*\.\.\.drillChanges\]\)/, '点击联动应进入 microtask 合并后触发局部查询，避免请求风暴');
 assert.match(dashboardPreviewSource, /preview-body-ref|previewBodyRef/, '预览缩放应基于真实预览容器尺寸');
 assert.match(dashboardPreviewSource, /resolveDashboardLayoutMode/, '管理端预览应读取保存的 PC 布局模式');
 assert.match(dashboardPreviewSource, /previewLayoutMode/, '管理端预览应计算 commandScreen 和 business 布局分流');
@@ -284,7 +355,7 @@ assert.match(
 assert.match(
   runtimeChartRendererSource,
   /runtimeTitleMetrics/,
-  '共享 RuntimeChartRenderer 必须按 renderScale 计算标题字号和高度，避免编辑器/用户端缩放后标题肉眼消失',
+  '共享 RuntimeChartRenderer 必须使用稳定的逻辑标题度量',
 );
 assert.match(
   runtimeChartRendererSource,
@@ -293,8 +364,13 @@ assert.match(
 );
 assert.match(
   runtimeChartRendererSource,
-  /renderScale:\s*presentationRenderScale\.value/,
-  '共享 RuntimeChartRenderer 必须把实际缩放传给 ChartViewport',
+  /resolveRuntimeChartGeometryContext/,
+  '共享 RuntimeChartRenderer 必须通过统一适配器生成图表逻辑几何上下文',
+);
+assert.doesNotMatch(
+  runtimeChartRendererSource,
+  /presentationRenderScale/,
+  '外层画布缩放不得进入共享图表的标题、字号或类目容量计算',
 );
 assert.match(
   runtimeChartRendererSource,
@@ -326,10 +402,10 @@ assert.match(
   /materializeDashboardLayoutVariant/,
   '布局切换后必须通过共享布局实体化函数让当前布局槽位组件同页可见',
 );
-assert.match(
+assert.doesNotMatch(
   portalDashboardSource,
   /materializeDashboardLayoutVariant/,
-  '用户端必须复用共享布局实体化函数，避免编辑端和用户端渲染分叉',
+  '用户端必须直接读取发布快照，避免读取时生成另一套布局',
 );
 assert.doesNotMatch(
   portalDashboardSource,

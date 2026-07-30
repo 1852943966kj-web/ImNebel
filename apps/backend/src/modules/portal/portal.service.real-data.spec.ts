@@ -129,6 +129,11 @@ function createPortalBundleHarness(options: {
           componentCode: 'chart_1',
           componentType: 'chart',
           title: '区域销售',
+          sourceRevision: 'analysis-4',
+          definitionFingerprint: 'fingerprint-4',
+          sourceFingerprint: 'query-fingerprint-4',
+          dataRevision: 'live-7',
+          permissionRevision: 'live-9',
           categories: ['2026-07'],
           series: [{ name: '销售额', data: [100] }],
         },
@@ -236,6 +241,8 @@ describe('PortalService real dashboard data', () => {
       components: [
         expect.objectContaining({
           componentCode: 'chart_1',
+          definitionFingerprint: 'fingerprint-4',
+          sourceFingerprint: 'query-fingerprint-4',
           rows: [{ 月份: '2026-07', 销售额: 100 }],
           columns: [
             { key: '月份', title: '月份' },
@@ -503,7 +510,10 @@ describe('PortalService real dashboard data', () => {
   });
 
   it('uses the requested publish revision when loading portal filter options', async () => {
-    const { service, dashboardService } = createPortalBundleHarness();
+    const { service, dashboardService } = createPortalBundleHarness({
+      activePublishRevision: '5',
+      bundles: [createBundle('4'), createBundle('5')],
+    });
 
     const result = await service.getPortalDashboardFilterOptions('dash1', 'filter1', 'u1', { publishRevision: '4' });
 
@@ -515,6 +525,14 @@ describe('PortalService real dashboard data', () => {
       accessContext: 'portal',
     });
     expect(result.options).toEqual([{ label: '华东', value: '华东' }]);
+  });
+
+  it('rejects portal filter option requests that omit the visible publish revision', async () => {
+    const { service, dashboardService } = createPortalBundleHarness();
+
+    await expect(service.getPortalDashboardFilterOptions('dash1', 'filter1', 'u1', {}))
+      .rejects.toThrow('缺少 publishRevision');
+    expect(dashboardService.getDashboardFilterOptionsBundle).not.toHaveBeenCalled();
   });
 
   it('allows portal visibility from dashboard access rules configured in permission center', async () => {

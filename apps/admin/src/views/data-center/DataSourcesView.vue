@@ -84,21 +84,22 @@
           <a-input v-model:value="formState.sourceName" placeholder="请输入数据源名称" />
         </a-form-item>
         <a-form-item label="数据源类型" name="sourceType">
-          <a-select v-model:value="formState.sourceType" placeholder="搜索">
+          <a-select v-model:value="formState.sourceType" placeholder="搜索" :disabled="isEditing">
             <a-select-option value="PostgreSQL">PostgreSQL</a-select-option>
             <a-select-option value="MySQL">MySQL</a-select-option>
             <a-select-option value="Excel">Excel</a-select-option>
+            <a-select-option value="CSV">CSV</a-select-option>
             <a-select-option value="API">API</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item v-if="formState.sourceType !== 'Excel' && formState.sourceType !== 'API'" label="连接方式" name="connectionMode">
+        <a-form-item v-if="!isFileFormSourceType(formState.sourceType) && formState.sourceType !== 'API'" label="连接方式" name="connectionMode">
           <a-select v-model:value="formState.connectionMode" placeholder="搜索">
             <a-select-option value="JDBC">JDBC</a-select-option>
             <a-select-option value="ODBC">ODBC</a-select-option>
             <a-select-option value="RESTful">RESTful</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item v-if="formState.sourceType !== 'Excel'" label="同步模式" name="syncMode">
+        <a-form-item v-if="!isFileFormSourceType(formState.sourceType)" label="同步模式" name="syncMode">
           <a-select v-model:value="formState.syncMode" placeholder="搜索">
             <a-select-option value="实时">实时</a-select-option>
             <a-select-option value="定时同步">定时同步</a-select-option>
@@ -126,7 +127,7 @@
         </template>
       
         <!-- Excel文件上传 -->
-        <template v-if="formState.sourceType === 'Excel'">
+        <template v-if="isFileFormSourceType(formState.sourceType)">
           <a-divider style="font-size:12px;color:#999;">文件上传</a-divider>
           <a-form-item label="上传文件">
             <a-upload
@@ -142,6 +143,9 @@
           </a-form-item>
           <a-form-item v-if="uploadedFileName" label="已选文件">
             <a-tag color="blue">{{ uploadedFileName }}</a-tag>
+          </a-form-item>
+          <a-form-item v-else-if="isEditing && currentFileName" label="当前文件">
+            <a-tag>{{ currentFileName }}</a-tag>
           </a-form-item>
         </template>
       </a-form>
@@ -189,7 +193,7 @@ import { PlusOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import { UploadOutlined } from '@ant-design/icons-vue';
 import type { DataSource, DataSourceForm } from '@/types/data-center';
-import { listDataSources, createDataSource, updateDataSource, toggleDataSourceStatus, testDataSourceConnection, syncDataSource, getSyncTask, deleteDataSource, uploadDataSourceFile } from '@/services/dataCenter';
+import { listDataSources, createDataSource, updateDataSource, toggleDataSourceStatus, testDataSourceConnection, syncDataSource, getSyncTask, deleteDataSource, uploadDataSourceFile, replaceDataSourceFile } from '@/services/dataCenter';
 import PageHeader from '../components/PageHeader.vue';
 import { formatLocalDateTime } from '@/utils/fieldFormat';
 import PageStatePanel from '@shared/components/PageStatePanel.vue';
@@ -278,6 +282,20 @@ function normalizeDisplayMode(value: unknown): string {
   return !text || ['undefined', 'null'].includes(text.toLowerCase()) ? '' : text;
 }
 
+function normalizeEditableSourceType(value: unknown): string {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (['postgresql', 'postgres', 'pg'].includes(normalized)) return 'PostgreSQL';
+  if (normalized === 'mysql') return 'MySQL';
+  if (['excel', 'xlsx', 'xls'].includes(normalized)) return 'Excel';
+  if (normalized === 'csv') return 'CSV';
+  if (normalized === 'api') return 'API';
+  return String(value ?? '').trim();
+}
+
+function isFileFormSourceType(value: unknown): boolean {
+  return ['excel', 'csv'].includes(String(value ?? '').trim().toLowerCase());
+}
+
 function isFileSource(record: DataSource): boolean {
   return ['excel', 'csv'].includes(String(record.sourceType || '').trim().toLowerCase());
 }
@@ -334,6 +352,9 @@ function showAddModal() {
   formState.database = '';
   formState.username = 'postgres';
   formState.password = '';
+  uploadedFile.value = null;
+  uploadedFileName.value = '';
+  currentFileName.value = '';
   modalVisible.value = true;
 }
 
@@ -342,7 +363,7 @@ function handleEdit(record: DataSource) {
   editingId.value = record.id;
   formState.sourceCode = record.sourceCode;
   formState.sourceName = record.sourceName;
-  formState.sourceType = record.sourceType;
+  formState.sourceType = normalizeEditableSourceType(record.sourceType);
   formState.connectionMode = record.connectionMode;
   formState.syncMode = record.syncMode;
   const cfg = record.configJson || {};
@@ -351,6 +372,9 @@ function handleEdit(record: DataSource) {
   formState.database = (cfg.database as string) || '';
   formState.username = (cfg.username as string) || 'postgres';
   formState.password = (cfg.password as string) || '';
+  uploadedFile.value = null;
+  uploadedFileName.value = '';
+  currentFileName.value = (cfg.fileName as string) || '';
   modalVisible.value = true;
 }
 
@@ -358,13 +382,13 @@ async function handleModalOk() {
   try {
     await formRef.value?.validate();
     // Excel 类型必须上传文件
-    if (formState.sourceType === 'Excel' && !uploadedFile.value) {
+    if (isFileFormSourceType(formState.sourceType) && !isEditing.value && !uploadedFile.value) {
       message.error('请选择要上传的 Excel 文件');
       return;
     }
     modalLoading.value = true;
     // Excel 类型：使用 FormData 上传文件
-    if (formState.sourceType === 'Excel' && uploadedFile.value) {
+    if (isFileFormSourceType(formState.sourceType) && uploadedFile.value) {
       const fd = new FormData();
       fd.append('file', uploadedFile.value);
       fd.append('sourceCode', formState.sourceCode);
@@ -372,11 +396,21 @@ async function handleModalOk() {
       fd.append('sourceType', formState.sourceType);
       fd.append('connectionMode', formState.connectionMode || 'file');
       fd.append('syncMode', formState.syncMode || 'manual');
-      await uploadDataSourceFile(fd);
+      if (isEditing.value && editingId.value) {
+        await replaceDataSourceFile(editingId.value, fd);
+      } else {
+        await uploadDataSourceFile(fd);
+      }
       uploadedFile.value = null;
+    } else if (isFileFormSourceType(formState.sourceType) && isEditing.value && editingId.value) {
+      await updateDataSource(editingId.value, {
+        sourceName: formState.sourceName,
+        sourceType: formState.sourceType,
+        connectionMode: formState.connectionMode || 'file',
+        syncMode: formState.syncMode || 'manual',
+      });
     } else {
-      const form: DataSourceForm = {
-        sourceCode: formState.sourceCode,
+      const form: Omit<DataSourceForm, 'sourceCode'> = {
         sourceName: formState.sourceName,
         sourceType: formState.sourceType,
         connectionMode: formState.connectionMode,
@@ -388,7 +422,7 @@ async function handleModalOk() {
       if (isEditing.value && editingId.value) {
         await updateDataSource(editingId.value, form);
       } else {
-        await createDataSource(form);
+        await createDataSource({ ...form, sourceCode: formState.sourceCode });
       }
     }
     message.success(isEditing.value ? '更新成功' : '创建成功');
@@ -403,6 +437,9 @@ async function handleModalOk() {
 }
 
 function handleModalCancel() {
+  uploadedFile.value = null;
+  uploadedFileName.value = '';
+  currentFileName.value = '';
   modalVisible.value = false;
 }
 
@@ -550,6 +587,7 @@ async function handleToggleStatus(record: DataSource) {
 
 const uploadedFileName = ref('');
 const uploadedFile = ref<File | null>(null);
+const currentFileName = ref('');
 
 function handleBeforeUpload(file: any) {
   uploadedFileName.value = file.name;

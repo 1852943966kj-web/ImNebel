@@ -138,6 +138,32 @@ export function apiErrorStatus(error: unknown): number | undefined {
   return businessCode ?? httpStatus;
 }
 
+export function isRequestCanceled(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = error;
+  for (let depth = 0; current && typeof current === 'object' && depth < 8; depth += 1) {
+    if (seen.has(current)) return false;
+    seen.add(current);
+    const candidate = current as {
+      name?: unknown;
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    const name = String(candidate.name || '');
+    const code = String(candidate.code || '');
+    const message = String(candidate.message || '').toLowerCase();
+    if (
+      name === 'CanceledError'
+      || name === 'AbortError'
+      || code === 'ERR_CANCELED'
+      || /\b(?:cancell?ed|aborted)\b/.test(message)
+    ) return true;
+    current = candidate.cause;
+  }
+  return false;
+}
+
 export function loginErrorMessage(error: unknown): string {
   return authLoginErrorMessage(error);
 }

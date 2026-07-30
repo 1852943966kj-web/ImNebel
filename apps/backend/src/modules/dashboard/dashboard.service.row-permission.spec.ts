@@ -106,6 +106,85 @@ describe('DashboardService row permission forwarding', () => {
     expect(config.interactions).toEqual([{ source: 'metric_1' }]);
   });
 
+  it('passes frozen chart and query snapshots to the resolver for a locked source revision', async () => {
+    const chartSpecSnapshot = {
+      id: 'locked-scatter',
+      version: 2,
+      chartType: 'scatter',
+      dimensions: [{ id: 'category', field: 'category' }],
+      measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+      encodings: { x: ['category'], y: ['sales'] },
+    };
+    const queryPlanSnapshot = {
+      chartId: 'locked-scatter',
+      inputNodeId: 'node_sales',
+      dimensions: [{ id: 'category', field: 'category' }],
+      measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+      filters: [],
+      requiredFields: ['category', 'sales'],
+    };
+    const sourceRef = {
+      kind: 'analysisChart',
+      analysisTableId: 'analysis1',
+      analysisStepId: 'step_chart',
+      chartAssetId: 'step_chart',
+      sourceRevision: '7',
+      sourceFingerprint: 'fp7',
+    };
+    const storedViewConfig = {
+      analysisTableId: 'analysis1',
+      analysisStepId: 'step_chart',
+      chartType: 'scatter',
+      sourceRef,
+      chartSpec: chartSpecSnapshot,
+      chartSpecSnapshot,
+      queryPlan: queryPlanSnapshot,
+      queryPlanSnapshot,
+      dashboardOverrides: { lockSourceRevision: true },
+    };
+    const dashboardResolutionService = {
+      resolveComponent: jest.fn().mockResolvedValue({
+        status: 'ready',
+        definition: storedViewConfig,
+        projection: null,
+      }),
+    };
+    const service = new DashboardService(
+      createRepository({ findOne: jest.fn().mockResolvedValue({ id: 'dash1' }) }) as any,
+      createRepository({
+        findOne: jest.fn().mockResolvedValue({
+          dashboardId: 'dash1',
+          isCurrent: true,
+          configJson: {
+            canvasStyle: {},
+            components: [{ id: 'chart_1', viewConfig: storedViewConfig }],
+            filters: [], layout: [], interactions: [], drilldowns: [],
+          },
+        }),
+      }) as any,
+      { getAnalysisTable: jest.fn() } as any,
+      ...Array.from({ length: 13 }, () => createRepository() as any),
+      undefined as any,
+      undefined as any,
+      dashboardResolutionService as any,
+    );
+
+    const config = await service.getDashboardConfig('dash1');
+
+    expect(dashboardResolutionService.resolveComponent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dashboardId: 'dash1',
+        componentId: 'chart_1',
+        sourceRef,
+        chartSpecSnapshot,
+        queryPlanSnapshot,
+      }),
+      expect.objectContaining({ dashboardOverrides: { lockSourceRevision: true } }),
+      expect.any(Object),
+    );
+    expect((config.components[0] as any).viewConfig.chartSpecSnapshot.chartType).toBe('scatter');
+  });
+
   it('keeps the last valid chart definition and reports an invalid analysis reference', async () => {
     const storedViewConfig = { analysisTableId: 'analysis1', analysisStepId: 'missing_step', chartType: 'bar', title: '最后可用配置', xField: ['region'], yFields: [{ field: 'sales' }] };
     const dashboardResolutionService = {
@@ -635,7 +714,7 @@ describe('DashboardService row permission forwarding', () => {
     });
     const analysisService = {
       queryAnalysisData: jest.fn().mockResolvedValue({
-        rows: [{ region: '华东' }, { region: '华南' }, { region: '华东' }],
+        rows: [{ region: '华东' }, { region: null }, { region: '华南' }, { region: '华东' }],
       }),
     };
 
@@ -666,17 +745,349 @@ describe('DashboardService row permission forwarding', () => {
         tableName: 'sales',
         dimensions: ['region'],
         measures: [],
+        limit: 501,
         userId: 'u1',
         dashboardId: 'dash1',
-        chartId: 'chart1',
+        chartId: 'filter1',
       }),
     );
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       field: 'region',
+      sourceRevision: expect.any(String),
+      sourceFingerprint: expect.stringMatching(/^sha256:/),
       options: [
+        { label: '空值', value: null },
         { label: '华东', value: '华东' },
         { label: '华南', value: '华南' },
       ],
+      truncated: false,
+      totalKnown: 3,
+    });
+  });
+
+  it('loads options for an unsaved draft filter from its explicit source instead of its first target', async () => {
+    const dashboardRepository = createRepository({
+      findOne: jest.fn().mockResolvedValue({ id: 'dash1', datasetId: 'dataset1' }),
+    });
+    const dashboardVersionRepository = createRepository({
+      findOne: jest.fn().mockResolvedValue({
+        dashboardId: 'dash1',
+        isCurrent: true,
+        configJson: { components: [], filters: [], layout: [], interactions: [], drilldowns: [] },
+      }),
+    });
+    const analysisService = {
+      queryAnalysisData: jest.fn().mockResolvedValue({
+        rows: [{ store_name: '旗舰店' }, { store_name: '直营网店' }],
+      }),
+    };
+    const dashboardResolutionService = {
+      resolveFilterOptionSource: jest.fn().mockResolvedValue({
+        analysisStepId: 'source_step',
+        inputNodeId: 'source_out',
+        availableFields: ['store_name'],
+        flowSnapshot: { flowVersion: 2, nodes: [{ nodeId: 'source1' }] },
+        sourceRevision: 'draft-source-7',
+      }),
+    };
+    const service = new DashboardService(
+      dashboardRepository as any,
+      dashboardVersionRepository as any,
+      analysisService as any,
+      ...Array.from({ length: 13 }, () => createRepository() as any),
+      undefined as any,
+      undefined as any,
+      dashboardResolutionService as any,
+    );
+
+    const result = await service.getDashboardDraftFilterOptions('dash1', 'filter_draft', {
+      userId: 'u1',
+      accessContext: 'adminDesign',
+      filterComponent: {
+        id: 'filter_draft',
+        innerType: 'filter',
+        filterConfig: {
+          filterType: 'select',
+          optionSource: {
+            mode: 'field',
+            sourceType: 'analysis',
+            sourceId: 'analysis-source',
+            analysisStepId: 'source_step',
+            inputNodeId: 'source_out',
+            field: 'store_name',
+          },
+          targetMappings: [
+            { componentId: 'chart-a', field: 'region' },
+            { componentId: 'chart-b', field: 'shop' },
+          ],
+        },
+      },
+      targetComponents: [
+        { id: 'chart-a', innerType: 'chart', viewConfig: { analysisTableId: 'analysis-a', xField: ['region'] } },
+        { id: 'chart-b', innerType: 'chart', viewConfig: { analysisTableId: 'analysis-b', xField: ['shop'] } },
+      ],
+    } as any);
+
+    expect(dashboardResolutionService.resolveFilterOptionSource).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: 'analysis-source', field: 'store_name' }),
+    );
+    expect(analysisService.queryAnalysisData).toHaveBeenCalledWith(
+      'analysis-source',
+      expect.objectContaining({
+        dimensions: ['store_name'],
+        measures: [],
+        limit: 501,
+        userId: 'u1',
+        dashboardId: 'dash1',
+        chartId: 'filter_draft',
+        inputNodeId: 'source_out',
+      }),
+    );
+    expect(result).toMatchObject({
+      field: 'store_name',
+      options: [
+        { label: '旗舰店', value: '旗舰店' },
+        { label: '直营网店', value: '直营网店' },
+      ],
+      truncated: false,
+      totalKnown: 2,
+    });
+  });
+
+  it('returns static draft options without invoking a data source', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const dataService = { queryDataset: jest.fn() };
+    const service = new DashboardService(
+      createRepository({ findOne: jest.fn().mockResolvedValue({ id: 'dash1' }) }) as any,
+      createRepository({
+        findOne: jest.fn().mockResolvedValue({
+          dashboardId: 'dash1',
+          isCurrent: true,
+          configJson: { components: [], filters: [], layout: [], interactions: [], drilldowns: [] },
+        }),
+      }) as any,
+      analysisService as any,
+      ...Array.from({ length: 13 }, () => createRepository() as any),
+      dataService as any,
+    );
+
+    const result = await service.getDashboardDraftFilterOptions('dash1', 'filter_static', {
+      filterComponent: {
+        id: 'filter_static',
+        innerType: 'filter',
+        filterConfig: {
+          filterType: 'select',
+          optionSource: {
+            mode: 'static',
+            options: [{ label: ' 华东 ', value: 'east' }, { label: '华南', value: 'south' }],
+          },
+          targetMappings: [],
+        },
+      },
+    } as any);
+
+    expect(result).toMatchObject({
+      field: '',
+      options: [{ label: '华东', value: 'east' }, { label: '华南', value: 'south' }],
+      truncated: false,
+      totalKnown: 2,
+    });
+    expect(analysisService.queryAnalysisData).not.toHaveBeenCalled();
+    expect(analysisService.queryPublishedAnalysisData).not.toHaveBeenCalled();
+    expect(dataService.queryDataset).not.toHaveBeenCalled();
+  });
+
+  it('treats incomplete field option source as a draft configuration state', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const dataService = { queryDataset: jest.fn() };
+    const service = new DashboardService(
+      createRepository({ findOne: jest.fn().mockResolvedValue({ id: 'dash1' }) }) as any,
+      createRepository({
+        findOne: jest.fn().mockResolvedValue({
+          dashboardId: 'dash1',
+          isCurrent: true,
+          configJson: { components: [], filters: [], layout: [], interactions: [], drilldowns: [] },
+        }),
+      }) as any,
+      analysisService as any,
+      ...Array.from({ length: 13 }, () => createRepository() as any),
+      dataService as any,
+    );
+
+    const result = await service.getDashboardDraftFilterOptions('dash1', 'filter_incomplete', {
+      filterComponent: {
+        id: 'filter_incomplete',
+        innerType: 'filter',
+        filterConfig: {
+          filterType: 'select',
+          optionSource: {
+            mode: 'field',
+            sourceType: 'dataset',
+            sourceId: '',
+            field: '',
+          },
+          targetMappings: [],
+        },
+      },
+    } as any);
+
+    expect(result).toMatchObject({
+      field: '',
+      options: [],
+      truncated: false,
+      totalKnown: 0,
+    });
+    expect(analysisService.queryAnalysisData).not.toHaveBeenCalled();
+    expect(analysisService.queryPublishedAnalysisData).not.toHaveBeenCalled();
+    expect(dataService.queryDataset).not.toHaveBeenCalled();
+  });
+
+  it('queries a dataset-backed option source with the same user and dashboard permission context', async () => {
+    const analysisService = { queryAnalysisData: jest.fn() };
+    const dataService = {
+      queryDataset: jest.fn().mockResolvedValue({ rows: [{ region: '华南' }, { region: '华东' }] }),
+    };
+    const service = new DashboardService(
+      createRepository({ findOne: jest.fn().mockResolvedValue({ id: 'dash1' }) }) as any,
+      createRepository({
+        findOne: jest.fn().mockResolvedValue({
+          dashboardId: 'dash1',
+          isCurrent: true,
+          configJson: { components: [], filters: [], layout: [], interactions: [], drilldowns: [] },
+        }),
+      }) as any,
+      analysisService as any,
+      ...Array.from({ length: 13 }, () => createRepository() as any),
+      dataService as any,
+    );
+
+    const result = await service.getDashboardDraftFilterOptions('dash1', 'filter_dataset', {
+      userId: 'u1',
+      accessContext: 'adminDesign',
+      filterComponent: {
+        id: 'filter_dataset',
+        innerType: 'filter',
+        filterConfig: {
+          filterType: 'checkbox',
+          optionSource: {
+            mode: 'field',
+            sourceType: 'dataset',
+            sourceId: 'dataset1',
+            sourceTableName: 'sales',
+            field: 'region',
+          },
+          targetMappings: [],
+        },
+      },
+    } as any);
+
+    expect(analysisService.queryAnalysisData).not.toHaveBeenCalled();
+    expect(dataService.queryDataset).toHaveBeenCalledWith('dataset1', expect.objectContaining({
+      tableName: 'sales',
+      dimensions: ['region'],
+      measures: [],
+      limit: 501,
+      userId: 'u1',
+      accessContext: 'adminDesign',
+      dashboardId: 'dash1',
+      chartId: 'filter_dataset',
+    }));
+    expect(result).toMatchObject({
+      field: 'region',
+      options: [{ label: '华东', value: '华东' }, { label: '华南', value: '华南' }],
+      truncated: false,
+      totalKnown: 2,
+    });
+  });
+
+  it('uses the frozen published option plan and caps a stable distinct domain at 500 values', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryPublishedAnalysisData: jest.fn().mockResolvedValue({
+        rows: Array.from({ length: 501 }, (_, index) => ({ store_name: 500 - index })),
+      }),
+    };
+    const service = new DashboardService(
+      createRepository({ findOne: jest.fn().mockResolvedValue({ id: 'dash1' }) }) as any,
+      createRepository() as any,
+      analysisService as any,
+      ...Array.from({ length: 13 }, () => createRepository() as any),
+    );
+    const flowSnapshot = { flowVersion: 2, nodes: [{ nodeId: 'published_source' }] };
+    const bundle = {
+      dashboardId: 'dash1',
+      publishRevision: '12',
+      dashboardSnapshot: {
+        components: [{
+          id: 'filter_public',
+          innerType: 'filter',
+          filterConfig: {
+            filterType: 'select',
+            optionSource: {
+              mode: 'field',
+              sourceType: 'analysis',
+              sourceId: 'analysis-source',
+              sourceTableName: 'sales',
+              field: 'store_name',
+            },
+            targetMappings: [{ componentId: 'chart-a', field: 'region' }],
+          },
+        }],
+        filters: [],
+        layout: [],
+        interactions: [],
+        drilldowns: [],
+      },
+      components: {},
+      resolvedDefinitions: {},
+      queryPlans: {},
+      filterOptionPlans: {
+        filter_public: {
+          filterId: 'filter_public',
+          sourceType: 'analysis',
+          sourceId: 'analysis-source',
+          datasetId: 'dataset-source',
+          sourceTableName: 'sales',
+          inputNodeId: 'source_out',
+          field: 'store_name',
+          flowSnapshot,
+          sourceRevision: 'source-revision-12',
+        },
+      },
+    } as any;
+
+    const result = await service.getDashboardFilterOptionsBundle(
+      'dash1',
+      'filter_public',
+      bundle,
+      { userId: 'u1', accessContext: 'portal' } as any,
+    );
+
+    expect(analysisService.queryAnalysisData).not.toHaveBeenCalled();
+    expect(analysisService.queryPublishedAnalysisData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        analysisTableId: 'analysis-source',
+        datasetId: 'dataset-source',
+        inputNodeId: 'source_out',
+        flowSnapshot,
+        sourceRevision: 'source-revision-12',
+      }),
+      expect.objectContaining({ dimensions: ['store_name'], limit: 501, userId: 'u1' }),
+    );
+    expect(result.options).toHaveLength(500);
+    expect(result.options[0]).toEqual({ label: '0', value: 0 });
+    expect(result.options[499]).toEqual({ label: '499', value: 499 });
+    expect(result).toMatchObject({
+      truncated: true,
+      totalKnown: null,
+      sourceRevision: 'source-revision-12',
+      sourceFingerprint: expect.stringMatching(/^sha256:/),
     });
   });
 
@@ -901,10 +1312,16 @@ describe('DashboardService row permission forwarding', () => {
       'analysis1',
       expect.objectContaining({
         dimensions: ['region'],
-        chartId: 'chart_runtime',
+        limit: 501,
+        chartId: 'filter_runtime',
       }),
     );
-    expect(result).toEqual({ field: 'region', options: [{ label: '华东', value: '华东' }] });
+    expect(result).toMatchObject({
+      field: 'region',
+      options: [{ label: '华东', value: '华东' }],
+      truncated: false,
+      totalKnown: 1,
+    });
   });
 
   it('formats date dimensions for dashboard preview categories', async () => {
@@ -1328,6 +1745,7 @@ describe('DashboardService row permission forwarding', () => {
             viewConfig: {
               analysisTableId: 'analysis1',
               inputNodeId: 'shared_out',
+              sourceFingerprint: 'source-fingerprint-1',
               chartType: 'bar',
               xField: ['region'],
               yFields: [{ field: 'amount', aggregation: 'SUM' }],
@@ -1372,11 +1790,38 @@ describe('DashboardService row permission forwarding', () => {
       new DashboardPreviewCacheService(),
     );
 
-    await service.previewDashboard('dash1', {} as any);
-    await service.previewDashboard('dash1', {} as any);
+    const nullFilterPayload = {
+      filters: { chart1: [{ field: 'region', operator: 'eq', value: null }] },
+    };
+    const firstPreview = await service.previewDashboard('dash1', nullFilterPayload as any);
+    await service.previewDashboard('dash1', nullFilterPayload as any);
 
+    expect(firstPreview).toMatchObject({
+      dashboardId: 'dash1',
+      dashboardConfigRevision: '1',
+      dataRevision: '1',
+      permissionRevision: '1',
+      components: [expect.objectContaining({
+        componentId: 'chart1',
+        sourceRevision: '1',
+        definitionFingerprint: 'source-fingerprint-1',
+        dataRevision: '1',
+        permissionRevision: '1',
+      })],
+    });
     expect(dashboardRevisionService.getRevisionContext).toHaveBeenCalledTimes(2);
     expect(analysisService.queryAnalysisDataBatch).toHaveBeenCalledTimes(2);
+    expect(analysisService.queryAnalysisDataBatch).toHaveBeenCalledWith(
+      'analysis1',
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            filters: [{ field: 'region', operator: 'eq', value: null }],
+          }),
+        }),
+      ]),
+    );
   });
 
   it('prewarms mapped, analysis-filter, drill, sort and measure fields for dashboard previews', async () => {

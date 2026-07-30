@@ -29,4 +29,13 @@ export class PreviewDashboardDto {
   @IsOptional()
   @IsString()
   refreshReason?: DashboardPreviewRefreshReason;
+
+  @IsOptional()
+  @IsObject()
+  filterComponent?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsArray()
+  @IsObject({ each: true })
+  targetComponents?: Array<Record<string, unknown>>;
 }

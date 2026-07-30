@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -23,6 +24,29 @@ const {
   materializeDashboardLayoutVariant,
   selectDashboardLayoutPageId,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
+
+test('读取已保存看板时不得重新物化布局', () => {
+  const editorStoreSource = readFileSync('apps/admin/src/stores/dashboardEditor.ts', 'utf8');
+  const editorViewSource = readFileSync('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8');
+  const previewSource = readFileSync('apps/admin/src/views/dashboard-center/DashboardPreviewView.vue', 'utf8');
+  const portalSource = readFileSync('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8');
+
+  const loadConfigSource = editorStoreSource.match(/function loadConfig[\s\S]*?function resetEditor/)?.[0] || '';
+  const mergeDefinitionsSource = editorStoreSource.match(/function mergeAnalysisDefinitions[\s\S]*?function setCurComponent/)?.[0] || '';
+  const loadEditorDataSource = editorViewSource.match(/async function loadEditorData[\s\S]*?return true;/)?.[0] || '';
+
+  assert.doesNotMatch(loadConfigSource, /materializeDashboardLayoutVariant/, '加载已保存配置时不得重新物化布局');
+  assert.doesNotMatch(mergeDefinitionsSource, /materializeDashboardLayoutVariant|applyCurrentLayoutVariantToComponents/, '同步分析定义时不得重新物化布局');
+  assert.match(loadEditorDataSource, /store\.loadConfig\(components, canvasStyle/, '编辑器加载必须把已保存组件直接交给 store');
+  assert.doesNotMatch(loadEditorDataSource, /clampComponentToCanvas/, '编辑器加载不得在进入 store 前改写已保存几何');
+  assert.doesNotMatch(previewSource, /materializeDashboardLayoutVariant/, '管理预览不得重新物化已保存布局');
+  assert.doesNotMatch(portalSource, /materializeDashboardLayoutVariant/, '门户不得重新物化已发布布局');
+  assert.match(
+    previewSource,
+    /const previewCanvasRenderMode = computed\(\(\) => ['"]canvas['"](?: as const)?\)/,
+    '管理预览必须使用发布 canvas 坐标契约',
+  );
+});
 
 function chart(id, title, chartType, x, y, sizeX, sizeY) {
   return {
@@ -404,7 +428,33 @@ test('业务布局不能切到没有可见组件的业务分页', () => {
   );
 });
 
-test('布局模式组件分散在多个分页时必须落到同一可见分页', () => {
+test('布局槽位竞争不能跨分页隐藏另一页的已发布组件', () => {
+  const pages = [
+    { id: 'page_1', name: '页面1', order: 1 },
+    { id: 'comp_1783858926796_azo4o7z', name: '页面2', order: 2 },
+  ];
+  const pagedFixture = duplicatedTmallFixture.map((component) => ({
+    ...component,
+    pageId: component.id.startsWith('business-') ? pages[1].id : pages[0].id,
+  }));
+
+  const business = materializeDashboardLayoutVariant({
+    layoutMode: 'business',
+    components: pagedFixture,
+    canvasStyle: { width: 1920, height: 1080, grid: 10 },
+    pages,
+    currentPageId: pages[1].id,
+  });
+  const shown = visible(business);
+  const pageOneShown = shown.filter((component) => component.pageId === pages[0].id);
+  const pageTwoShown = shown.filter((component) => component.pageId === pages[1].id);
+
+  assert.ok(pageOneShown.length > 0, '页面1已有发布组件时不能被页面2业务布局槽位清空');
+  assert.ok(pageTwoShown.length > 0, '页面2业务布局组件仍应保留');
+  assert.ok(pageTwoShown.some((component) => component.id === 'business-store'));
+});
+
+test('布局模式组件分散在多个分页时不得为了当前页重写发布分页', () => {
   const pages = [
     { id: 'page_1', name: '页面1', order: 1 },
     { id: 'page_2', name: '页面2', order: 2 },
@@ -425,9 +475,11 @@ test('布局模式组件分散在多个分页时必须落到同一可见分页',
   });
   const shown = visible(business);
   const currentPageShown = shown.filter((component) => component.pageId === business.pageId);
+  const visiblePageIds = new Set(shown.map((component) => component.pageId));
 
   assert.equal(shown.length, 10);
-  assert.equal(currentPageShown.length, shown.length, '业务布局槽位图表必须同页显示，避免当前画布缺图');
+  assert.ok(currentPageShown.length > 0, '建议落点必须仍是有内容的分页');
+  assert.ok(visiblePageIds.size > 1, '布局实体化不得把已发布分页强行合并成单页');
   assert.equal(
     splitFixture.find((component) => component.id === 'command-store')?.pageId,
     pages[0].id,

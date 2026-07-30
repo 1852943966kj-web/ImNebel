@@ -343,6 +343,7 @@ export function createComponent(keyOrInnerType: string): EditorComponent | null 
       title: '筛选器',
       defaultValue: '',
       options: [],
+      optionSource: { mode: 'static', options: [] },
       targetMappings: [],
       linkageTargets: [],
     };

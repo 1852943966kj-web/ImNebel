@@ -1,5 +1,9 @@
 <template>
-  <div class="horizontal-bar-label-layer" aria-hidden="true">
+  <div
+    class="horizontal-bar-label-layer"
+    :data-horizontal-bar-typography="JSON.stringify(typography)"
+    aria-hidden="true"
+  >
     <div
       v-if="decision.rail.visible"
       class="horizontal-bar-label-layer__rail"
@@ -11,7 +15,8 @@
           :key="item.key"
           class="horizontal-bar-label-layer__text"
           :data-horizontal-bar-label="item.key"
-          :style="itemStyle(item, decision.rail.rect)"
+          data-horizontal-bar-label-placement="safe-rail"
+          :style="itemStyle(item, decision.rail.rect, decision.rail.contentWidth)"
         >
           {{ item.text }}
         </span>
@@ -22,6 +27,7 @@
       :key="item.key"
       class="horizontal-bar-label-layer__text"
       :data-horizontal-bar-label="item.key"
+      :data-horizontal-bar-label-placement="item.placement"
       :style="itemStyle(item)"
     >
       {{ item.text }}
@@ -32,10 +38,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { CSSProperties } from 'vue';
+import type { ChartTypographyScale } from '../chartTypography';
 import type { HorizontalBarLabelDecision } from '../horizontalBarLabelGeometry';
 
 const props = defineProps<{
   decision: HorizontalBarLabelDecision;
+  typography: ChartTypographyScale;
 }>();
 
 const railItems = computed(() =>
@@ -67,13 +75,16 @@ const railContentStyle = computed<CSSProperties>(() => ({
 function itemStyle(
   item: HorizontalBarLabelDecision['items'][number],
   coordinateOffset?: { x: number; y: number },
+  minimumWidth?: number,
 ): CSSProperties {
   return {
     left: `${item.rect.x - (coordinateOffset?.x || 0)}px`,
     top: `${item.rect.y - (coordinateOffset?.y || 0)}px`,
-    width: `${item.rect.width}px`,
+    width: `${Math.max(item.rect.width, minimumWidth || 0)}px`,
     height: `${item.rect.height}px`,
     color: item.color,
+    fontFamily: props.typography.family,
+    fontSize: `${props.typography.dataLabel}px`,
   };
 }
 </script>
@@ -99,8 +110,6 @@ function itemStyle(
   position: absolute;
   display: block;
   overflow: hidden;
-  font-family: SimSun, "宋体", STSong, serif;
-  font-size: 11px;
   line-height: 1.1;
   text-overflow: clip;
   white-space: nowrap;

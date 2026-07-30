@@ -52,6 +52,33 @@ describe('AnalysisService', () => {
     ].join(' ');
   }
 
+  it('translates null equality filters into SQL null predicates for chart linkage', () => {
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] }) as any;
+
+    const eq = service.buildFilterSQL([{ field: 'department', operator: 'eq', value: null }], 0);
+    const ne = service.buildFilterSQL([{ field: 'department', operator: 'ne', value: null }], 0);
+
+    expect(eq).toEqual({ sql: '"t0"."department" IS NULL', values: [] });
+    expect(ne).toEqual({ sql: '"t0"."department" IS NOT NULL', values: [] });
+  });
+
+  it('keeps null rows when a checkbox IN filter combines null and ordinary values', () => {
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] }) as any;
+
+    const mixed = service.buildFilterSQL([
+      { field: 'department', operator: 'in', value: [null, '华东'] },
+    ], 0);
+    const onlyNull = service.buildFilterSQL([
+      { field: 'department', operator: 'in', value: [null] },
+    ], 0);
+
+    expect(mixed).toEqual({
+      sql: '("t0"."department" IN ($1) OR "t0"."department" IS NULL)',
+      values: ['华东'],
+    });
+    expect(onlyNull).toEqual({ sql: '"t0"."department" IS NULL', values: [] });
+  });
+
   it('materializes a shared upstream flow once for batched dashboard queries', async () => {
     const query = jest.fn(async (sql: string) => {
       if (sql.includes('information_schema.tables')) {
@@ -477,6 +504,405 @@ describe('AnalysisService', () => {
 
     const cachedSql = query.mock.calls.map(([sql]) => String(sql)).filter((sql) => sql.includes('__dashboard_batch_rows')).at(-1)!;
     expect(cachedSql).toContain('ORDER BY "amount" DESC');
+  });
+
+  it('keeps direct, batch cache miss, batch cache hit, and published orderBy arrays in the same sequence', async () => {
+    const orderedRows = [
+      { '类目': '女装', '月份': '2026-01-01T00:00:00.000Z', '销售额': '200' },
+      { '类目': '男装', '月份': '2026-01-01T00:00:00.000Z', '销售额': '200' },
+      { '类目': null, '月份': '2026-02-01T00:00:00.000Z', '销售额': '120' },
+    ];
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') && sql.includes('旧销售额')) {
+        throw new Error('stale sort field must not be materialized into batch cache');
+      }
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      if (sql.includes('__dashboard_batch_rows')) {
+        return {
+          rows: [{
+            __dashboard_batch_rows: {
+              sorted: orderedRows,
+              metric: [{ '销售额': '520' }],
+            },
+          }],
+        };
+      }
+      return { rows: orderedRows };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] });
+    const sortedPayload = {
+      dimensions: [
+        { field: '类目', alias: '类目' },
+        { field: '日期', alias: '月份', granularity: 'month' },
+      ],
+      measures: [{ field: '销售额', alias: '销售额', aggregation: 'SUM' }],
+      orderBy: [
+        { field: '销售额', direction: 'desc' },
+        { field: '类目', direction: 'asc' },
+        { field: '月份', direction: 'asc' },
+      ],
+      inputNodeId: 'shared',
+    };
+    const metricPayload = {
+      dimensions: [],
+      measures: [{ field: '销售额', alias: '销售额', aggregation: 'SUM' }],
+      inputNodeId: 'shared',
+    };
+    const snapshot = {
+      analysisTableId: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'sales',
+      inputNodeId: 'shared',
+      sourceRevision: 'published-source-1',
+      dataRevision: 'published-data-1',
+      permissionRevision: 'published-permission-1',
+      flowSnapshot: [],
+    };
+    const expectedOrderBy = 'ORDER BY "销售额" DESC, "类目" ASC, "月份" ASC';
+
+    const direct = await service.queryAnalysisData('analysis1', sortedPayload);
+    const directViaBatchMiss = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'sorted', payload: sortedPayload },
+    ]);
+    const coldBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'sorted', payload: sortedPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const warmBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'sorted', payload: sortedPayload },
+    ]);
+    const publishedDirect = await service.queryPublishedAnalysisData(snapshot, sortedPayload);
+    const publishedColdBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'sorted', payload: sortedPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const publishedWarmBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'sorted', payload: sortedPayload },
+    ]);
+
+    const sqlByPath = {
+      direct: direct.sql,
+      directViaBatchMiss: directViaBatchMiss.sorted.sql,
+      coldBatch: coldBatch.sorted.sql,
+      warmBatch: warmBatch.sorted.sql,
+      publishedDirect: publishedDirect.sql,
+      publishedColdBatch: publishedColdBatch.sorted.sql,
+      publishedWarmBatch: publishedWarmBatch.sorted.sql,
+    };
+
+    for (const [path, sql] of Object.entries(sqlByPath)) {
+      expect(sql).toContain(expectedOrderBy);
+      expect(sql).not.toContain('ORDER BY "销售额" DESC LIMIT');
+      expect(sql).not.toContain('ORDER BY "销售额" DESC, "月份" ASC');
+      expect(path).toBeTruthy();
+    }
+    const expectedAggregateOrderBy =
+      'jsonb_agg(to_jsonb(batch_row) ORDER BY "batch_row"."销售额" DESC, "batch_row"."类目" ASC, "batch_row"."月份" ASC)';
+    for (const sql of [coldBatch.sorted.sql, warmBatch.sorted.sql, publishedColdBatch.sorted.sql, publishedWarmBatch.sorted.sql]) {
+      expect(sql).toContain(expectedAggregateOrderBy);
+    }
+    const rowOrder = (rows: any[]) => rows.map((row) => [row['类目'], row['销售额']]);
+    const expectedRowOrder = [['女装', '200'], ['男装', '200'], [null, '120']];
+    expect(rowOrder(direct.rows)).toEqual(expectedRowOrder);
+    expect(rowOrder(directViaBatchMiss.sorted.rows)).toEqual(expectedRowOrder);
+    expect(rowOrder(coldBatch.sorted.rows)).toEqual(expectedRowOrder);
+    expect(rowOrder(warmBatch.sorted.rows)).toEqual(expectedRowOrder);
+    expect(rowOrder(publishedDirect.rows)).toEqual(expectedRowOrder);
+    expect(rowOrder(publishedColdBatch.sorted.rows)).toEqual(expectedRowOrder);
+    expect(rowOrder(publishedWarmBatch.sorted.rows)).toEqual(expectedRowOrder);
+
+    const staleSortPayload = {
+      ...sortedPayload,
+      orderBy: [{ field: '旧销售额', direction: 'desc' }],
+      cacheFields: ['类目', '月份', '销售额', '旧销售额'],
+    };
+    const staleBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'stale', payload: staleSortPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const publishedStaleBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'stale', payload: staleSortPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    for (const result of [staleBatch.stale, publishedStaleBatch.stale]) {
+      expect(result.sql).toContain('ORDER BY "类目" ASC');
+      expect(result.sql).toContain('jsonb_agg(to_jsonb(batch_row) ORDER BY "batch_row"."类目" ASC)');
+      expect(result.sql).not.toContain('旧销售额');
+      expect((result as any).diagnostics).toEqual([
+        expect.objectContaining({
+          code: 'SORT_FIELD_UNAVAILABLE',
+          field: '旧销售额',
+        }),
+      ]);
+    }
+
+    const mixedSortPayload = {
+      ...sortedPayload,
+      orderBy: [
+        { field: '销售额', direction: 'desc' },
+        { field: '旧销售额', direction: 'desc' },
+      ],
+    };
+    const mixedBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'mixed', payload: mixedSortPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    expect(mixedBatch.mixed.sql).toContain('ORDER BY "销售额" DESC, "类目" ASC');
+    expect(mixedBatch.mixed.sql).toContain(
+      'jsonb_agg(to_jsonb(batch_row) ORDER BY "batch_row"."销售额" DESC, "batch_row"."类目" ASC)',
+    );
+    expect(mixedBatch.mixed.sql).not.toContain('旧销售额');
+    expect((mixedBatch.mixed as any).diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'SORT_FIELD_UNAVAILABLE',
+        field: '旧销售额',
+      }),
+    ]);
+  });
+
+  it('keeps same raw field dimension orderBy semantics equivalent across direct, batch, and published paths', async () => {
+    const rows = [
+      { sales: '100', sum_sales: '300' },
+      { sales: '90', sum_sales: '900' },
+    ];
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      if (sql.includes('__dashboard_batch_rows')) {
+        return {
+          rows: [{
+            __dashboard_batch_rows: {
+              conflict: rows,
+              metric: [{ sum_sales: '1200' }],
+            },
+          }],
+        };
+      }
+      return { rows };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales_table', flowConfig: [] });
+    const conflictPayload = {
+      dimensions: [{ field: 'sales', alias: 'sales' }],
+      measures: [{ field: 'sales', alias: 'sum_sales', aggregation: 'SUM' }],
+      orderBy: [{ field: 'sales', direction: 'desc' }],
+      inputNodeId: 'shared',
+    };
+    const metricPayload = {
+      dimensions: [],
+      measures: [{ field: 'sales', alias: 'sum_sales', aggregation: 'SUM' }],
+      inputNodeId: 'shared',
+    };
+    const snapshot = {
+      analysisTableId: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'sales_table',
+      inputNodeId: 'shared',
+      sourceRevision: 'published-source-conflict',
+      dataRevision: 'published-data-conflict',
+      permissionRevision: 'published-permission-conflict',
+      flowSnapshot: [],
+    };
+
+    const direct = await service.queryAnalysisData('analysis1', conflictPayload);
+    const coldBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'conflict', payload: conflictPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const warmBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'conflict', payload: conflictPayload },
+    ]);
+    const publishedDirect = await service.queryPublishedAnalysisData(snapshot, conflictPayload);
+    const publishedColdBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'conflict', payload: conflictPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const publishedWarmBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'conflict', payload: conflictPayload },
+    ]);
+
+    for (const sql of [
+      direct.sql,
+      coldBatch.conflict.sql,
+      warmBatch.conflict.sql,
+      publishedDirect.sql,
+      publishedColdBatch.conflict.sql,
+      publishedWarmBatch.conflict.sql,
+    ]) {
+      expect(sql).toContain('ORDER BY "sales" DESC');
+      expect(sql).not.toContain('ORDER BY "sum_sales" DESC');
+    }
+    for (const sql of [
+      coldBatch.conflict.sql,
+      warmBatch.conflict.sql,
+      publishedColdBatch.conflict.sql,
+      publishedWarmBatch.conflict.sql,
+    ]) {
+      expect(sql).toContain('jsonb_agg(to_jsonb(batch_row) ORDER BY "batch_row"."sales" DESC)');
+      expect(sql).not.toContain('jsonb_agg(to_jsonb(batch_row) ORDER BY "batch_row"."sum_sales" DESC)');
+    }
+  });
+
+  it('does not materialize metric alias order fields into batch cache source projection', async () => {
+    const rows = [
+      { category: 'A', metric_sales: '300' },
+      { category: 'B', metric_sales: '120' },
+    ];
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      if (sql.startsWith('CREATE TEMP TABLE') && sql.includes('"metric_sales"')) {
+        throw new Error('metric alias must not be materialized as a source cache field');
+      }
+      if (sql.startsWith('CREATE TEMP TABLE') || sql.startsWith('ANALYZE')) return { rows: [] };
+      if (sql.includes('__dashboard_batch_rows')) {
+        return {
+          rows: [{
+            __dashboard_batch_rows: {
+              aliasSort: rows,
+              metric: [{ metric_sales: '420' }],
+            },
+          }],
+        };
+      }
+      return { rows };
+    });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales_table', flowConfig: [] });
+    const aliasSortPayload = {
+      queryPlan: {
+        chartId: 'alias-sort',
+        inputNodeId: 'shared',
+        dimensions: [{ id: 'category', field: 'category' }],
+        measures: [{ id: 'metric_sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+        filters: [],
+        orderBy: [
+          { field: 'metric_sales', direction: 'desc' },
+          { field: 'category', direction: 'asc' },
+        ],
+        sort: { field: 'metric_sales', direction: 'desc' },
+        requiredFields: ['category', 'sales', 'metric_sales'],
+        cacheFields: ['category', 'sales', 'metric_sales'],
+        fingerprint: 'alias-sort-plan',
+      },
+    };
+    const metricPayload = {
+      queryPlan: {
+        chartId: 'metric',
+        inputNodeId: 'shared',
+        dimensions: [],
+        measures: [{ id: 'metric_sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+        filters: [],
+        orderBy: [],
+        requiredFields: ['sales'],
+        cacheFields: ['sales'],
+        fingerprint: 'metric-plan',
+      },
+    };
+    const snapshot = {
+      analysisTableId: 'analysis1',
+      datasetId: '1',
+      selectedTable: 'sales_table',
+      inputNodeId: 'shared',
+      sourceRevision: 'published-source-alias',
+      dataRevision: 'published-data-alias',
+      permissionRevision: 'published-permission-alias',
+      flowSnapshot: [],
+    };
+
+    const coldBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'aliasSort', payload: aliasSortPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const warmBatch = await service.queryAnalysisDataBatch('analysis1', [
+      { key: 'aliasSort', payload: aliasSortPayload },
+    ]);
+    const publishedColdBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'aliasSort', payload: aliasSortPayload },
+      { key: 'metric', payload: metricPayload },
+    ]);
+    const publishedWarmBatch = await service.queryPublishedAnalysisDataBatch(snapshot, [
+      { key: 'aliasSort', payload: aliasSortPayload },
+    ]);
+
+    for (const sql of [
+      coldBatch.aliasSort.sql,
+      warmBatch.aliasSort.sql,
+      publishedColdBatch.aliasSort.sql,
+      publishedWarmBatch.aliasSort.sql,
+    ]) {
+      expect(sql).toContain('ORDER BY "metric_sales" DESC, "category" ASC');
+      expect(sql).toContain('jsonb_agg(to_jsonb(batch_row) ORDER BY "batch_row"."metric_sales" DESC, "batch_row"."category" ASC)');
+    }
+    const createSql = query.mock.calls
+      .map(([sql]) => String(sql))
+      .filter((sql) => sql.startsWith('CREATE TEMP TABLE'));
+    expect(createSql.length).toBeGreaterThan(0);
+    for (const sql of createSql) {
+      expect(sql).toContain('"sales"');
+      expect(sql).toContain('"category"');
+      expect(sql).not.toContain('"metric_sales"');
+    }
+  });
+
+  it('normalizes legacy queryPlan.sort with the first dimension tie-breaker', () => {
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] }) as any;
+
+    const normalized = service.normalizeChartRuntimeQueryPayload({
+      queryPlan: {
+        chartId: 'chart1',
+        inputNodeId: 'shared',
+        dimensions: [
+          { id: 'region', field: 'region' },
+          { id: 'store', field: 'store' },
+        ],
+        measures: [{ id: 'amount', field: 'amount', aggregation: 'SUM' }],
+        filters: [],
+        sort: { field: 'amount', direction: 'desc' },
+        requiredFields: ['region', 'store', 'amount'],
+        cacheFields: ['region', 'store', 'amount'],
+        fingerprint: 'legacy-sort-plan',
+      },
+    });
+
+    expect(normalized.orderBy).toEqual([
+      { field: 'amount', direction: 'desc' },
+      { field: 'region', direction: 'asc' },
+    ]);
+  });
+
+  it('preserves table queryPlan.orderBy without dimensions when chartType is table', () => {
+    const service = createService({ id: 'analysis1', datasetId: '1', selectedTable: 'sales', flowConfig: [] }) as any;
+
+    const normalized = service.normalizeChartRuntimeQueryPayload({
+      chartType: 'table',
+      queryPlan: {
+        chartId: 'table1',
+        inputNodeId: 'shared',
+        dimensions: [],
+        measures: [],
+        filters: [],
+        orderBy: [{ field: '列A', direction: 'asc' }],
+        requiredFields: ['列A'],
+        cacheFields: ['列A'],
+        fingerprint: 'table-sort-plan',
+      },
+    });
+
+    expect(normalized.orderBy).toEqual([{ field: '列A', direction: 'asc' }]);
   });
 
   it('records analysis save fingerprints for downstream dashboard revision propagation', async () => {
@@ -3677,7 +4103,7 @@ describe('AnalysisService', () => {
       flowConfig: [],
     });
 
-    await service.queryAnalysisData('8', {
+    const result = await service.queryAnalysisData('8', {
       selectedTable: 'sales',
       flowConfig: {
         flowVersion: 2,
@@ -3706,6 +4132,58 @@ describe('AnalysisService', () => {
     expect(sql).not.toContain('"t0"."actual_sales_sum"');
     expect(sql).not.toContain('actual_sales_sum');
     expect(sql).toContain('SUM("t0"."actual_sales") AS "actual_sales"');
+    expect(sql).toContain('ORDER BY "target_category" ASC');
+    expect((result as any).diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'SORT_FIELD_UNAVAILABLE',
+        field: 'actual_sales_sum',
+      }),
+    ]);
+    expect(end).toHaveBeenCalled();
+  });
+
+  it('queryAnalysisData treats unprojected legacy computed sort fields as unavailable', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ exists: true }] })
+      .mockResolvedValueOnce({ rows: [{ target_category: 'paint', actual_sales: '1200' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+
+    const service = createService({
+      id: '8',
+      datasetId: '1',
+      selectedTable: 'sales',
+      status: CommonStatus.ACTIVE,
+      flowConfig: [
+        {
+          stepType: 'computedField',
+          config: { fieldName: 'hidden_sales', expression: '`actual_sales`' },
+        },
+      ],
+    });
+
+    const result = await service.queryAnalysisData('8', {
+      selectedTable: 'sales',
+      dimensions: ['target_category'],
+      measures: [{ field: 'actual_sales', aggregation: 'SUM', alias: 'actual_sales' }],
+      orderBy: [{ field: 'hidden_sales', direction: 'desc' }],
+    });
+
+    const sql = query.mock.calls[1][0] as string;
+    expect(sql).not.toContain('ORDER BY "hidden_sales" DESC');
+    expect(sql).toContain('ORDER BY "target_category" ASC');
+    expect((result as any).diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'SORT_FIELD_UNAVAILABLE',
+        field: 'hidden_sales',
+      }),
+    ]);
     expect(end).toHaveBeenCalled();
   });
 
@@ -4350,6 +4828,100 @@ describe('AnalysisService', () => {
         startParamIndex: 1,
       }),
     );
+    expect(end).toHaveBeenCalled();
+  });
+
+  it('pushes published row permission into a source nested by the selected flow output', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ exists: true }] })
+      .mockResolvedValueOnce({ rows: [{ region: '华东' }] });
+    const end = jest.fn().mockResolvedValue(undefined);
+    const permissionResolver = {
+      resolveRowPermission: jest.fn().mockResolvedValue({
+        whereSql: '"t0"."region" = $1',
+        params: ['华东'],
+        matchedRules: [{ ruleId: 'r1', ruleName: '区域规则', reason: 'user:u1' }],
+        denied: false,
+      }),
+    };
+    const datasetFieldRepository = {
+      find: jest.fn().mockResolvedValue([
+        {
+          physicalFieldName: 'region',
+          businessFieldCode: 'region',
+          businessFieldName: '区域',
+          sourceTableName: 'sales',
+        },
+        {
+          physicalFieldName: 'amount',
+          businessFieldCode: 'amount',
+          businessFieldName: '金额',
+          sourceTableName: 'sales',
+        },
+      ]),
+    };
+    const flowSnapshot = {
+      flowVersion: 2,
+      nodes: [
+        {
+          nodeId: 'source_sales',
+          nodeType: 'source',
+          config: { datasetId: '1', tableName: 'sales', label: 'sales' },
+        },
+        {
+          nodeId: 'group_region',
+          nodeType: 'groupBy',
+          inputNodeId: 'source_sales',
+          outputNodeId: 'group_region_out',
+          config: {
+            groupFields: [{ field: 'region' }],
+            aggregations: [{ field: 'amount', method: 'SUM', alias: 'amount_sum' }],
+          },
+        },
+      ],
+    };
+
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end,
+    }));
+    const service = createService(
+      {
+        id: '8',
+        datasetId: '1',
+        selectedTable: 'sales',
+        status: CommonStatus.ACTIVE,
+        flowConfig: flowSnapshot,
+      },
+      permissionResolver,
+      datasetFieldRepository,
+    );
+
+    await service.queryPublishedAnalysisData({
+      analysisTableId: '8',
+      datasetId: '1',
+      selectedTable: 'sales',
+      inputNodeId: 'group_region_out',
+      sourceRevision: 'published-source-1',
+      flowSnapshot,
+    }, {
+      userId: 'u1',
+      dashboardId: 'dash-permission-fixture',
+      chartId: 'filter-region',
+      tableName: 'sales',
+      inputNodeId: 'group_region_out',
+      dimensions: ['region'],
+      measures: [],
+    });
+
+    const sql = String(query.mock.calls[1][0]);
+    expect(sql).toContain(
+      '(SELECT * FROM "ds_1__sales" AS "t0_perm" WHERE "t0_perm"."region" = $1) AS "t0"',
+    );
+    expect(sql).not.toMatch(/AS "group_region_out" WHERE "t0"\./);
+    expect(query.mock.calls[1][1]).toEqual(['华东']);
     expect(end).toHaveBeenCalled();
   });
 

@@ -30,6 +30,7 @@ export function mergeChartVisual(
     const previous = {
       label: merged.label,
       axis: merged.axis,
+      series: merged.series,
       bar: merged.bar,
       line: merged.line,
       legend: merged.legend,
@@ -39,6 +40,19 @@ export function mergeChartVisual(
     Object.assign(merged, layer);
     if (layer.label) merged.label = { ...(previous.label || {}), ...layer.label };
     if (layer.axis) merged.axis = { ...(previous.axis || {}), ...layer.axis };
+    if (layer.series) {
+      const nextSeries = { ...(previous.series || {}) };
+      Object.entries(layer.series).forEach(([key, value]) => {
+        const previousEntry = nextSeries[key];
+        nextSeries[key] = value && typeof value === 'object' && !Array.isArray(value)
+          ? {
+              ...(previousEntry && typeof previousEntry === 'object' ? previousEntry : {}),
+              ...value,
+            }
+          : value;
+      });
+      merged.series = nextSeries;
+    }
     if (layer.bar) merged.bar = { ...(previous.bar || {}), ...layer.bar };
     if (layer.line) merged.line = { ...(previous.line || {}), ...layer.line };
     if (layer.legend) merged.legend = { ...(previous.legend || {}), ...layer.legend };

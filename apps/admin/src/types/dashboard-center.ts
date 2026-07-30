@@ -24,6 +24,8 @@ import type {
   DashboardRevisionContext,
   DashboardRevisionResponse,
   DashboardPublishSummary,
+  DashboardFilterOptionSource,
+  DashboardFilterTargetMapping,
   QueryPlan,
 } from '@sanqingqi/schemas';
 import type { DashboardRefreshReason } from '@shared/dashboardRuntime';
@@ -259,6 +261,7 @@ export interface ChartViewConfig {
 
 export interface FilterComponentConfig {
   filterType: 'dateRange' | 'select' | 'input' | 'checkbox';
+  optionSource?: DashboardFilterOptionSource;
   datasetId: string;
   field: string;
   title: string;
@@ -266,14 +269,7 @@ export interface FilterComponentConfig {
   contextKey?: string;
   options: Array<{ label: string; value: unknown }>;
   fieldMapping?: Record<string, string>;
-  targetMappings?: Array<{
-    componentId: string;
-    field: string;
-    sourceType?: 'analysis' | 'dataset';
-    sourceId?: string;
-    sourceTableName?: string;
-    status?: 'ok' | 'missing';
-  }>;
+  targetMappings?: DashboardFilterTargetMapping[];
   linkageTargets: string[];
 }
 
@@ -379,6 +375,19 @@ export interface DashboardPreviewPayload {
   drillStates?: Record<string, unknown>;
   componentIds?: string[];
   refreshReason?: DashboardRefreshReason;
+}
+
+export interface DashboardFilterOptionsPayload {
+  filterComponent?: EditorComponent;
+  targetComponents?: EditorComponent[];
+}
+
+export interface DashboardFilterOptionsResponse {
+  source: DashboardFilterOptionSource;
+  field: string;
+  options: Array<{ label: string; value: unknown }>;
+  truncated: boolean;
+  totalKnown: number | null;
 }
 
 export interface DashboardForm {

@@ -130,6 +130,144 @@ try {
   });
   assert.deepEqual(missing.marks, []);
   assert.deepEqual(missing.labels, []);
+
+  const axisElements = [
+    {
+      type: 'text',
+      style: { text: 'Long category label 01' },
+      ignore: false,
+      invisible: false,
+      transform: [1, 0, 0, 1, 18, 90],
+      getBoundingRect: () => rect(0, 0, 120, 12),
+    },
+    {
+      type: 'text',
+      style: { text: 'ignored' },
+      ignore: true,
+      invisible: false,
+      getBoundingRect: () => rect(0, 0, 20, 12),
+    },
+  ];
+  const axisModel = { componentIndex: 0 };
+  const renderedAxisText = measurement.collectChartRenderedAxisTextBounds({
+    getWidth: () => 200,
+    getHeight: () => 100,
+    getModel: () => ({
+      findComponents: ({ mainType }) => mainType === 'xAxis' ? [axisModel] : [],
+    }),
+    getViewOfComponentModel: (model) => model === axisModel ? {
+      group: { traverse: (visitor) => axisElements.forEach(visitor) },
+    } : null,
+  });
+  assert.deepEqual(renderedAxisText.canvasRect, { x: 0, y: 0, width: 200, height: 100 });
+  assert.deepEqual(renderedAxisText.items, [{
+    axis: 'xAxis',
+    axisIndex: 0,
+    text: 'Long category label 01',
+    rect: { x: 18, y: 90, width: 120, height: 12 },
+  }]);
+
+  assert.equal(
+    typeof measurement.collectChartRenderedTextBounds,
+    'function',
+    '渲染测量必须覆盖系列标签、仪表盘文字和图例，不能只测坐标轴',
+  );
+  const seriesModel = { seriesIndex: 0 };
+  const legendModel = { componentIndex: 0 };
+  const clippedLegendText = [{
+    type: 'text',
+    style: { text: 'scroll-hidden-tail' },
+    ignore: false,
+    invisible: false,
+    transform: [1, 0, 0, 1, 180, 82],
+    __clipPaths: [{
+      transform: [1, 0, 0, 1, 0, 0],
+      getBoundingRect: () => rect(0, 0, 200, 100),
+    }],
+    getBoundingRect: () => rect(0, 0, 40, 12),
+  }];
+  const overlappingSeriesText = [
+    {
+      type: 'text',
+      style: { text: '17,226.36万' },
+      ignore: false,
+      invisible: false,
+      transform: [1, 0, 0, 1, 52, 64],
+      getBoundingRect: () => rect(0, 0, 84, 22),
+    },
+    {
+      type: 'text',
+      style: { text: '17,226.36万' },
+      ignore: false,
+      invisible: false,
+      transform: [1, 0, 0, 1, 88, 72],
+      getBoundingRect: () => rect(0, 0, 74, 12),
+    },
+  ];
+  const attachedSeriesLabel = {
+    type: 'text',
+    style: { text: '附着系列标签' },
+    ignore: false,
+    invisible: false,
+    transform: [1, 0, 0, 1, 180, 82],
+    __clipPaths: [{
+      transform: [1, 0, 0, 1, 0, 0],
+      getBoundingRect: () => rect(0, 0, 200, 100),
+    }],
+    getBoundingRect: () => rect(0, 0, 40, 12),
+  };
+  const attachedSeriesHosts = [
+    {
+      type: 'rect',
+      ignore: false,
+      invisible: false,
+      getTextContent: () => attachedSeriesLabel,
+    },
+    {
+      type: 'symbol',
+      ignore: false,
+      invisible: false,
+      getTextContent: () => attachedSeriesLabel,
+    },
+  ];
+  const renderedText = measurement.collectChartRenderedTextBounds({
+    getWidth: () => 200,
+    getHeight: () => 100,
+    getModel: () => ({
+      findComponents: ({ mainType }) => mainType === 'xAxis'
+        ? [axisModel]
+        : mainType === 'legend'
+          ? [legendModel]
+          : [],
+      getSeries: () => [seriesModel],
+    }),
+    getViewOfComponentModel: (model) => model === axisModel
+      ? { group: { traverse: (visitor) => axisElements.forEach(visitor) } }
+      : model === legendModel
+        ? { group: { traverse: (visitor) => clippedLegendText.forEach(visitor) } }
+        : null,
+    getViewOfSeriesModel: (model) => model === seriesModel ? {
+      group: { traverse: (visitor) => [...overlappingSeriesText, ...attachedSeriesHosts].forEach(visitor) },
+    } : null,
+  });
+  assert.equal(renderedText.items.length, 5);
+  assert.equal(renderedText.items.filter((item) => item.role === 'series').length, 3);
+  assert.deepEqual(
+    renderedText.items.find((item) => item.text === '附着系列标签')?.rect,
+    { x: 180, y: 82, width: 20, height: 12 },
+    'series textContent attached to a ZRender graphic must use its own final transform and clip paths',
+  );
+  assert.equal(
+    renderedText.items.filter((item) => item.text === '附着系列标签').length,
+    1,
+    'the same attached textContent must not be recorded twice when multiple hosts reference it',
+  );
+  assert.deepEqual(
+    renderedText.items.find((item) => item.role === 'legend')?.rect,
+    { x: 180, y: 82, width: 20, height: 12 },
+    'scroll legend text must be measured after its ZRender clip paths are applied',
+  );
+  assert.deepEqual(renderedText.canvasRect, { x: 0, y: 0, width: 200, height: 100 });
 } finally {
   await rm(outdir, { recursive: true, force: true });
 }

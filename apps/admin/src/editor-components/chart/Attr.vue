@@ -125,7 +125,6 @@
           <a-button
             class="automatic-linkage-button"
             type="primary"
-            ghost
             block
             :loading="fieldsLoading"
             @click="enableAutomaticClickLinkage"
@@ -1361,6 +1360,46 @@ function onChange() {
 }
 .automatic-linkage-button {
   margin-bottom: 8px;
+  --color-primary: #006f67;
+  --color-primary-hover: #005f58;
+}
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-primary),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-color-primary.ant-btn-variant-solid) {
+  color: #fff;
+  background-color: #006f67;
+  border-color: #006f67;
+}
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):focus),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):focus-visible),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):hover),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):focus),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):focus-visible) {
+  color: #fff;
+  background-color: #005f58;
+  border-color: #005f58;
+}
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):active),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):active) {
+  color: #fff;
+  background-color: #004f49;
+  border-color: #004f49;
+}
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-loading),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-loading:hover),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-loading:focus),
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-loading:focus-visible) {
+  color: #fff !important;
+  background-color: #006f67 !important;
+  border-color: #006f67 !important;
+  opacity: 1 !important;
+}
+.chart-attr :deep(.automatic-linkage-button.ant-btn.ant-btn-disabled),
+.chart-attr :deep(.automatic-linkage-button.ant-btn:disabled) {
+  color: #fff !important;
+  background-color: #52605f !important;
+  border-color: #52605f !important;
+  opacity: 1 !important;
 }
 .field-mapping-button {
   margin-bottom: 8px;

@@ -72,13 +72,13 @@ assert.match(
 );
 assert.match(
   dashboardPreview,
-  /:scale="previewCanvasScale"/,
-  '管理预览必须把真实预览缩放比例传给共享画布渲染器',
+  /framing="optimize"[\s\S]*:viewport="previewBodySize"|:viewport="previewBodySize"[\s\S]*framing="optimize"/,
+  '管理预览必须通过共享 optimize framing 和真实 viewport 驱动画布适配',
 );
 assert.match(
   dashboardCanvasRenderer,
-  /renderScale:\s*mode\s*===\s*['"]adaptive['"]\s*\?\s*1\s*:\s*props\.scale/,
-  '共享画布渲染器必须把预览缩放比例继续传给图表和指标卡',
+  /renderScale:\s*mode\s*===\s*['"]adaptive['"]\s*\?\s*1\s*:\s*widget\.runtimePresentation\.renderScale/,
+  '共享画布渲染器必须使用 widget 提供的稳定逻辑 renderScale',
 );
 assert.match(
   chartComponent,
@@ -97,18 +97,18 @@ assert.doesNotMatch(
 );
 assert.match(
   portalPreview,
-  /componentPixelSize[\s\S]*presentationFitScale\.value/,
-  '门户图表 option 必须按真实预览缩放后的可见尺寸计算',
+  /function runtimeContainer\(comp:[\s\S]*\.\.\.widget\.runtimeContainer/,
+  '门户图表 option 必须使用共享 widget 的逻辑容器尺寸',
 );
 assert.match(
   portalPreview,
-  /createRenderMetrics\(componentLogicalSize\(comp\),\s*1,\s*window\.devicePixelRatio/,
+  /createRenderMetrics\(widget\.runtimeContainer,\s*1,\s*window\.devicePixelRatio/,
   '门户指标卡必须用逻辑尺寸计算排版，避免外层画布缩放造成三端布局漂移',
 );
 assert.match(
   runtimeChartRenderer,
-  /createRenderMetrics\(containerSize\.value,\s*presentationRenderScale\.value/,
-  '共享图表渲染器必须基于 renderScale 生成可见尺寸指标',
+  /createRenderMetrics\(containerSize\.value,\s*geometryContext\.value\.renderScale/,
+  '共享图表渲染器必须基于统一逻辑几何上下文生成尺寸指标',
 );
 assert.match(
   runtimeChartRenderer,
@@ -117,8 +117,33 @@ assert.match(
 );
 assert.match(
   runtimeChartRenderer,
-  /logicalWidth:\s*Number\(chartPlotContainer\.value\.width\)[\s\S]*logicalHeight:\s*Number\(chartPlotContainer\.value\.height\)/,
-  '共享图表阅读策略必须使用可见 plot 尺寸而不是适配层逻辑尺寸',
+  /buildRuntimeChartOption\(\{[\s\S]*categoryWindow:\s*categoryWindowState\.value/,
+  '共享 renderer 必须把当前 categoryWindow 重新输入共享 option 构建链',
+);
+assert.match(
+  runtimeChartRenderer,
+  /createCategoryWindowFrameScheduler\([\s\S]*requestFrame:[\s\S]*commit:/,
+  '共享 renderer 必须消费可执行的逐帧窗口调度器',
+);
+assert.match(
+  runtimeChartRenderer,
+  /cancelPendingCategoryWindow\(\)[\s\S]*categoryWindowScheduler\.cancel\(\)/,
+  '共享 renderer 卸载时必须通过共享调度器取消待提交的窗口重算帧',
+);
+assert.match(
+  runtimeChartRenderer,
+  /watch\(categoryDataSignature,[\s\S]*categoryWindowScheduler\.reset\(\)/,
+  '数据类目身份变化时必须清理旧窗口，不能沿用上一份数据的索引范围',
+);
+assert.match(
+  runtimeChartRenderer,
+  /__dashboardCartesianLabelLayout:\s*option\.__dashboardCartesianLabelLayout/,
+  '运行时调试快照必须暴露共享标签布局证据',
+);
+assert.match(
+  runtimeChartRenderer,
+  /logicalWidth:\s*geometryContext\.value\.logicalSize\.width[\s\S]*logicalHeight:\s*geometryContext\.value\.logicalSize\.height/,
+  '共享图表阅读策略必须使用统一适配器输出的逻辑 plot 尺寸',
 );
 
 assert.match(editorStore, /rememberPreviewSnapshot/, '看板 store 必须保存最近一次成功预览快照');

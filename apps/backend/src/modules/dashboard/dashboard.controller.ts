@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
-import type { Response } from 'express';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { CreateDashboardDto } from './dto/create-dashboard.dto';
+import { DraftDashboardFilterOptionsDto } from './dto/dashboard-filter-options.dto';
 import { PreviewDashboardDto } from './dto/preview-dashboard.dto';
 import { QueryDashboardRevisionsDto } from './dto/query-dashboard-revisions.dto';
 import { QueryDashboardsDto } from './dto/query-dashboards.dto';
@@ -97,14 +98,35 @@ export class DashboardController {
   getDashboardFilterOptions(
     @Param('id') id: string,
     @Param('filterId') filterId: string,
-    @Body() payload: PreviewDashboardDto,
+    @Req() request: Request,
     @CurrentUser('userId') userId: string,
   ) {
+    const payload = request.body && typeof request.body === 'object'
+      ? request.body as Record<string, unknown>
+      : {};
+    if (Object.keys(payload || {}).length > 0) {
+      throw new BadRequestException('已保存筛选器选项接口不接受草稿配置');
+    }
     return this.dashboardService.getDashboardFilterOptions(id, filterId, {
       ...(payload || {}),
       userId,
       accessContext: 'adminDesign',
     } as any);
+  }
+
+  @Post(':id/filter-options/:filterId/draft')
+  @RequirePermission('dashboard:edit', 'dataset:view')
+  getDashboardDraftFilterOptions(
+    @Param('id') id: string,
+    @Param('filterId') filterId: string,
+    @Body() payload: DraftDashboardFilterOptionsDto,
+    @CurrentUser('userId') userId: string,
+  ) {
+    return this.dashboardService.getDashboardDraftFilterOptions(id, filterId, {
+      ...payload,
+      userId,
+      accessContext: 'adminDesign',
+    });
   }
 
   @Get(':id/versions')

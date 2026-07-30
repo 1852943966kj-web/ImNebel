@@ -4,6 +4,7 @@ export {
   resolveDashboardLayoutThemeId,
 } from '../../packages/schemas/src/dashboard-theme';
 export type { DashboardLayoutMode } from '../../packages/schemas/src/dashboard-sync';
+import { resolveDashboardCanvasFitScale } from './dashboardCanvasPresentation';
 
 export type DashboardPreviewThemeMode = 'light' | 'dark';
 
@@ -40,16 +41,16 @@ const PREVIEW_CHROME = {
 } as const;
 
 export function resolveDashboardPreviewScale(input: DashboardPreviewScaleInput): number {
-  const canvasWidth = Number.isFinite(input.canvasWidth) && input.canvasWidth > 0 ? input.canvasWidth : 1920;
-  const viewportWidth = Number.isFinite(input.viewportWidth) && input.viewportWidth > 0 ? input.viewportWidth : canvasWidth;
-  const horizontalPadding = Math.max(0, Number(input.horizontalPadding || 0));
-  const widthScale = (viewportWidth - horizontalPadding) / canvasWidth;
-  const hasHeight = Number.isFinite(input.canvasHeight) && Number(input.canvasHeight) > 0
-    && Number.isFinite(input.viewportHeight) && Number(input.viewportHeight) > 0;
-  const heightScale = hasHeight
-    ? (Number(input.viewportHeight) - Math.max(0, Number(input.verticalPadding || 0))) / Number(input.canvasHeight)
-    : 1;
-  return Math.min(1, Math.max(0.1, Math.min(widthScale, heightScale)));
+  return resolveDashboardCanvasFitScale({
+    canvasWidth: input.canvasWidth,
+    canvasHeight: input.canvasHeight,
+    viewportWidth: input.viewportWidth,
+    viewportHeight: input.viewportHeight,
+    horizontalPadding: input.horizontalPadding,
+    verticalPadding: input.verticalPadding,
+    minScale: 0.1,
+    maxScale: 1,
+  });
 }
 
 export function resolveDashboardPreviewChrome(mode: DashboardPreviewThemeMode) {

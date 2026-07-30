@@ -337,6 +337,20 @@ function responsiveAdaptiveItems(
   return result;
 }
 
+export function resolveAdaptiveDashboardItemWidth(
+  layout: Pick<AdaptiveDashboardLayout, 'columns' | 'gap' | 'pagePadding'>,
+  item: Pick<AdaptiveDashboardLayoutItem, 'columnSpan'>,
+  viewportWidth: number,
+): number {
+  const columns = Math.max(1, Number(layout.columns) || 1);
+  const gap = Math.max(0, Number(layout.gap) || 0);
+  const padding = Math.max(0, Number(layout.pagePadding) || 0);
+  const span = Math.min(columns, Math.max(1, Number(item.columnSpan) || 1));
+  const contentWidth = Math.max(1, finitePositive(viewportWidth, 1) - padding * 2);
+  const columnWidth = Math.max(0, (contentWidth - gap * (columns - 1)) / columns);
+  return Math.max(1, columnWidth * span + gap * (span - 1));
+}
+
 export function resolveAdaptiveDashboardLayout(
   input: AdaptiveDashboardLayoutInput,
 ): AdaptiveDashboardLayout {

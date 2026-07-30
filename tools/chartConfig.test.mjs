@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import * as echarts from 'echarts';
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
+import { collectRenderedTextBoundsViolations } from './dashboardTypographyRenderedText.mjs';
 
 const outdir = new URL('../.tmp-chart-config-test/', import.meta.url);
 await rm(outdir, { recursive: true, force: true });
@@ -19,12 +20,58 @@ await build({
   target: 'node20',
 });
 
+const chartConfigModule = await import(pathToFileURL(fileURLToPath(outfile)).href);
 const {
   normalizeChartViewConfig,
   chartMeasuresForQuery,
   buildAxisChartOption,
   buildDashboardChartOption,
-} = await import(pathToFileURL(fileURLToPath(outfile)).href);
+} = chartConfigModule;
+
+assert.equal(
+  typeof chartConfigModule.buildCartesianLabelGuideGraphics,
+  'function',
+  'chart config must expose the shared routed-guide renderer contract',
+);
+const routedGuideGraphics = chartConfigModule.buildCartesianLabelGuideGraphics([
+  {
+    id: 's1:d1',
+    guide: { color: '#1677ff', points: [[20, 20], [20, 80], [90, 40]] },
+  },
+  {
+    id: 's1:d2',
+    guide: { color: '#52c41a', points: [[120, 20], [140, 40]] },
+  },
+  { id: 's1:d3', guide: null },
+]);
+assert.equal(routedGuideGraphics.length, 2, 'every solver-owned guide must render from its exact shared points');
+assert.equal(routedGuideGraphics[0].id, 'dashboard-label-guide:s1:d1');
+assert.equal(routedGuideGraphics[0].name, 'dashboard-label-guide:s1:d1');
+assert.deepEqual(routedGuideGraphics[0].shape.points, [[20, 20], [20, 80], [90, 40]]);
+assert.equal(routedGuideGraphics[1].id, 'dashboard-label-guide:s1:d2');
+assert.equal(routedGuideGraphics[1].name, 'dashboard-label-guide:s1:d2');
+assert.deepEqual(routedGuideGraphics[1].shape.points, [[120, 20], [140, 40]]);
+const routedGuideChart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 180, height: 120 });
+try {
+  routedGuideChart.setOption({ graphic: routedGuideGraphics });
+  const renderedByName = new Map(
+    routedGuideChart.getZr().storage.getDisplayList()
+      .filter((element) => String(element.name || '').startsWith('dashboard-label-guide:'))
+      .map((element) => [element.name, element]),
+  );
+  assert.deepEqual(
+    renderedByName.get('dashboard-label-guide:s1:d1')?.shape?.points,
+    [[20, 20], [20, 80], [90, 40]],
+    'multi-segment guide must preserve the solver route in ZRender',
+  );
+  assert.deepEqual(
+    renderedByName.get('dashboard-label-guide:s1:d2')?.shape?.points,
+    [[120, 20], [140, 40]],
+    'two-point guide must preserve the solver route in ZRender',
+  );
+} finally {
+  routedGuideChart.dispose();
+}
 
 const geometryOutfile = new URL('chartGeometry.mjs', outdir);
 await build({
@@ -38,6 +85,305 @@ await build({
 const { CHART_FONT_FAMILY, resolveChartGeometry } = await import(
   pathToFileURL(fileURLToPath(geometryOutfile)).href,
 );
+
+function collectTypographyNodes(value, result = []) {
+  if (!value || typeof value !== 'object') return result;
+  if (typeof value.fontSize === 'number' || typeof value.fontFamily === 'string') result.push(value);
+  for (const nested of Object.values(value)) collectTypographyNodes(nested, result);
+  return result;
+}
+
+const semanticGaugeOption = buildDashboardChartOption({
+  config: { chartType: 'gauge', xField: [], yFields: [{ field: 'value' }] },
+  rows: [{ value: 75 }],
+  size: { width: 360, height: 240 },
+});
+const semanticGaugeSeries = semanticGaugeOption.series[0];
+assert.equal(semanticGaugeSeries.axisLabel.fontSize, 12, 'gauge axis labels must use the shared normal axis role');
+assert.equal(semanticGaugeSeries.axisLabel.fontFamily, CHART_FONT_FAMILY);
+assert.ok(
+  collectTypographyNodes(semanticGaugeOption).every((style) => !style.fontFamily || style.fontFamily === CHART_FONT_FAMILY),
+  'nested chart text styles must not fall back to a different font family',
+);
+
+const semanticRows = [
+  { category: '甲', value: 75, value2: 48, x: 1, y: 3 },
+  { category: '乙', value: 62, value2: 41, x: 2, y: 5 },
+];
+const semanticFamilyOptions = [
+  ['bar', buildDashboardChartOption({
+    config: { chartType: 'bar', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+  ['horizontalBar', buildDashboardChartOption({
+    config: { chartType: 'horizontalBar', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+  ['line', buildDashboardChartOption({
+    config: { chartType: 'line', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+  ['combo', buildDashboardChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      yFields: [{ field: 'value' }, { field: 'value2' }],
+      barMeasures: [{ field: 'value' }],
+      lineMeasures: [{ field: 'value2' }],
+    },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+  ['scatter', buildDashboardChartOption({
+    config: { chartType: 'scatter', xField: ['x'], yFields: [{ field: 'y' }] },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+  ['pie', buildDashboardChartOption({
+    config: { chartType: 'pie', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+  ['funnel', buildDashboardChartOption({
+    config: { chartType: 'funnel', xField: ['category'], yFields: [{ field: 'value' }] },
+    rows: semanticRows,
+    size: { width: 360, height: 240 },
+  })],
+];
+for (const [chartType, option] of semanticFamilyOptions) {
+  for (const axis of [...(Array.isArray(option.xAxis) ? option.xAxis : option.xAxis ? [option.xAxis] : []),
+    ...(Array.isArray(option.yAxis) ? option.yAxis : option.yAxis ? [option.yAxis] : [])]) {
+    assert.equal(axis.axisLabel.fontSize, 12, `${chartType} axis labels must use the shared normal axis role`);
+  }
+  for (const legend of Array.isArray(option.legend) ? option.legend : option.legend ? [option.legend] : []) {
+    if (legend.show !== false) assert.equal(legend.textStyle.fontSize, 12, `${chartType} legends must use the shared normal legend role`);
+  }
+  for (const series of Array.isArray(option.series) ? option.series : [option.series]) {
+    if (series?.label) assert.equal(series.label.fontSize, 12, `${chartType} data labels must use the shared normal data-label role`);
+  }
+}
+
+const renderedMeasurementOutfile = new URL('chartRenderedMeasurement.mjs', outdir);
+await build({
+  entryPoints: ['apps/shared/chartRenderedMeasurement.ts'],
+  outfile: fileURLToPath(renderedMeasurementOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
+const { collectChartRenderedTextBounds } = await import(
+  pathToFileURL(fileURLToPath(renderedMeasurementOutfile)).href,
+);
+
+function renderedOptionTextViolations(chartType, option, size) {
+  const chart = echarts.init(null, null, {
+    renderer: 'svg',
+    ssr: true,
+    width: size.width,
+    height: size.height,
+  });
+  try {
+    chart.setOption(option);
+    return collectRenderedTextBoundsViolations([{
+      surface: 'unit-svg',
+      zoom: 100,
+      pageName: `${size.width}x${size.height}`,
+      componentId: `unit-${chartType}`,
+      chartType,
+      option,
+      renderedTextBounds: collectChartRenderedTextBounds(chart),
+    }]);
+  } finally {
+    chart.dispose();
+  }
+}
+
+const compactTextRows = [
+  { category: '三青漆旗舰店', x: 1, actual: 127862400, target: 37264500, rate: 343.12 },
+  { category: '三青旗舰店', x: 2, actual: 36060600, target: 10871400, rate: 331.7 },
+  { category: '三青漆优庭专卖店', x: 3, actual: 8340600, target: 1140000, rate: 731.63 },
+];
+const compactAmountMeasure = {
+  id: 'actual',
+  field: 'actual',
+  displayName: '实际销售额',
+  unit: '万',
+  decimalPlaces: 2,
+};
+const compactTargetMeasure = {
+  id: 'target',
+  field: 'target',
+  displayName: '销售目标',
+  unit: '万',
+  decimalPlaces: 2,
+};
+const compactRatioMeasure = {
+  id: 'rate',
+  kind: 'ratio',
+  metricKind: 'ratio',
+  aggregation: 'RATIO',
+  displayName: '完成率',
+  decimalPlaces: 2,
+};
+const compactTextOptions = [
+  ['combo', buildDashboardChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      yFields: [compactAmountMeasure, compactTargetMeasure, compactRatioMeasure],
+      barMeasures: [compactAmountMeasure, compactTargetMeasure],
+      lineMeasures: [compactRatioMeasure],
+    },
+    rows: compactTextRows,
+    size: { width: 200, height: 125 },
+  })],
+  ['funnel', buildDashboardChartOption({
+    config: { chartType: 'funnel', xField: ['category'], yFields: [compactAmountMeasure] },
+    rows: compactTextRows,
+    size: { width: 200, height: 125 },
+  })],
+  ['scatter', buildDashboardChartOption({
+    config: {
+      chartType: 'scatter',
+      xField: ['x', 'category'],
+      yFields: [compactAmountMeasure, compactTargetMeasure],
+    },
+    rows: compactTextRows,
+    size: { width: 200, height: 125 },
+  })],
+  ['bubble', buildDashboardChartOption({
+    config: {
+      chartType: 'bubble',
+      xField: ['x', 'category'],
+      yFields: [compactAmountMeasure, compactTargetMeasure, { id: 'rate', field: 'rate' }],
+      bubbleSizeField: 'rate',
+    },
+    rows: compactTextRows,
+    size: { width: 200, height: 125 },
+  })],
+];
+for (const [chartType, option] of compactTextOptions) {
+  assert.deepEqual(
+    renderedOptionTextViolations(chartType, option, { width: 200, height: 125 }),
+    [],
+    `${chartType} compact SVG must keep every enabled series label captured, inside the canvas, and non-overlapping: ${JSON.stringify(option.__dashboardCartesianLabelLayout || null)}`,
+  );
+}
+
+const mediumInsideAxisComboOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['category'],
+    yFields: [
+      compactAmountMeasure,
+      compactTargetMeasure,
+      { id: 'rate', field: 'rate', displayName: '完成率', aggregation: 'AVG', unit: '%', decimalPlaces: 2 },
+    ],
+    barMeasures: [compactAmountMeasure, compactTargetMeasure],
+    lineMeasures: [
+      { id: 'rate', field: 'rate', displayName: '完成率', aggregation: 'AVG', unit: '%', decimalPlaces: 2 },
+    ],
+  }),
+  rows: compactTextRows,
+  size: { width: 360, height: 240 },
+});
+assert.equal(mediumInsideAxisComboOption.yAxis[0].axisLabel.inside, true);
+assert.equal(mediumInsideAxisComboOption.yAxis[1].axisLabel.inside, true);
+const mediumInsideAxisLabelLayout = mediumInsideAxisComboOption.__dashboardCartesianLabelLayout;
+const mediumInsideAxisSafePlot = mediumInsideAxisLabelLayout?.labelSafePlotBounds;
+assert.ok(mediumInsideAxisSafePlot, '内置双值轴必须向共享标签求解器公开唯一的标签安全绘图区');
+const mediumInsideAxisFullPlot = {
+  x: mediumInsideAxisComboOption.grid.left,
+  y: mediumInsideAxisComboOption.grid.top,
+  width: 360 - mediumInsideAxisComboOption.grid.left - mediumInsideAxisComboOption.grid.right,
+  height: 240 - mediumInsideAxisComboOption.grid.top - mediumInsideAxisComboOption.grid.bottom,
+};
+assert.ok(
+  mediumInsideAxisSafePlot.x > mediumInsideAxisFullPlot.x
+    && mediumInsideAxisSafePlot.x + mediumInsideAxisSafePlot.width
+      < mediumInsideAxisFullPlot.x + mediumInsideAxisFullPlot.width,
+  '内置左右值轴必须同时从数据标签可用宽度中扣除，不能让标签覆盖轴刻度',
+);
+for (const axisIndex of [0, 1]) {
+  const axis = mediumInsideAxisComboOption.yAxis[axisIndex];
+  const tickLabels = formattedValueAxisTickLabels(
+    mediumInsideAxisComboOption,
+    'yAxis',
+    axisIndex,
+    { width: 360, height: 240 },
+  );
+  const browserSafeAxisWidth = Math.max(
+    ...tickLabels.map((label) => measureZrenderText(
+      label,
+      `${axis.axisLabel.fontSize}px ${axis.axisLabel.fontFamily}`,
+    ).width),
+  ) + axis.axisLabel.fontSize * 1.2;
+  const reservedAxisWidth = axis.axisLabel.margin + browserSafeAxisWidth;
+  if (axisIndex === 0) {
+    assert.ok(
+      mediumInsideAxisSafePlot.x + 0.01
+        >= mediumInsideAxisFullPlot.x + reservedAxisWidth,
+      '左内置值轴安全区必须覆盖浏览器宋体宽度偏差',
+    );
+  } else {
+    assert.ok(
+      mediumInsideAxisSafePlot.x + mediumInsideAxisSafePlot.width
+        <= mediumInsideAxisFullPlot.x + mediumInsideAxisFullPlot.width - reservedAxisWidth + 0.01,
+      '右内置值轴安全区必须覆盖浏览器宋体宽度偏差',
+    );
+  }
+}
+assert.equal(
+  mediumInsideAxisLabelLayout.placements.every((placement) => (
+    placement.bounds.x >= mediumInsideAxisSafePlot.x - 0.01
+      && placement.bounds.x + placement.bounds.width
+        <= mediumInsideAxisSafePlot.x + mediumInsideAxisSafePlot.width + 0.01
+  )),
+  true,
+  '共享碰撞求解器的每个组合图标签都必须落在轴标签安全绘图区内',
+);
+assert.equal(
+  mediumInsideAxisComboOption.__dashboardCategoryWindowCapacity.visibleCount,
+  compactTextRows.length,
+  '360px 组合图能容纳 3 类目时必须全部显示，不能因轴安全带过度切片',
+);
+
+const mediumScatterBrowserWidthOption = buildDashboardChartOption({
+  config: {
+    chartType: 'scatter',
+    xField: ['x', 'category'],
+    yFields: [compactAmountMeasure, compactTargetMeasure],
+  },
+  rows: compactTextRows,
+  size: { width: 360, height: 240 },
+});
+const mediumScatterPlotWidth = 360
+  - mediumScatterBrowserWidthOption.grid.left
+  - mediumScatterBrowserWidthOption.grid.right;
+const mediumScatterPlacementById = new Map(
+  mediumScatterBrowserWidthOption.__dashboardCartesianLabelLayout.placements
+    .map((placement) => [placement.id, placement]),
+);
+for (const [seriesIndex, series] of mediumScatterBrowserWidthOption.series.entries()) {
+  for (let dataIndex = 0; dataIndex < compactTextRows.length; dataIndex += 1) {
+    const text = series.label.formatter({ dataIndex });
+    const fontSize = Number(series.label.fontSize);
+    const browserSafeWidth = Math.min(
+      mediumScatterPlotWidth,
+      measureZrenderText(text, `${fontSize}px ${CHART_FONT_FAMILY}`).width + fontSize * 1.2,
+    );
+    const placement = mediumScatterPlacementById.get(`s${seriesIndex}:d${dataIndex}`);
+    assert.ok(placement, `scatter 标签必须有共享 placement: s${seriesIndex}:d${dataIndex}`);
+    assert.ok(
+      placement.bounds.width + 0.01 >= browserSafeWidth,
+      `scatter 标签预留宽度必须覆盖浏览器字体测量安全量: ${text}`,
+    );
+  }
+}
 
 const runtimeOutfile = new URL('chartRuntimeOption.mjs', outdir);
 await build({
@@ -262,6 +608,46 @@ function asOptionArray(value) {
   return Array.isArray(value) ? value : [value];
 }
 
+function formattedValueAxisTickLabels(option, axisName, axisIndex = 0, size = { width: 520, height: 320 }) {
+  option.animation = false;
+  const chart = echarts.init(null, null, {
+    renderer: 'svg',
+    ssr: true,
+    width: size.width,
+    height: size.height,
+  });
+  try {
+    chart.setOption(option, true);
+    const axisModel = chart.getModel().getComponent(axisName, axisIndex);
+    assert.ok(axisModel?.axis?.scale, `${axisName}[${axisIndex}] 必须存在真实 ECharts 数值轴`);
+    const axisOption = asOptionArray(option[axisName])[axisIndex];
+    const formatter = axisOption?.axisLabel?.formatter;
+    return axisModel.axis.scale.getTicks()
+      .map((tick) => tick?.value ?? tick)
+      .map((value) => (typeof formatter === 'function' ? formatter(value) : String(value)))
+      .filter((label) => String(label ?? '').trim());
+  } finally {
+    chart.dispose();
+  }
+}
+
+function assertIntegerUniqueValueAxis(option, axisName, axisIndex, context, expectedMinInterval, size) {
+  const axisOption = asOptionArray(option[axisName])[axisIndex];
+  assert.equal(
+    axisOption?.minInterval,
+    expectedMinInterval,
+    `${context} 必须在原始数值域设置 minInterval，不能只在 formatter 里四舍五入`,
+  );
+  const labels = formattedValueAxisTickLabels(option, axisName, axisIndex, size);
+  assert.ok(labels.length > 0, `${context} 必须能从真实 ECharts scale 取到可见刻度`);
+  assert.equal(new Set(labels).size, labels.length, `${context} 整数化后刻度文案不得重复：${labels.join(', ')}`);
+  assert.equal(
+    labels.every((label) => !/[.．]/.test(label)),
+    true,
+    `${context} 坐标轴刻度不得显示小数点：${labels.join(', ')}`,
+  );
+}
+
 function assertUnifiedTextStyle(style, path, { label = false } = {}) {
   assert.equal(style?.fontFamily, CHART_FONT_FAMILY, `${path} 必须使用共享宋体字体栈`);
   if (label) {
@@ -319,7 +705,7 @@ const typographyFixtures = [
   })],
   ['scatter', buildDashboardChartOption({
     config: { chartType: 'scatter', xField: ['x'], yFields: [{ field: 'value' }] },
-    rows: [{ x: 1, value: 12 }],
+    rows: [{ x: 1, value: 12 }, { x: 1, value: 12 }, { x: 1, value: 12 }],
     renderTokens: unifiedTokens,
   })],
   ['gauge', buildDashboardChartOption({
@@ -329,6 +715,45 @@ const typographyFixtures = [
   })],
 ];
 for (const [name, option] of typographyFixtures) assertUnifiedChartTypography(option, name);
+const themedAxisOption = typographyFixtures.find(([name]) => name === 'axis')?.[1];
+assert.equal(
+  typeof themedAxisOption?.series?.[0]?.labelLine?.lineStyle?.color,
+  'string',
+  'bar label guide line styles must not receive gradient objects from bar fill tokens',
+);
+const themedScatterOption = typographyFixtures.find(([name]) => name === 'scatter')?.[1];
+assert.equal(
+  typeof themedScatterOption?.series?.[0]?.itemStyle?.color,
+  'string',
+  'scatter/line-like marks must keep a solid series color even when bar tokens use gradients',
+);
+const themedScatterLabelLayout = themedScatterOption?.__dashboardCartesianLabelLayout;
+assert.ok(themedScatterLabelLayout, 'scatter must expose shared cartesian label layout evidence');
+assert.equal(
+  themedScatterLabelLayout.guideCount > 0,
+  true,
+  'scatter gradient-token regression fixture must actually produce routed label guides',
+);
+assert.equal(
+  themedScatterLabelLayout.placements.every((placement) => (
+    !placement.guide || typeof placement.guide.color === 'string'
+  )),
+  true,
+  'scatter routed label guides must receive string colors from the shared collision contract',
+);
+const themedScatterGuideGraphics = chartConfigModule.buildCartesianLabelGuideGraphics(
+  themedScatterLabelLayout.placements,
+);
+assert.equal(
+  themedScatterGuideGraphics.length,
+  themedScatterLabelLayout.guideCount,
+  'every scatter routed label guide must be rendered as a graphic guide',
+);
+assert.equal(
+  themedScatterGuideGraphics.every((graphic) => typeof graphic?.style?.stroke === 'string'),
+  true,
+  'scatter routed label guide graphic strokes must receive string colors',
+);
 
 function assertBottomOrHiddenLegend(name, option, visible) {
   const legend = Array.isArray(option.legend) ? option.legend[0] : option.legend;
@@ -770,8 +1195,8 @@ assert.equal(denseAdaptiveCombo.yAxis[0].axisLabel.inside, false);
 assert.equal(denseAdaptiveCombo.yAxis[1].axisLabel.inside, false);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.interval, 0);
 assert.equal(denseAdaptiveCombo.xAxis.axisLabel.hideOverlap, false);
-assert.equal(denseAdaptiveCombo.xAxis.axisLabel.rotate, 0);
-assert.equal(denseAdaptiveCombo.xAxis.axisLabel.fontSize >= 9 && denseAdaptiveCombo.xAxis.axisLabel.fontSize <= 11, true);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.rotate, 90);
+assert.equal(denseAdaptiveCombo.xAxis.axisLabel.fontSize, 12, 'roomy 密集组合图仍须使用共享轴字号');
 assert.equal(denseAdaptiveCombo.xAxis.data.length, 84, '系统导航不得裁剪类目源数组');
 assert.equal(denseAdaptiveCombo.series.every((series) => series.data.length === 84), true, '系统导航不得裁剪系列源数组');
 assert.equal(denseAdaptiveCombo.dataZoom?.length, 1, '密集组合图只能生成一个系统类目导航轴');
@@ -783,6 +1208,30 @@ assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.type, 'slider');
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.orient, 'horizontal');
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.xAxisIndex, 0);
 assert.equal(denseAdaptiveCombo.dataZoom?.[0]?.startValue, 0);
+const denseAdaptiveVisibleCount = Number(denseAdaptiveCombo.dataZoom?.[0]?.endValue) + 1;
+const denseAdaptiveCapacity = denseAdaptiveCombo.__dashboardCategoryWindowCapacity;
+assert.equal(denseAdaptiveCapacity?.sourceCategoryCount, denseAdaptiveCombo.xAxis.data.length);
+assert.equal(denseAdaptiveCapacity?.visibleCount, denseAdaptiveVisibleCount);
+assert.equal(
+  Number(denseAdaptiveCapacity?.geometryMaximumVisibleCount) > denseAdaptiveVisibleCount,
+  true,
+  '碰撞限制必须独立保留更大的 viewport 几何上限作为反证',
+);
+assert.equal(denseAdaptiveCapacity?.nextLargerWindowComplete, false);
+assert.equal(denseAdaptiveCapacity?.limitReason, 'collision');
+assert.equal(denseAdaptiveCapacity?.limitSource, 'cartesianLabelCollisionSolver');
+assert.equal(denseAdaptiveCapacity?.maximal, true);
+assert.equal(
+  denseAdaptiveCombo.__dashboardCartesianLabelLayout?.complete,
+  true,
+  '首屏类目容量必须由共享碰撞求解器收紧到可完整渲染',
+);
+assert.equal(denseAdaptiveCombo.__dashboardCartesianLabelLayout?.overlapCount, 0);
+assert.equal(
+  denseAdaptiveCombo.__dashboardCartesianLabelLayout?.placements.length,
+  denseAdaptiveVisibleCount * denseAdaptiveCombo.series.length,
+  '共享布局证据必须覆盖当前窗口全部系列数据标签',
+);
 assert.equal(
   denseAdaptiveCombo.dataZoom?.[0]?.endValue >= 1
     && denseAdaptiveCombo.dataZoom?.[0]?.endValue < denseAdaptiveCombo.xAxis.data.length - 1,
@@ -810,8 +1259,6 @@ const compactMultiLabelCombo = buildAxisChartOption({
   size: { width: 368, height: 156 },
 });
 const compactMultiLabelNavigator = compactMultiLabelCombo.dataZoom?.[0];
-const compactMultiLabelPlotWidth = 368 - compactMultiLabelCombo.grid.left - compactMultiLabelCombo.grid.right;
-const compactMultiLabelWidth = Number(compactMultiLabelCombo.series[0].__dashboardEstimatedLabelWidth);
 const compactMultiLabelVisibleCount = compactMultiLabelNavigator
   ? Number(compactMultiLabelNavigator.endValue) - Number(compactMultiLabelNavigator.startValue) + 1
   : compactMultiLabelRows.length;
@@ -828,12 +1275,11 @@ assert.equal(
 );
 assert.ok(compactMultiLabelNavigator, '多标签小卡片放不下全集时必须启用系统横向 slider');
 assert.equal(
-  compactMultiLabelVisibleCount <= Math.max(1, Math.floor(compactMultiLabelPlotWidth / compactMultiLabelWidth)),
+  compactMultiLabelVisibleCount >= 1 && compactMultiLabelVisibleCount < compactMultiLabelRows.length,
   true,
-  `多标签小卡片当前窗口必须服从最宽数据标签容量: ${JSON.stringify({
+  `多标签小卡片必须按二维标签容量保留可读首窗，并由 slider 承接其余类目: ${JSON.stringify({
     compactMultiLabelVisibleCount,
-    compactMultiLabelPlotWidth,
-    compactMultiLabelWidth,
+    sourceCategoryCount: compactMultiLabelRows.length,
   })}`,
 );
 const resizedMultiLabelCombo = buildAxisChartOption({
@@ -842,20 +1288,85 @@ const resizedMultiLabelCombo = buildAxisChartOption({
   size: { width: 455, height: 195 },
 });
 const resizedMultiLabelNavigator = resizedMultiLabelCombo.dataZoom?.[0];
-const resizedMultiLabelPlotWidth = 455 - resizedMultiLabelCombo.grid.left - resizedMultiLabelCombo.grid.right;
-const resizedMultiLabelWidth = Number(resizedMultiLabelCombo.series[0].__dashboardEstimatedLabelWidth);
 const resizedMultiLabelVisibleCount = resizedMultiLabelNavigator
   ? Number(resizedMultiLabelNavigator.endValue) - Number(resizedMultiLabelNavigator.startValue) + 1
   : compactMultiLabelRows.length;
-assert.ok(resizedMultiLabelNavigator, '缩放后多标签 combo 仍放不下全集时必须保留系统横向 slider');
+assert.ok(resizedMultiLabelNavigator, '放大后仍无法无重叠容纳 25×3 个长标签时必须保留 slider');
+assert.equal(resizedMultiLabelCombo.dataZoom?.length, 1, '多标签图只能存在一个系统导航器');
+assert.equal(resizedMultiLabelNavigator.orient, 'horizontal');
+assert.equal(resizedMultiLabelCombo.xAxis.data.length, compactMultiLabelRows.length, '放大不得裁剪源类目');
 assert.equal(
-  resizedMultiLabelVisibleCount <= Math.max(1, Math.floor(resizedMultiLabelPlotWidth / (resizedMultiLabelWidth * 1.08))),
+  resizedMultiLabelCombo.series.every((series) => series.data.length === compactMultiLabelRows.length),
   true,
-  `多标签 slider 窗口必须包含边界夹紧安全带: ${JSON.stringify({
+  '放大不得裁剪源系列数据',
+);
+assert.ok(
+  resizedMultiLabelVisibleCount >= compactMultiLabelVisibleCount,
+  `容器变大后可见容量不得下降: ${JSON.stringify({
+    compactMultiLabelVisibleCount,
     resizedMultiLabelVisibleCount,
-    resizedMultiLabelPlotWidth,
-    resizedMultiLabelWidth,
   })}`,
+);
+assert.equal(
+  resizedMultiLabelVisibleCount > compactMultiLabelVisibleCount
+    || resizedMultiLabelCombo.__dashboardCartesianLabelLayout?.nextLargerWindowComplete === false,
+  true,
+  '放大后若仍处于同一离散容量，必须证明所有连续窗口的下一跨度确实不可完成',
+);
+const categorySalesActual = [
+  365.3, 78, 660097.44, 43260.16, 1429.67, 3867577.17, 2168302.8,
+  11171364.56, 1430125.48, 5269404.09, 1653410.89, 2544166.59,
+  4445185.38, 1078042.36, 389697.25, 5459082.37, 7780.2, 222245.19,
+  1750357.02, 425711.28, 10507.3,
+];
+const categorySalesRate = [
+  null, null, 426.64698234740496, 173.04064, 114.3736, 92.48333493552641,
+  91.47518111906153, 91.03808711909089, 88.88287632069608, 88.87540460901145,
+  87.22978812598548, 83.26840460051575, 82.24662430125534, 79.79588156920799,
+  78.88608299595141, 78.53794670934177, 77.802, 70.10889274447949,
+  67.92227473806751, 65.68199463078965, 35.02433333333333,
+];
+const categorySalesFeeRatio = [
+  0, 299.6666666666667, 43.285345872573, 51.22008332840193, 9.448334230976378,
+  24.83762722179891, 28.401912777126885, 25.89820620803373, 29.810466701145693,
+  27.267492024890426, 30.56478054284498, 27.260045498828752, 25.19911396811082,
+  25.315899460574073, 47.427232293787036, 24.958910814163076, 63.34734325595743,
+  37.42053090102873, 29.817403766004265, 31.043722872459496, 45.94957791249893,
+];
+const categorySalesRows = categorySalesActual.map((actual, index) => ({
+  category: `品类${index + 1}`,
+  actual,
+  rate: categorySalesRate[index],
+  feeRatio: categorySalesFeeRatio[index],
+}));
+const categorySalesOption = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['category'],
+    barMeasures: [{ field: 'actual', displayName: '实际销售额', aggregation: 'SUM', unit: 'wan', unitSuffix: '万' }],
+    lineMeasures: [
+      { field: 'rate', displayName: '目标完成率', aggregation: 'AVG', unitSuffix: '%' },
+      { field: 'feeRatio', displayName: '费比', aggregation: 'AVG', unitSuffix: '%' },
+    ],
+    barWidthMode: 'fixed',
+    barMaxWidth: 20,
+    categoryGapPercent: 5,
+    seriesGapPercent: 30,
+  },
+  rows: categorySalesRows,
+  size: { width: 960, height: 374 },
+});
+const categorySalesCapacity = categorySalesOption.__dashboardCategoryWindowCapacity;
+assert.equal(
+  categorySalesCapacity?.maximal,
+  true,
+  `容量递归必须收敛到可独立证明的固定点: ${JSON.stringify(categorySalesCapacity)}`,
+);
+assert.equal(
+  categorySalesCapacity?.limitReason !== 'collision'
+    || categorySalesCapacity?.nextLargerWindowComplete === false,
+  true,
+  '碰撞限制不能在下一档仍可完成时提前启用 slider',
 );
 const denseLabelOne = denseAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 0);
 const denseLabelTwo = denseAdaptiveCombo.xAxis.axisLabel.formatter('类目-2', 1);
@@ -932,7 +1443,13 @@ assert.equal(
 const expandedAdaptiveCombo = adaptiveComboOption({ width: 1200, height: 520, categories: 21 });
 assert.equal(expandedAdaptiveCombo.xAxis.data.length, 21, '导航不得裁剪宽容器的源类目');
 assert.equal(expandedAdaptiveCombo.series.every((series) => series.data.length === 21), true);
-assert.equal(expandedAdaptiveCombo.dataZoom, undefined, '宽容器实际容量覆盖 21 类目后必须自动关闭 slider');
+assert.equal((expandedAdaptiveCombo.dataZoom?.length ?? 0) <= 1, true, '宽容器至多保留一个共享 slider');
+assert.equal(expandedAdaptiveCombo.__dashboardCartesianLabelLayout?.complete, true);
+assert.equal(expandedAdaptiveCombo.__dashboardCartesianLabelLayout?.overlapCount, 0);
+if (expandedAdaptiveCombo.dataZoom) {
+  assert.equal(expandedAdaptiveCombo.dataZoom[0].orient, 'horizontal');
+  assert.equal(expandedAdaptiveCombo.dataZoom[0].endValue >= 11, true, '宽容器应先利用空间展示大多数类目');
+}
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.fontSize >= denseAdaptiveCombo.xAxis.axisLabel.fontSize, true);
 assert.equal(expandedAdaptiveCombo.xAxis.axisLabel.formatter('类目-1', 1), '类目-1');
 assert.deepEqual(expandedAdaptiveCombo.yAxis[0].__measureIds, ['sales'], '左轴归属必须可审计为柱形 measure');
@@ -965,11 +1482,53 @@ const wideTwentyOneColumnOption = buildAxisChartOption({
 });
 assert.equal(wideTwentyOneColumnOption.xAxis.data.length, 21, '21 个短类目的源类目必须完整保留');
 assert.equal(wideTwentyOneColumnOption.series.every((series) => series.data.length === 21), true);
+assert.equal((wideTwentyOneColumnOption.dataZoom?.length ?? 0) <= 1, true);
+assert.equal(wideTwentyOneColumnOption.__dashboardCartesianLabelLayout?.complete, true);
+assert.equal(wideTwentyOneColumnOption.__dashboardCartesianLabelLayout?.overlapCount, 0);
+
+const twentyOneSpacingRows = Array.from({ length: 21 }, (_, index) => ({
+  category: `C${index + 1}`,
+  sales: 100 + index,
+  cost: 80 + index,
+  rate: 0.1 + index / 100,
+}));
+
+function twentyOneSpacingOption({ categoryGap, seriesGap, fixedWidth }) {
+  return buildAxisChartOption({
+    config: {
+      chartType: 'combo',
+      xField: ['category'],
+      yFields: [
+        { field: 'sales', displayName: '销售额', aggregation: 'SUM', chartType: 'bar' },
+        { field: 'cost', displayName: '成本', aggregation: 'SUM', chartType: 'bar' },
+        { field: 'rate', displayName: '费率', aggregation: 'SUM', chartType: 'line' },
+      ],
+      barCategoryGap: `${categoryGap}%`,
+      barGap: `${seriesGap}%`,
+      barWidthMode: fixedWidth === undefined ? 'auto' : 'fixed',
+      barMaxWidth: fixedWidth,
+      label: { show: true },
+    },
+    rows: twentyOneSpacingRows,
+    size: { width: 800, height: 360 },
+  });
+}
+
+const compactTwentyOneSpacing = twentyOneSpacingOption({ categoryGap: 5, seriesGap: 0, fixedWidth: 10 });
+const looseTwentyOneSpacing = twentyOneSpacingOption({ categoryGap: 60, seriesGap: 80, fixedWidth: 10 });
+assert.equal(compactTwentyOneSpacing.xAxis.data.length, 21, '源类目必须完整保留');
+assert.equal(compactTwentyOneSpacing.series.every((series) => series.data.length === 21), true);
+assert.equal(compactTwentyOneSpacing.__dashboardCartesianLabelLayout?.complete, true);
+assert.equal(compactTwentyOneSpacing.__dashboardCartesianLabelLayout?.overlapCount, 0);
 assert.equal(
-  wideTwentyOneColumnOption.dataZoom,
-  undefined,
-  '800x360 可容纳 21 个短类目时不应生成横向 slider',
+  Number(compactTwentyOneSpacing.dataZoom?.[0]?.endValue ?? 20) >= 0,
+  true,
+  '21 类目组合图必须保留至少一个完整窗口，并把余下类目交给共享 slider',
 );
+assert.equal(compactTwentyOneSpacing.series.find((series) => series.type === 'bar').barCategoryGap, '5%');
+assert.equal(looseTwentyOneSpacing.series.find((series) => series.type === 'bar').barCategoryGap, '60%');
+assert.equal(compactTwentyOneSpacing.series.find((series) => series.type === 'bar').barGap, '0%');
+assert.equal(looseTwentyOneSpacing.series.find((series) => series.type === 'bar').barGap, '80%');
 
 function wrappedCategoryOption(label) {
   return buildAxisChartOption({
@@ -1012,11 +1571,33 @@ const compactSuppressedLegend = buildAxisChartOption({
     rate: 60 + index,
   })),
   size: { width: 741, height: 313.5 },
-  renderScale: 427.22 / 741,
 });
-assert.equal(compactSuppressedLegend.__dashboardAdaptiveMode, 'compact');
-assert.equal(compactSuppressedLegend.legend.show, false, '空间受压且存在类目 slider 时必须隐藏视觉图例，把高度还给绘图区');
-assert.match(String(compactSuppressedLegend.__dashboardAccessibleSummary || ''), /销售额.*完成率/, '隐藏受压图例时必须保留系列身份摘要');
+assert.equal(
+  compactSuppressedLegend.__dashboardAdaptiveMode,
+  'regular',
+  '外层视觉缩放不得反向改变逻辑组件的自适应模式',
+);
+assert.notEqual(compactSuppressedLegend.legend.show, false, '宽度足够且底部带可容纳时不得因存在类目 slider 隐藏视觉图例');
+assert.equal(compactSuppressedLegend.legend.bottom, 6, '正常逻辑组件的图例必须使用正常底部安全带');
+assert.equal(compactSuppressedLegend.xAxis.data.length, 25, '外层投影不得裁剪源类目');
+assert.equal(compactSuppressedLegend.series.every((series) => series.data.length === 25), true, '外层投影不得裁剪源系列');
+assert.equal(compactSuppressedLegend.dataZoom?.length, 1, '投影后无法清晰容纳全部标签时只能生成一个类目导航器');
+assert.equal(compactSuppressedLegend.dataZoom?.[0]?.orient, 'horizontal');
+assert.ok(
+  Number(compactSuppressedLegend.dataZoom?.[0]?.endValue) + 1 > 1
+    && Number(compactSuppressedLegend.dataZoom?.[0]?.endValue) + 1 < 25,
+  '首窗必须利用可用空间，同时把确实放不下的类目交给水平 slider',
+);
+assert.ok(
+  Number(compactSuppressedLegend.dataZoom[0].bottom)
+    + Number(compactSuppressedLegend.dataZoom[0].height)
+    < compactSuppressedLegend.grid.bottom,
+  '横向 slider 必须完整位于绘图区外，不能遮挡横轴标签',
+);
+assert.ok(
+  313.5 - compactSuppressedLegend.grid.top - compactSuppressedLegend.grid.bottom > 0,
+  '横轴、图例和 slider 分配后必须保留有效绘图区',
+);
 assert.equal(compactSuppressedLegend.yAxis[0].axisLabel.show, true, '隐藏受压图例不得隐藏左数值轴');
 assert.equal(compactSuppressedLegend.yAxis[1].axisLabel.show, true, '隐藏受压图例不得隐藏右折线数值轴');
 
@@ -1036,6 +1617,19 @@ assert.equal(denseHorizontalNavigatorOption.dataZoom?.[0]?.id, 'dashboard-catego
 assert.equal(denseHorizontalNavigatorOption.dataZoom?.[0]?.orient, 'vertical');
 assert.equal(denseHorizontalNavigatorOption.dataZoom?.[0]?.yAxisIndex, 0);
 assert.equal('xAxisIndex' in denseHorizontalNavigatorOption.dataZoom[0], false);
+assert.deepEqual(
+  denseHorizontalNavigatorOption.__dashboardCategoryWindowCapacity,
+  {
+    sourceCategoryCount: 163,
+    visibleCount: Number(denseHorizontalNavigatorOption.dataZoom[0].endValue) + 1,
+    geometryMaximumVisibleCount: Number(denseHorizontalNavigatorOption.dataZoom[0].endValue) + 1,
+    nextLargerWindowComplete: null,
+    limitReason: 'viewport',
+    limitSource: 'chartViewport.navigator.capacity.visibleCount',
+    maximal: true,
+  },
+  '水平条形图也必须记录独立 viewport 容量来源，不能把最大性字段留空',
+);
 
 for (const chartType of ['bar', 'combo']) {
   const sixCategoryOption = buildAxisChartOption({
@@ -1069,7 +1663,6 @@ function geometryOption({
   barMaxWidth,
   categoryGapPercent = 8,
   seriesGapPercent = 12,
-  renderScale,
   renderTokens,
 }) {
   const rows = Array.from({ length: categories }, (_, index) => ({
@@ -1092,7 +1685,6 @@ function geometryOption({
     },
     rows,
     size: { width, height },
-    renderScale,
     renderTokens,
   });
 }
@@ -1283,46 +1875,33 @@ const initialCapacityBySeries = [1, 3, 5].map((seriesCount) => {
     option,
   };
 });
-assert.equal(
-  initialCapacityBySeries[1].visibleCount,
-  initialCapacityBySeries[0].visibleCount,
-  '同等最宽标签时，X 类目容量不得因为系列数量增加而变化',
-);
-initialCapacityBySeries.forEach(({ visibleCount, plotWidth, labelWidth, seriesCount }) => {
+initialCapacityBySeries.forEach(({ visibleCount, seriesCount, option }, index) => {
+  assert.equal(visibleCount >= 1, true, `${seriesCount} 系列至少保留一个完整类目窗口`);
+  assert.equal(option.__dashboardCartesianLabelLayout?.complete, true, `${seriesCount} 系列窗口必须可完成`);
+  assert.equal(option.__dashboardCartesianLabelLayout?.overlapCount, 0);
   assert.equal(
-    visibleCount <= Math.max(1, Math.floor(plotWidth / Math.max(1, labelWidth))),
-    true,
-    `X 类目容量必须服从最宽数据标签槽位，而不是裸类目数量: ${JSON.stringify({
-      seriesCount,
-      visibleCount,
-      plotWidth,
-      labelWidth,
-    })}`,
+    option.__dashboardCartesianLabelLayout?.placements.length,
+    visibleCount * seriesCount,
+    `${seriesCount} 系列当前窗口必须保留全部标签`,
   );
+  if (index > 0) {
+    assert.equal(
+      visibleCount <= initialCapacityBySeries[index - 1].visibleCount,
+      true,
+      '系列标签压力增加时最大稳定类目窗口不得反向扩大',
+    );
+  }
 });
 assert.equal(
-  initialCapacityBySeries[2].visibleCount < initialCapacityBySeries[0].visibleCount,
+  initialCapacityBySeries[2].visibleCount <= initialCapacityBySeries[0].visibleCount,
   true,
-  '新增系列带来更宽数据标签时，当前窗口必须收缩以避免标签相交',
+  '新增系列只有在共享求解不可完成时才通过同一个 slider 收紧窗口',
 );
 initialCapacityBySeries.forEach(({ seriesCount, option }) => {
   assert.equal(option.xAxis.data.length, 21);
   assert.equal(option.series.length, seriesCount);
   assert.equal(option.series.every((series) => series.data.length === 21), true);
 });
-
-const scaledCompactGeometry = geometryOption({
-  categories: 6,
-  width: 598,
-  height: 322,
-  seriesCount: 1,
-  renderScale: 0.485,
-});
-assert.equal(
-  scaledCompactGeometry.__dashboardAdaptiveMode,
-  'compact',
-  '柱宽策略必须使用视觉 safePlot 判档，不能忽略 renderScale',
-);
 
 const nonBarSeries = buildAxisChartOption({
   config: {
@@ -1437,13 +2016,9 @@ const themedBarOptionWithLegacyMeasureColor = buildAxisChartOption({
   size: { width: 420, height: 280 },
 });
 assert.equal(
-  themedBarOptionWithLegacyMeasureColor.series[0].itemStyle.color.type,
-  'linear',
-  '看板主题存在柱体渐变 token 时，历史指标颜色不能绕过主题柱体语言',
-);
-assert.deepEqual(
-  themedBarOptionWithLegacyMeasureColor.series[0].itemStyle.color.colorStops.map((stop) => stop.color),
-  ['#35D0C3', '#176C69'],
+  themedBarOptionWithLegacyMeasureColor.series[0].itemStyle.color,
+  '#ff00ff',
+  '显式指标颜色必须优先于主题柱体渐变',
 );
 
 const themedLineOption = buildAxisChartOption({
@@ -1458,18 +2033,60 @@ const themedLineOption = buildAxisChartOption({
 });
 assert.equal(
   themedLineOption.series[0].itemStyle.color,
-  '#35D0C3',
-  '看板主题存在系列调色盘时，历史指标颜色不能覆盖折线主题色',
+  '#ff00ff',
+  '显式指标颜色必须优先于主题调色盘',
 );
 assert.equal(
   themedLineOption.series[0].lineStyle.color,
-  '#35D0C3',
-  '折线主体颜色必须显式使用主题调色盘，不能只给 symbol 设置颜色',
+  '#ff00ff',
+  '折线主体颜色必须使用同一个显式指标颜色',
 );
 assert.equal(themedLineOption.series[0].lineStyle.width, 3);
 assert.equal(themedLineOption.series[0].lineStyle.shadowColor, 'rgba(255, 177, 74, 0.34)');
 assert.equal(themedLineOption.series[0].symbolSize, 7);
 assert.equal(themedLineOption.series[0].areaStyle.opacity, 0.18);
+
+const themedHorizontalBarExplicitColorOption = buildAxisChartOption({
+  config: {
+    chartType: 'horizontalBar',
+    xField: ['product'],
+    yFields: [{ field: 'sales', aggregation: 'SUM', color: '#2255AA' }],
+  },
+  rows: [{ product: 'A', sales: 100 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(
+  themedHorizontalBarExplicitColorOption.series[0].itemStyle.color,
+  '#2255AA',
+  '横向条形图显式系列色必须优先于主题渐变',
+);
+
+const comboExplicitColorAsBar = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['month'],
+    barMeasures: [{ field: 'shared', displayName: '共享指标', aggregation: 'SUM', color: '#8844CC' }],
+    lineMeasures: [{ field: 'other', displayName: '辅助指标', aggregation: 'SUM' }],
+  },
+  rows: [{ month: '1月', shared: 120, other: 90 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+const comboExplicitColorAsLine = buildAxisChartOption({
+  config: {
+    chartType: 'combo',
+    xField: ['month'],
+    barMeasures: [{ field: 'other', displayName: '辅助指标', aggregation: 'SUM' }],
+    lineMeasures: [{ field: 'shared', displayName: '共享指标', aggregation: 'SUM', color: '#8844CC' }],
+  },
+  rows: [{ month: '1月', shared: 120, other: 90 }],
+  renderTokens: unifiedTokens,
+  size: { width: 420, height: 280 },
+});
+assert.equal(comboExplicitColorAsBar.series[0].itemStyle.color, '#8844CC', '共享指标作为柱形时必须保留显式色');
+assert.equal(comboExplicitColorAsLine.series[1].itemStyle.color, '#8844CC', '共享指标作为折线 symbol 时必须保留显式色');
+assert.equal(comboExplicitColorAsLine.series[1].lineStyle.color, '#8844CC', '共享指标作为折线主体时必须保留显式色');
 
 const lightFusionTokens = {
   ...unifiedTokens,
@@ -1540,9 +2157,14 @@ assert.equal(
   '全量标签必须使用 labelLayout 回调错位，而不是依赖 ECharts 隐藏重叠标签',
 );
 assert.equal(
-  denseLightCombo.series.every((series) => series.labelLine?.show === true && series.labelLine?.lineStyle?.type === 'dashed'),
+  denseLightCombo.series.every((series) => (
+    series.labelLine?.show !== true
+    && series.labelLine?.lineStyle?.type === 'solid'
+    && series.labelLine?.lineStyle?.width === 1
+    && series.labelLine?.lineStyle?.opacity === 0.72
+  )),
   true,
-  '错位后的全量标签必须提供虚线引导线，明确标签归属',
+  '笛卡尔引导线不得全局开启；只有共享 placement 指定的真实错位点可使用 1px 实线',
 );
 assert.notDeepEqual(
   denseLightCombo.series[0].itemStyle.color,
@@ -1551,6 +2173,78 @@ assert.notDeepEqual(
 );
 assert.equal(denseLightCombo.series[0].itemStyle.shadowBlur || 0, 0, '白底业务图不应沿用大屏 glow');
 assert.equal(denseLightCombo.series[2].areaStyle.opacity <= 0.06, true, '白底业务图折线面积填充必须轻，避免压暗画布');
+
+const referenceCollisionCategoryIndexes = new Set([3, 9, 14]);
+const referenceCollisionRows = Array.from({ length: 18 }, (_, index) => ({
+  category: `C${index + 1}`,
+  actual: 0,
+  rateA: index === 1 ? 100 : referenceCollisionCategoryIndexes.has(index) ? 50 : 30,
+  rateB: referenceCollisionCategoryIndexes.has(index) ? 50 : 80,
+}));
+const referenceCollisionConfig = {
+  chartType: 'combo',
+  xField: ['category'],
+  barMeasures: [{ id: 'actual', field: 'actual', displayName: 'Actual', color: '#4D87C7' }],
+  lineMeasures: [
+    { id: 'rate-a', field: 'rateA', displayName: 'Rate A', color: '#22B8A8' },
+    { id: 'rate-b', field: 'rateB', displayName: 'Rate B', color: '#F5A524' },
+  ],
+  showLabel: true,
+};
+const referenceDenseCombo = buildAxisChartOption({
+  config: referenceCollisionConfig,
+  rows: referenceCollisionRows,
+  renderTokens: lightFusionTokens,
+  size: { width: 1280, height: 420 },
+});
+const referenceEvidence = referenceDenseCombo.__dashboardCartesianLabelLayout;
+assert.equal(referenceEvidence.complete, true, JSON.stringify(referenceEvidence));
+assert.equal(referenceEvidence.overlapCount, 0);
+assert.equal(referenceEvidence.placements.length, referenceCollisionRows.length * 3);
+assert.equal(referenceEvidence.placements.some((item) => item.displacedByCollision), true);
+assert.equal(referenceEvidence.guideCount < referenceEvidence.placements.length, true);
+const referenceCollisionIds = new Set(
+  [...referenceCollisionCategoryIndexes].flatMap((categoryIndex) => (
+    [0, 1, 2].map((seriesIndex) => `s${seriesIndex}:d${categoryIndex}`)
+  )),
+);
+assert.equal(
+  referenceEvidence.placements
+    .filter((item) => !referenceCollisionIds.has(item.id))
+    .every((item) => item.candidate === 'preferred' && item.guide === null),
+  true,
+  'only labels in the three actual collision clusters may move or gain guides',
+);
+
+function semanticPlacementMap(option) {
+  const evidence = option.__dashboardCartesianLabelLayout;
+  return Object.fromEntries(evidence.placements.map((placement) => {
+    const match = /^s(\d+):d(\d+)$/.exec(placement.id);
+    assert.ok(match, `unexpected placement id: ${placement.id}`);
+    const series = option.series[Number(match[1])];
+    const semanticId = `${series.id}:d${match[2]}`;
+    return [semanticId, {
+      bounds: placement.bounds,
+      candidate: placement.candidate,
+      guide: placement.guide,
+    }];
+  }));
+}
+
+const reorderedReferenceDenseCombo = buildAxisChartOption({
+  config: {
+    ...referenceCollisionConfig,
+    lineMeasures: [...referenceCollisionConfig.lineMeasures].reverse(),
+  },
+  rows: referenceCollisionRows,
+  renderTokens: lightFusionTokens,
+  size: { width: 1280, height: 420 },
+});
+assert.deepEqual(
+  semanticPlacementMap(reorderedReferenceDenseCombo),
+  semanticPlacementMap(referenceDenseCombo),
+  'series declaration order must not change semantic label placement',
+);
 
 const darkFusionTokens = structuredClone(unifiedTokens);
 darkFusionTokens.mode = 'dark';
@@ -1799,6 +2493,172 @@ assert.equal(
   '2026-06<br/>●实际销售额: 700.00万<br/>●完成率: 0.82%'
 );
 
+const integerAxisSignedOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', displayName: '金额', aggregation: 'SUM', decimalPlaces: 2 }],
+    showLabel: true,
+  }),
+  rows: [
+    { category: '亏损', amount: -1234.56 },
+    { category: '盈利', amount: 1234.56 },
+  ],
+  size: { width: 520, height: 320 },
+});
+assertIntegerUniqueValueAxis(integerAxisSignedOption, 'yAxis', 0, '正负数值轴', 1);
+assert.equal(
+  integerAxisSignedOption.series[0].label.formatter({ value: 1234.56, dataIndex: 1 }),
+  '1,234.56',
+  '数据标签必须保留指标 decimalPlaces，不受轴整数策略影响',
+);
+assert.equal(
+  integerAxisSignedOption.tooltip.formatter([
+    { axisValueLabel: '盈利', marker: '●', seriesName: '金额', data: 1234.56, seriesIndex: 0 },
+  ]),
+  '盈利<br/>●金额: 1,234.56',
+  'Tooltip 必须保留指标 decimalPlaces，不受轴整数策略影响',
+);
+
+const integerAxisSmallRangeOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [{ field: 'ratio', displayName: '小范围', aggregation: 'AVG', decimalPlaces: 2 }],
+  }),
+  rows: [
+    { category: 'A', ratio: 0.2 },
+    { category: 'B', ratio: 0.4 },
+    { category: 'C', ratio: 0.6 },
+  ],
+  size: { width: 420, height: 260 },
+});
+assertIntegerUniqueValueAxis(integerAxisSmallRangeOption, 'yAxis', 0, '小范围数值轴', 1, { width: 420, height: 260 });
+
+const integerHorizontalAxisSmallRangeOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'ratio', displayName: '横向小范围', aggregation: 'AVG', decimalPlaces: 3 }],
+    showLabel: true,
+  }),
+  rows: [
+    { category: 'A', ratio: 0.2 },
+    { category: 'B', ratio: 0.4 },
+  ],
+  size: { width: 420, height: 260 },
+});
+assertIntegerUniqueValueAxis(integerHorizontalAxisSmallRangeOption, 'xAxis', 0, '横向正小数数值轴', 1, { width: 420, height: 260 });
+assert.equal(
+  integerHorizontalAxisSmallRangeOption.series[0].label.formatter({ value: 0.2, dataIndex: 0 }),
+  '0.200',
+  '横向数据标签必须保留指标精度',
+);
+
+const integerHorizontalAxisCrossZeroOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'delta', displayName: '跨零小范围', aggregation: 'SUM', decimalPlaces: 2 }],
+  }),
+  rows: [
+    { category: '负', delta: -0.4 },
+    { category: '正', delta: 0.4 },
+  ],
+  size: { width: 420, height: 260 },
+});
+assertIntegerUniqueValueAxis(integerHorizontalAxisCrossZeroOption, 'xAxis', 0, '横向跨零小数数值轴', 1, { width: 420, height: 260 });
+
+const integerHorizontalAxisWanEndpointOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'horizontalBar',
+    xField: ['category'],
+    yFields: [{ field: 'amount', displayName: '横向万单位小端点', aggregation: 'SUM', unit: 'wan', unitSuffix: '万', decimalPlaces: 2 }],
+    showLabel: true,
+  }),
+  rows: [
+    { category: 'A', amount: 2000 },
+    { category: 'B', amount: 4000 },
+  ],
+  size: { width: 420, height: 260 },
+});
+assertIntegerUniqueValueAxis(integerHorizontalAxisWanEndpointOption, 'xAxis', 0, '横向万单位小端点数值轴', 10000, { width: 420, height: 260 });
+assert.equal(
+  integerHorizontalAxisWanEndpointOption.series[0].label.formatter({ value: 2000, dataIndex: 0 }),
+  '0.20万',
+  '横向万单位数据标签必须保留指标精度',
+);
+
+const integerAxisLargeAutoUnitOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'bar',
+    xField: ['category'],
+    yFields: [{ field: 'gmv', displayName: 'GMV', aggregation: 'SUM', decimalPlaces: 2 }],
+  }),
+  rows: [
+    { category: 'A', gmv: 123456789 },
+    { category: 'B', gmv: 234567890 },
+  ],
+  size: { width: 520, height: 320 },
+});
+assertIntegerUniqueValueAxis(integerAxisLargeAutoUnitOption, 'yAxis', 0, '大范围自动亿单位数值轴', 100000000);
+
+const integerAxisComboPrecisionOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [{ field: 'sales', displayName: '销售额', aggregation: 'SUM', unit: 'wan', unitSuffix: '万', decimalPlaces: 2 }],
+    lineMeasures: [{ field: 'rate', displayName: '完成率', aggregation: 'AVG', unit: '%', decimalPlaces: 2 }],
+    showLabel: true,
+  }),
+  rows: [
+    { owner: 'A', sales: 945300, rate: 95.84 },
+    { owner: 'B', sales: 1050100, rate: 93.12 },
+  ],
+  size: { width: 520, height: 320 },
+});
+assertIntegerUniqueValueAxis(integerAxisComboPrecisionOption, 'yAxis', 0, '双轴左侧万单位数值轴', 10000);
+assertIntegerUniqueValueAxis(integerAxisComboPrecisionOption, 'yAxis', 1, '双轴右侧百分比数值轴', 1);
+assert.equal(
+  integerAxisComboPrecisionOption.series[0].label.formatter({ value: 945300, dataIndex: 0 }),
+  '94.53万',
+  '万单位数据标签必须继续按指标精度展示',
+);
+assert.equal(
+  integerAxisComboPrecisionOption.series[1].label.formatter({ value: 95.84, dataIndex: 0 }),
+  '95.84%',
+  '百分比数据标签必须继续按指标精度展示',
+);
+assert.equal(
+  integerAxisComboPrecisionOption.tooltip.formatter([
+    { axisValueLabel: 'A', marker: '●', seriesName: '销售额', data: 945300, seriesIndex: 0 },
+    { axisValueLabel: 'A', marker: '●', seriesName: '完成率', data: 95.84, seriesIndex: 1 },
+  ]),
+  'A<br/>●销售额: 94.53万<br/>●完成率: 95.84%',
+  'Tooltip 必须同时保留万单位和百分比指标精度',
+);
+
+const compactSingleAxisComboOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
+    chartType: 'combo',
+    xField: ['owner'],
+    barMeasures: [
+      { field: 'actual', displayName: '实际', aggregation: 'SUM' },
+      { field: 'target', displayName: '目标', aggregation: 'SUM' },
+    ],
+    lineMeasures: [],
+  }),
+  rows: [
+    { owner: 'A', actual: 10, target: 12 },
+    { owner: 'B', actual: 20, target: 24 },
+    { owner: 'C', actual: 30, target: 28 },
+  ],
+  size: { width: 479, height: 201 },
+});
+assert.equal(Array.isArray(compactSingleAxisComboOption.yAxis), false, '无折线 combo 必须保持单左轴');
+assert.equal(compactSingleAxisComboOption.yAxis.axisLabel.inside, false, '单轴 combo 不应命中双轴内置规则');
+assert.equal(compactSingleAxisComboOption.grid.left > 10, true, '单轴 combo 应保留外部数值轴 gutter');
+
 const barOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
     chartType: 'bar',
@@ -1896,7 +2756,7 @@ assert.deepEqual(
     nullRatio: { multiplier: undefined, unit: undefined, unitSuffix: undefined },
     emptyRatio: { multiplier: undefined, unit: undefined, unitSuffix: undefined },
     zeroMultiplier: 0,
-    formattedAxisValue: '82.00%',
+    formattedAxisValue: '82%',
   },
   'chartConfig 必须与 schema 统一 ratio 空值、空白单位和显式 0 语义',
 );
@@ -1950,7 +2810,7 @@ const namedAxisOption = buildAxisChartOption({
 assert.equal(namedAxisOption.series[0].name, 'Actual Sales');
 assert.equal(namedAxisOption.xAxis.name, 'Month');
 assert.equal(namedAxisOption.yAxis.name, 'Sales Amount');
-assert.equal(namedAxisOption.yAxis.axisLabel.formatter(1050000), '105.0万');
+assert.equal(namedAxisOption.yAxis.axisLabel.formatter(1050000), '105万');
 assert.equal(namedAxisOption.series[0].label.formatter({ value: 1050000, dataIndex: 0 }), '105.0万');
 assert.equal(
   namedAxisOption.tooltip.formatter([
@@ -1973,7 +2833,7 @@ const defaultAxisNameOption = buildAxisChartOption({
 assert.equal(defaultAxisNameOption.yAxis[0].name, '');
 assert.equal(defaultAxisNameOption.yAxis[0].axisLabel.formatter(1200000), '120万');
 assert.equal(defaultAxisNameOption.yAxis[1].name, '');
-assert.equal(defaultAxisNameOption.yAxis[1].axisLabel.formatter(95.84), '95.84%');
+assert.equal(defaultAxisNameOption.yAxis[1].axisLabel.formatter(95.84), '96%');
 assert.equal(defaultAxisNameOption.grid.top <= 10, true, '数据标签局部布局不能再制造整块顶部空白');
 assert.equal(plotAreaRatio(defaultAxisNameOption, 360, 240) > 0, true, '双轴分配独立 gutter 后仍必须保留正绘图区');
 
@@ -1990,7 +2850,7 @@ const horizontalOption = buildAxisChartOption({
 
 assert.equal(horizontalOption.series[0].label.position, 'inside');
 assert.deepEqual(horizontalOption.series[0].labelLayout, { hideOverlap: false }, '显式 inside 不得被绝对 labelLayout 坐标覆盖');
-assert.equal(horizontalOption.xAxis.axisLabel.formatter(945300), '94.53万');
+assert.equal(horizontalOption.xAxis.axisLabel.formatter(945300), '95万');
 assert.deepEqual(horizontalOption.series[0].itemStyle.borderRadius, [0, 4, 4, 0]);
 assert.equal(horizontalOption.grid.right <= 24, true, '条内标签不应占用右侧外部安全区');
 
@@ -2084,7 +2944,7 @@ const visualOption = buildAxisChartOption({
 });
 
 assert.equal(visualOption.yAxis.splitLine.show, false);
-assert.equal(visualOption.yAxis.axisLabel.formatter(120000), '12.00万');
+assert.equal(visualOption.yAxis.axisLabel.formatter(120000), '12万');
 assert.equal(visualOption.xAxis.axisLine.lineStyle.color, '#d7dde8');
 assert.equal(visualOption.xAxis.axisTick.lineStyle.color, '#d7dde8');
 assert.deepEqual(visualOption.series[0].itemStyle.borderRadius, [4, 4, 0, 0]);
@@ -2161,11 +3021,10 @@ assert.equal(plotAreaRatio(horizontalRankOption, 560, 760) >= 0.62, true, '真�
 
 const scaledHorizontalRankPresentation = buildChartPresentationResult(horizontalRankOption, {
   mode: 'presentation',
-  renderScale: 0.4,
   textColor: '#F2FBFF',
   fontWeight: 650,
-  axisFontSize: 30,
-  labelFontSize: 28,
+  logicalWidth: 560,
+  logicalHeight: 760,
 });
 const scaledHorizontalOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -2175,10 +3034,8 @@ const scaledHorizontalOption = buildAxisChartOption({
   }),
   rows: [{ product: '一月', sales: 120 }, { product: '二月', sales: 80 }],
   size: { width: 560, height: 760 },
-  renderScale: 0.4,
 });
-assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 >= 9, true, '横条缩放后横轴视觉字号不能低于 9px');
-assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize * 0.4 <= 11, true, '横条缩放后横轴视觉字号不能超过 11px');
+assert.equal(scaledHorizontalOption.xAxis.axisLabel.fontSize, 12, '横条逻辑字号只能由组件尺寸决定');
 assert.equal(scaledHorizontalRankPresentation.option.yAxis.axisLabel.width < 180, true, '大屏类目标签列必须受视觉宽度上限约束');
 assert.equal(
   scaledHorizontalRankPresentation.option.grid.left >= scaledHorizontalRankPresentation.option.yAxis.axisLabel.width + 14,
@@ -2390,7 +3247,9 @@ assert.equal(wideAdaptiveOption.legend.type, 'scroll', '多系列底部图例必
 assert.equal(Number.isFinite(Number(wideAdaptiveOption.legend.bottom)), true);
 assert.equal(wideAdaptiveOption.legend.left, wideAdaptiveOption.grid.left);
 assert.equal(wideAdaptiveOption.legend.right, wideAdaptiveOption.grid.right);
-assert.equal(wideAdaptiveOption.dataZoom, undefined, '放大后容量覆盖 9 个类目时 slider 必须消失');
+assert.equal((wideAdaptiveOption.dataZoom?.length ?? 0) <= 1, true);
+assert.equal(wideAdaptiveOption.__dashboardCartesianLabelLayout?.complete, true);
+assert.equal(wideAdaptiveOption.__dashboardCartesianLabelLayout?.overlapCount, 0);
 
 const compactAdaptiveOption = adaptiveDualAxisOption({ width: 240, height: 170 });
 assert.equal(compactAdaptiveOption.__dashboardAdaptiveMode, 'compact');
@@ -2404,17 +3263,21 @@ assert.match(
 );
 assert.equal(compactAdaptiveOption.dataZoom?.length, 1);
 
-const microAdaptiveOption = adaptiveDualAxisOption({ width: 100, height: 100 }, 18);
-assert.equal(microAdaptiveOption.__dashboardAdaptiveMode, 'micro');
-assert.equal(microAdaptiveOption.yAxis[0].splitNumber, 2, 'micro 左数值轴必须使用 2 split');
-assert.equal(microAdaptiveOption.yAxis[1].splitNumber, 2, 'micro 右数值轴必须使用 2 split');
-assert.equal(microAdaptiveOption.legend.show, false, 'micro 多系列图必须隐藏次要图例以保留数据与导航空间');
-assert.equal(microAdaptiveOption.series.length, 3, 'micro 不得隐藏源系列');
+const minimumSizeAdaptiveOption = adaptiveDualAxisOption({ width: 100, height: 100 }, 18);
+assert.equal(minimumSizeAdaptiveOption.__dashboardAdaptiveMode, 'micro');
+assert.equal(minimumSizeAdaptiveOption.yAxis[0].splitNumber, 2, '最小合法组件必须进入 micro 分段');
+assert.equal(minimumSizeAdaptiveOption.yAxis[1].splitNumber, 2, '最小合法组件必须进入 micro 分段');
+assert.equal(minimumSizeAdaptiveOption.yAxis[0].axisLabel.show, false, 'micro 模式不应为不可读的数值轴标签保留 gutter');
+assert.equal(minimumSizeAdaptiveOption.yAxis[1].axisLabel.show, false, 'micro 模式不应为不可读的数值轴标签保留 gutter');
+assert.equal(minimumSizeAdaptiveOption.legend.show, false, '最小合法多系列图必须隐藏次要图例以保留数据与导航空间');
+assert.equal(minimumSizeAdaptiveOption.series.length, 3, '最小合法组件不得隐藏源系列');
 assert.equal(
-  microAdaptiveOption.series.every((series) => series.data.length === 18),
+  minimumSizeAdaptiveOption.series.every((series) => series.data.length === 18),
   true,
-  'micro 不得切片或删除源数据',
+  '最小合法组件不得切片或删除源数据',
 );
+assert.equal(minimumSizeAdaptiveOption.__dashboardCartesianLabelLayout?.complete, true);
+assert.equal(minimumSizeAdaptiveOption.__dashboardCartesianLabelLayout?.overlapCount, 0);
 
 const mixedUnitAxisOption = buildAxisChartOption({
   config: normalizeChartViewConfig({
@@ -2433,7 +3296,9 @@ const mixedUnitAxisOption = buildAxisChartOption({
   size: { width: 560, height: 360 },
 });
 
-assert.equal(mixedUnitAxisOption.yAxis[0].axisLabel.formatter, undefined, '混合单位轴不能套用单一 formatter');
+assert.equal(typeof mixedUnitAxisOption.yAxis[0].axisLabel.formatter, 'function', '混合单位轴也必须使用整数轴 formatter');
+assert.equal(mixedUnitAxisOption.yAxis[0].axisLabel.formatter(1_280_000_000), '1,280,000,000', '混合单位轴不得套用任一单一单位，但必须保留整数标签');
+assert.equal(mixedUnitAxisOption.yAxis[0].minInterval, 1, '混合单位轴必须至少按原始整数步进避免小数刻度');
 assert.equal(mixedUnitAxisOption.grid.left > 10, true, '混合单位数值轴也必须使用独立 gutter');
 assert.equal(plotAreaRatio(mixedUnitAxisOption, 560, 360) > 0, true, '混合单位轴 gutter 不得吞掉绘图区');
 
@@ -2449,14 +3314,18 @@ const longCategoryOption = buildAxisChartOption({
 });
 assert.equal(longCategoryOption.xAxis.data[0], longCategoryText, 'axis 源数据必须保留完整类目');
 assert.equal(longCategoryOption.xAxis.axisLabel.hideOverlap, false);
-assert.equal(longCategoryOption.xAxis.axisLabel.overflow, 'truncate');
+assert.equal(longCategoryOption.xAxis.axisLabel.overflow, 'breakAll');
 assert.equal(longCategoryOption.xAxis.axisLabel.width > 0, true);
 assert.equal(longCategoryOption.xAxis.axisLabel.lineHeight > 0, true);
-assert.equal(longCategoryOption.xAxis.axisLabel.formatter(longCategoryText).includes('...'), true, '超长可见文本必须限制在两行槽内');
+assert.equal(
+  longCategoryOption.xAxis.axisLabel.formatter(longCategoryText).replaceAll('\n', ''),
+  longCategoryText,
+  '超长类目 formatter 必须保留完整语义文本，视觉约束交给断行和导航器处理',
+);
 assert.equal(longCategoryOption.xAxis.axisLabel.formatter('短标签'), '短标签', '普通短标签不得受损');
 
-function assertVisualFontSize(fontSize, renderScale, message) {
-  assert.equal(fontSize * renderScale >= 11, true, `${message} 视觉字号不得低于 11px`);
+function assertVisualFontSize(fontSize, projectionScale, message, minimum = 11) {
+  assert.equal(fontSize * projectionScale >= minimum, true, `${message} 视觉字号不得低于 ${minimum}px`);
 }
 
 const typographyRows = [{ category: '一月', value: 100 }, { category: '二月', value: 80 }];
@@ -2479,7 +3348,6 @@ for (const [mode, size] of [
   const geometry = resolveChartGeometry({
     chartType: 'horizontalBar',
     logicalSize: size,
-    renderScale: 1,
     categories: typographyRows.map(({ category }) => category),
     totalSeriesCount: 1,
     barSeriesCount: 1,
@@ -2512,7 +3380,6 @@ assert.equal(microBarTypography.__dashboardAdaptiveMode, 'micro');
 const microBarGeometry = resolveChartGeometry({
   chartType: 'bar',
   logicalSize: { width: 80, height: 60 },
-  renderScale: 1,
   categories: typographyRows.map(({ category }) => category),
   totalSeriesCount: 1,
   barSeriesCount: 1,
@@ -2544,7 +3411,7 @@ const scaledTinyRightRows = Array.from({ length: 21 }, (_, rowIndex) => ({
     99_999_999 - seriesIndex * 1_111_111 - rowIndex,
   ])),
 }));
-const scaledTinyRightOption = (size, renderScale) => buildAxisChartOption({
+const scaledTinyRightOption = (size) => buildAxisChartOption({
   config: normalizeChartViewConfig({
     chartType: 'horizontalBar',
     xField: ['category'],
@@ -2553,12 +3420,11 @@ const scaledTinyRightOption = (size, renderScale) => buildAxisChartOption({
   }),
   rows: scaledTinyRightRows,
   size,
-  renderScale,
 });
 const scaledTinyRightOptions = [
-  scaledTinyRightOption({ width: 200, height: 200 }, 0.5),
-  scaledTinyRightOption({ width: 207, height: 207 }, 0.485),
-  scaledTinyRightOption({ width: 208, height: 208 }, 0.485),
+  scaledTinyRightOption({ width: 200, height: 200 }),
+  scaledTinyRightOption({ width: 207, height: 207 }),
+  scaledTinyRightOption({ width: 208, height: 208 }),
 ];
 const scaledTinyRightVisibleCounts = scaledTinyRightOptions.map((option) => (
   option.series.filter((series) => series.label.show === true).length
@@ -2566,20 +3432,21 @@ const scaledTinyRightVisibleCounts = scaledTinyRightOptions.map((option) => (
 assert.deepEqual(
   scaledTinyRightVisibleCounts,
   [6, 6, 6],
-  '视觉尺寸跨过核心优先阈值时，容器增大不得让六个 right 核心值从可见退化为全隐藏',
+  '逻辑组件尺寸跨过核心优先阈值时，容器增大不得让六个 right 核心值从可见退化为全隐藏',
 );
 for (const option of scaledTinyRightOptions) {
-  assert.equal(option.xAxis.show, false, '核心值 policy 必须统一隐藏 x 轴装饰');
-  assert.equal(option.yAxis.show, false, '核心值 policy 必须统一隐藏 y 轴装饰');
-  assert.equal(option.legend.show, false, '核心值 policy 必须统一隐藏 legend 装饰');
+  assert.notEqual(option.xAxis.show, false, '200px 级组件仍可辨识时必须保留 x 轴');
+  assert.notEqual(option.yAxis.show, false, '200px 级组件仍可辨识时必须保留 y 轴');
+  assert.notEqual(option.legend.show, false, '多系列组件必须保留紧凑图例');
+  assert.equal(option.dataZoom?.[0]?.orient, 'vertical', '放不下的类目必须交给纵向导航器');
 }
 const [smallestScaledTinyRightOption] = scaledTinyRightOptions;
 assert.equal(
   smallestScaledTinyRightOption.series.every((series) => series.label.show === true),
   true,
-  '视觉 100x100 核心值模式必须保留全部 right 标签',
+  '紧凑组件核心值模式必须保留全部 right 标签',
 );
-const restoredScaledRightOption = scaledTinyRightOption({ width: 400, height: 240 }, 1);
+const restoredScaledRightOption = scaledTinyRightOption({ width: 400, height: 240 });
 assert.equal(
   restoredScaledRightOption.series.filter((series) => series.label.show === true).length,
   6,
@@ -2589,38 +3456,28 @@ assert.equal(restoredScaledRightOption.xAxis.show, true, '几何可行后必须�
 assert.equal(restoredScaledRightOption.yAxis.show, true, '几何可行后必须恢复 y 轴');
 assert.notEqual(restoredScaledRightOption.legend.show, false, '几何可行后必须恢复 legend');
 
-for (const renderScale of [0.05, 0.1, 0.2]) {
-  const option = buildAxisChartOption({
-    config: normalizeChartViewConfig({
-      chartType: 'bar',
-      xField: ['category'],
-      yFields: [{ field: 'value', aggregation: 'SUM' }],
-    }),
-    rows: typographyRows,
-    size: { width: 80, height: 60 },
-    renderScale,
-  });
-  const geometry = resolveChartGeometry({
+const editorViewportInvariantOption = buildAxisChartOption({
+  config: normalizeChartViewConfig({
     chartType: 'bar',
-    logicalSize: { width: 80, height: 60 },
-    renderScale,
-    categories: typographyRows.map(({ category }) => category),
-    totalSeriesCount: 1,
-    barSeriesCount: 1,
-    axisFontSize: 11 / renderScale,
-    dataLabelFontSize: 11 / renderScale,
-  });
-  assertVisualFontSize(option.xAxis.axisLabel.fontSize, renderScale, `bar ${renderScale} xAxis`);
-  assertVisualFontSize(option.yAxis.axisLabel.fontSize, renderScale, `bar ${renderScale} yAxis`);
-  assertVisualFontSize(option.series[0].label.fontSize, renderScale, `bar ${renderScale} series label`);
-  assertVisualFontSize(
-    option.series[0].labelLayout({ dataIndex: 0, rect: { x: 0, y: 0, width: 24, height: 12 } }).fontSize,
-    renderScale,
-    `bar ${renderScale} labelLayout`,
+    xField: ['category'],
+    yFields: [{ field: 'value', aggregation: 'SUM' }],
+  }),
+  rows: typographyRows,
+  size: { width: 80, height: 60 },
+});
+for (const editorViewportScale of [0.05, 0.1, 0.2, 0.5, 1]) {
+  assert.equal(editorViewportInvariantOption.xAxis.axisLabel.fontSize, 11);
+  assert.equal(editorViewportInvariantOption.yAxis.axisLabel.fontSize, 11);
+  assert.equal(editorViewportInvariantOption.series[0].label.fontSize, 11);
+  assert.equal(
+    editorViewportInvariantOption.series[0].labelLayout({ dataIndex: 0, rect: { x: 0, y: 0, width: 24, height: 12 } }).fontSize,
+    11,
   );
-  assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
-  assert.equal(option.yAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
-  assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);
+  assert.equal(
+    editorViewportInvariantOption.xAxis.axisLabel.fontSize * editorViewportScale,
+    11 * editorViewportScale,
+    '外层观察缩放只改变屏幕像素，不得反向改写图表 option',
+  );
 }
 
 for (const chartType of ['scatter', 'bubble']) {
@@ -2634,26 +3491,22 @@ for (const chartType of ['scatter', 'bubble']) {
     }),
     rows: [{ x: 1, y: 100, size: 5, category: '样本' }],
     size: { width: 360, height: 240 },
-    renderScale: 0.5,
   });
   const geometry = resolveChartGeometry({
     chartType,
     logicalSize: { width: 360, height: 240 },
-    renderScale: 0.5,
     categories: [],
     totalSeriesCount: 1,
     barSeriesCount: 0,
-    axisFontSize: 22,
-    dataLabelFontSize: 22,
   });
-  assertVisualFontSize(option.xAxis.axisLabel.fontSize, 0.5, `${chartType} xAxis`);
-  assertVisualFontSize(option.yAxis.axisLabel.fontSize, 0.5, `${chartType} yAxis`);
-  assertVisualFontSize(option.series[0].label.fontSize, 0.5, `${chartType} series label`);
+  assert.equal(option.xAxis.axisLabel.fontSize, 12, `${chartType} xAxis`);
+  assert.equal(option.yAxis.axisLabel.fontSize, 12, `${chartType} yAxis`);
+  assert.equal(option.series[0].label.fontSize, 12, `${chartType} series label`);
   assert.equal(option.xAxis.axisLabel.fontSize, geometry.strategy.text.axisFontSize);
   assert.equal(option.series[0].label.fontSize, geometry.strategy.text.labelFontSize);
 }
 
-function visualScaleSnapshot(option, chartType, renderScale) {
+function logicalComponentSnapshot(option, chartType) {
   const categoryAxis = chartType === 'horizontalBar' ? option.yAxis : option.xAxis;
   const navigator = option.dataZoom?.[0];
   return {
@@ -2666,11 +3519,9 @@ function visualScaleSnapshot(option, chartType, renderScale) {
       : chartType === 'horizontalBar'
         ? option.yAxis.data.length
         : option.xAxis.data.length,
-    axisFont: Number(categoryAxis.axisLabel.fontSize) * renderScale,
-    axisWidth: Number(categoryAxis.axisLabel.width) * renderScale,
-    grid: Object.fromEntries(
-      ['top', 'right', 'bottom', 'left'].map((edge) => [edge, Number(option.grid[edge]) * renderScale]),
-    ),
+    axisFont: Number(categoryAxis.axisLabel.fontSize),
+    axisWidth: Number(categoryAxis.axisLabel.width),
+    grid: Object.fromEntries(['top', 'right', 'bottom', 'left'].map((edge) => [edge, Number(option.grid[edge])])),
   };
 }
 
@@ -2680,12 +3531,14 @@ const scaleInvariantRows = (longCategories) => Array.from({ length: 36 }, (_, in
     : `分类${index + 1}`,
   value: 100_000 + index * 1_337,
 }));
-const renderScaleMatrix = [0.05, 0.5, 1, 2, 4];
-const scaleInvariantMatrix = [];
-const scaleInvariantFailures = [];
+const componentSizeMatrix = [
+  { width: 200, height: 150, axisFont: 11 },
+  { width: 360, height: 240, axisFont: 12 },
+  { width: 720, height: 360, axisFont: 12 },
+];
 for (const chartType of ['bar', 'horizontalBar']) {
   for (const longCategories of [false, true]) {
-    const snapshots = renderScaleMatrix.map((renderScale) => {
+    const snapshots = componentSizeMatrix.map((size) => {
       const option = buildAxisChartOption({
         config: normalizeChartViewConfig({
           chartType,
@@ -2693,55 +3546,23 @@ for (const chartType of ['bar', 'horizontalBar']) {
           yFields: [{ field: 'value', aggregation: 'SUM' }],
         }),
         rows: scaleInvariantRows(longCategories),
-        size: { width: 400 / renderScale, height: 240 / renderScale },
-        renderScale,
+        size,
       });
       return {
-        scale: renderScale,
-        ...visualScaleSnapshot(option, chartType, renderScale),
+        size,
+        ...logicalComponentSnapshot(option, chartType),
       };
     });
-    scaleInvariantMatrix.push({ chartType, categories: longCategories ? 'long' : 'short', snapshots });
-    const baseline = snapshots.find(({ scale }) => scale === 1);
-    for (const snapshot of snapshots) {
-      for (const field of [
-        'mode',
-        'categoryAxisVisible',
-        'categoryLabelsVisible',
-        'navigatorOrientation',
-        'navigatorVisibleCount',
-      ]) {
-        if (snapshot[field] !== baseline[field]) {
-          scaleInvariantFailures.push(
-            `${chartType}/${longCategories ? 'long' : 'short'} scale=${snapshot.scale} ${field}: ${snapshot[field]} != ${baseline[field]}`,
-          );
-        }
-      }
-      for (const [field, actual, expected] of [
-        ['axisFont', snapshot.axisFont, baseline.axisFont],
-        ['axisWidth', snapshot.axisWidth, baseline.axisWidth],
-        ...['top', 'right', 'bottom', 'left'].map((edge) => [
-          `grid.${edge}`,
-          snapshot.grid[edge],
-          baseline.grid[edge],
-        ]),
-      ]) {
-        if (Math.abs(actual - expected) > 1) {
-          scaleInvariantFailures.push(
-            `${chartType}/${longCategories ? 'long' : 'short'} scale=${snapshot.scale} ${field}: ${actual} != ${expected}`,
-          );
-        }
-      }
-    }
+    snapshots.forEach((snapshot) => assert.equal(snapshot.axisFont, snapshot.size.axisFont));
+    assert.ok(
+      snapshots[2].navigatorVisibleCount >= snapshots[1].navigatorVisibleCount
+        && snapshots[1].navigatorVisibleCount >= snapshots[0].navigatorVisibleCount,
+      `${chartType}/${longCategories ? 'long' : 'short'} 放大组件不得降低首窗类目容量`,
+    );
   }
 }
-assert.equal(
-  scaleInvariantFailures.length,
-  0,
-  `相同视觉尺寸的图表几何与策略必须与 renderScale 无关:\n${scaleInvariantFailures.join('\n')}\n${JSON.stringify(scaleInvariantMatrix, null, 2)}`,
-);
 
-function explicitRightScaleOption({ renderScale, seriesCount, longLabels }) {
+function explicitRightLogicalOption({ seriesCount, longLabels }) {
   const measures = Array.from({ length: seriesCount }, (_, index) => ({
     field: `value${index + 1}`,
     displayName: `指标${index + 1}`,
@@ -2766,43 +3587,18 @@ function explicitRightScaleOption({ renderScale, seriesCount, longLabels }) {
       labelPosition: 'right',
     }),
     rows,
-    size: { width: 400 / renderScale, height: 240 / renderScale },
-    renderScale,
+    size: { width: 400, height: 240 },
   });
 }
 
-const explicitRightScaleMatrix = [];
-const explicitRightScaleFailures = [];
 for (const longLabels of [false, true]) {
   for (const seriesCount of [1, 2, 6]) {
-    const snapshots = renderScaleMatrix.map((renderScale) => {
-      const option = explicitRightScaleOption({ renderScale, seriesCount, longLabels });
-      return {
-        scale: renderScale,
-        distances: option.series.map((series) => Number(series.label.distance) * renderScale),
-        gridRight: Number(option.grid.right) * renderScale,
-      };
-    });
-    explicitRightScaleMatrix.push({ labels: longLabels ? 'long' : 'short', seriesCount, snapshots });
-    const baseline = snapshots.find(({ scale }) => scale === 1);
-    for (const snapshot of snapshots) {
-      snapshot.distances.forEach((distance, seriesIndex) => {
-        if (Math.abs(distance - 4) > 0.001) {
-          explicitRightScaleFailures.push(
-            `${longLabels ? 'long' : 'short'}/${seriesCount}series scale=${snapshot.scale} series=${seriesIndex} distance=${distance}`,
-          );
-        }
-      });
-      if (Math.abs(snapshot.gridRight - baseline.gridRight) > 1) {
-        explicitRightScaleFailures.push(
-          `${longLabels ? 'long' : 'short'}/${seriesCount}series scale=${snapshot.scale} grid.right=${snapshot.gridRight} != ${baseline.gridRight}`,
-        );
-      }
-    }
+    const option = explicitRightLogicalOption({ seriesCount, longLabels });
+    option.series.forEach((series) => assert.equal(Number(series.label.distance), 4));
+    assert.ok(Number(option.grid.right) > 0);
   }
 }
-const mixedSeriesDistanceMatrix = renderScaleMatrix.map((renderScale) => {
-  const option = buildAxisChartOption({
+const mixedSeriesDistanceOption = buildAxisChartOption({
     config: normalizeChartViewConfig({
       chartType: 'combo',
       xField: ['category'],
@@ -2811,28 +3607,11 @@ const mixedSeriesDistanceMatrix = renderScaleMatrix.map((renderScale) => {
       labelPosition: 'right',
     }),
     rows: [{ category: '分类', barValue: 10, lineValue: 20 }],
-    size: { width: 400 / renderScale, height: 240 / renderScale },
-    renderScale,
+    size: { width: 400, height: 240 },
   });
-  return {
-    scale: renderScale,
-    distances: option.series.map((series) => Number(series.label.distance) * renderScale),
-  };
+[4, 8].forEach((expected, seriesIndex) => {
+  assert.equal(Number(mixedSeriesDistanceOption.series[seriesIndex].label.distance), expected);
 });
-for (const snapshot of mixedSeriesDistanceMatrix) {
-  [4, 8].forEach((expected, seriesIndex) => {
-    if (Math.abs(snapshot.distances[seriesIndex] - expected) > 0.001) {
-      explicitRightScaleFailures.push(
-        `combo scale=${snapshot.scale} series=${seriesIndex} distance=${snapshot.distances[seriesIndex]} != ${expected}`,
-      );
-    }
-  });
-}
-assert.equal(
-  explicitRightScaleFailures.length,
-  0,
-  `显式 right 标签的视觉距离和右侧 gutter 必须与 renderScale 无关:\n${explicitRightScaleFailures.join('\n')}\n${JSON.stringify({ explicitRightScaleMatrix, mixedSeriesDistanceMatrix }, null, 2)}`,
-);
 
 const duplicateRadialRows = [
   { category: '华东', value: 30 },

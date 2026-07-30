@@ -57,10 +57,14 @@ import {
 import { assertSafeExpression } from "../../common/utils/expression-safety";
 import { DashboardRevisionService } from "../dashboard-revision/dashboard-revision.service";
 import type { StagedIngestion } from "./ingestion.service";
-import { SecretProtectionService } from "../security/secret-protection/secret-protection.service";
+import {
+  SecretPlaintextError,
+  SecretProtectionService,
+} from "../security/secret-protection/secret-protection.service";
 import {
   collectPlaintextSecretValues,
   hasProtectedOrSensitiveValues,
+  isSecretEnvelope,
   isSensitivePropertyName,
   REDACTED_SECRET_VALUE,
   redactSensitiveText,
@@ -140,6 +144,16 @@ type DatabaseConnectionConfig = {
   password: string;
 };
 
+type DatasetFieldRepository = Pick<
+  Repository<DatasetFieldEntity>,
+  "create" | "find" | "findOne" | "save"
+>;
+
+type DatasetRepository = Pick<
+  Repository<DatasetEntity>,
+  "create" | "findOne" | "save"
+>;
+
 @Injectable()
 export class DataService implements OnModuleInit {
   constructor(
@@ -198,6 +212,40 @@ export class DataService implements OnModuleInit {
     return this.preserveRedactedSecrets(currentConfig ?? {}, nextConfig) as Record<string, unknown>;
   }
 
+  private assertLegacyPlaintextSecretsReplaced(currentValue: unknown, nextValue: unknown): void {
+    if (Array.isArray(currentValue)) {
+      const nextItems = Array.isArray(nextValue) ? nextValue : [];
+      currentValue.forEach((item, index) => this.assertLegacyPlaintextSecretsReplaced(item, nextItems[index]));
+      return;
+    }
+    if (!currentValue || typeof currentValue !== "object" || currentValue instanceof Date || isSecretEnvelope(currentValue)) {
+      return;
+    }
+
+    const currentRecord = currentValue as Record<string, unknown>;
+    const nextRecord = nextValue && typeof nextValue === "object" && !Array.isArray(nextValue)
+      ? nextValue as Record<string, unknown>
+      : {};
+    for (const [key, item] of Object.entries(currentRecord)) {
+      const hasNext = Object.prototype.hasOwnProperty.call(nextRecord, key);
+      const replacement = hasNext ? nextRecord[key] : undefined;
+      if (isSensitivePropertyName(key) && this.isNonEmptySecretValue(item) && !isSecretEnvelope(item)) {
+        if (!hasNext || replacement === REDACTED_SECRET_VALUE || !this.isNonEmptySecretValue(replacement)) {
+          throw new SecretPlaintextError();
+        }
+        continue;
+      }
+      this.assertLegacyPlaintextSecretsReplaced(item, replacement);
+    }
+  }
+
+  private isNonEmptySecretValue(value: unknown): boolean {
+    if (value === undefined || value === null || value === "") return false;
+    if (Array.isArray(value)) return value.length > 0;
+    if (typeof value === "object" && !isSecretEnvelope(value)) return Object.keys(value as object).length > 0;
+    return true;
+  }
+
   private async protectDataSourceConfig(
     config: Record<string, unknown>,
     sourceIdentity: string,
@@ -243,12 +291,16 @@ export class DataService implements OnModuleInit {
       return nextValue;
     }
 
+    const currentRecord = currentValue && typeof currentValue === "object" && !Array.isArray(currentValue)
+      ? currentValue as Record<string, unknown>
+      : {};
+    const nextRecord = nextValue as Record<string, unknown>;
     return Object.fromEntries(
-      Object.entries(nextValue as Record<string, unknown>).map(([key, item]) => {
+      [...new Set([...Object.keys(currentRecord), ...Object.keys(nextRecord)])].map((key) => {
+        if (!Object.prototype.hasOwnProperty.call(nextRecord, key)) return [key, currentRecord[key]];
+        const item = nextRecord[key];
         const currentItem =
-          currentValue && typeof currentValue === "object"
-            ? (currentValue as Record<string, unknown>)[key]
-            : undefined;
+          currentRecord[key];
         if (isSensitivePropertyName(key) && item === REDACTED_SECRET_VALUE) {
           return [key, currentItem];
         }
@@ -354,13 +406,23 @@ export class DataService implements OnModuleInit {
   }, operatorUserId?: string) {
     const exists = await this.dataSourceRepository.findOne({ where: { sourceCode: payload.sourceCode } });
     if (exists) throw new ConflictException("Source code already exists");
-    this.validateUploadedFile(payload.filePath, payload.fileName);
+    try {
+      this.validateUploadedFile(payload.filePath, payload.fileName);
+    } catch (error) {
+      this.removeManagedUploadedFile(payload.filePath);
+      throw error;
+    }
     let parsedSheets: ParsedFileSheetWithRows[] = [];
     try {
       parsedSheets = this.parseFileSheets(payload.filePath);
     } catch (parseErr: unknown) {
+      this.removeManagedUploadedFile(payload.filePath);
       const message = parseErr instanceof Error ? parseErr.message : String(parseErr);
       throw new BadRequestException(`文件解析失败: ${message}`);
+    }
+    if (parsedSheets.length === 0) {
+      this.removeManagedUploadedFile(payload.filePath);
+      throw new BadRequestException("文件没有可用工作表或数据列");
     }
     const sheets = this.stripSheetRows(parsedSheets);
     const connectionMode = this.normalizeOptionalMode(payload.connectionMode, "file");
@@ -389,17 +451,77 @@ export class DataService implements OnModuleInit {
     return savedSource;
   }
 
+  async replaceDataSourceFile(id: string, payload: {
+    sourceName?: string;
+    connectionMode?: string;
+    syncMode?: string;
+    filePath: string;
+    fileName: string;
+    fileSize: number;
+  }, operatorUserId?: string) {
+    let replacementCommitted = false;
+    try {
+      const entity = await this.getDataSourceEntity(id);
+      if (!this.isFileSourceType(entity.sourceType)) {
+        throw new BadRequestException("仅文件数据源支持替换源文件");
+      }
+      this.validateUploadedFile(payload.filePath, payload.fileName);
+
+      let parsedSheets: ParsedFileSheetWithRows[];
+      try {
+        parsedSheets = this.parseFileSheets(payload.filePath);
+      } catch (parseErr: unknown) {
+        const message = parseErr instanceof Error ? parseErr.message : String(parseErr);
+        throw new BadRequestException(`文件解析失败: ${message}`);
+      }
+      if (parsedSheets.length === 0) {
+        throw new BadRequestException("文件没有可用工作表或数据列");
+      }
+
+      const currentConfig = entity.configJson as Record<string, unknown>;
+      parsedSheets = this.resolveUnknownFileColumnTypes(currentConfig, parsedSheets);
+      this.assertCompatibleFileReplacement(currentConfig, parsedSheets);
+      const sheets = this.stripSheetRows(parsedSheets);
+      const linkedDatasets = await this.datasetRepository.find({ where: { sourceId: id } });
+      const nextSource = {
+        ...entity,
+        sourceName: this.optionalString(payload.sourceName) ?? entity.sourceName,
+        connectionMode: this.normalizeOptionalMode(payload.connectionMode, entity.connectionMode || "file"),
+        syncMode: this.normalizeOptionalMode(payload.syncMode, entity.syncMode || "manual"),
+        configJson: this.fileSourceConfig(payload, sheets),
+        lastSyncAt: new Date(),
+      } as DataSourceEntity;
+      const savedSource = await this.commitExcelReplacement(nextSource, linkedDatasets, parsedSheets);
+      replacementCommitted = true;
+      this.removeManagedUploadedFile((entity.configJson as Record<string, unknown>).filePath, payload.filePath);
+      try {
+        await this.writeOperationLog(operatorUserId, "data-source", "update", "data_source", savedSource.id, savedSource.sourceName, {
+          sourceCode: savedSource.sourceCode,
+          sourceType: savedSource.sourceType,
+          fileName: this.repairMojibake(payload.fileName),
+        });
+      } catch (error) {
+        this.logger.warn(`Excel 数据源已替换，但操作日志写入失败: ${this.safeErrorMessage(error)}`);
+      }
+      return this.toSafeDataSource(savedSource);
+    } catch (error) {
+      if (!replacementCommitted) this.removeManagedUploadedFile(payload.filePath);
+      throw error;
+    }
+  }
+
   async updateDataSource(id: string, payload: UpdateDataSourceDto, operatorUserId?: string) {
     const entity = await this.getDataSourceEntity(id);
     const sourceType = payload.sourceType ?? entity.sourceType;
     let storedConfig = entity.configJson;
-    if (payload.config || payload.sourceType) {
-      const currentConfig = await this.revealDataSourceConfig(entity);
-      const configJson = payload.config
-        ? this.mergeDataSourceConfig(currentConfig, payload.config)
-        : currentConfig;
+    if (payload.config) {
+      const currentConfig = entity.configJson as Record<string, unknown>;
+      this.assertLegacyPlaintextSecretsReplaced(currentConfig, payload.config);
+      const configJson = this.mergeDataSourceConfig(currentConfig, payload.config);
       const validatedConfig = this.validateDataSourceConfig(sourceType, configJson);
       storedConfig = await this.protectDataSourceConfig(validatedConfig, entity.sourceCode || entity.id);
+    } else if (payload.sourceType && payload.sourceType !== entity.sourceType) {
+      this.validateDataSourceConfig(sourceType, entity.configJson as Record<string, unknown>);
     }
     Object.assign(entity, {
       sourceName: payload.sourceName ?? entity.sourceName,
@@ -462,7 +584,30 @@ export class DataService implements OnModuleInit {
     }
     const srcType = this.normalizeSourceType(source.sourceType);
     if (this.isFileSourceType(srcType)) {
-      const sheets = this.getParsedSheetsFromConfig(config);
+      const fileName = this.displayFileName(config, source);
+      const filePath = this.optionalString(config.filePath);
+      const resolvedFilePath = this.resolveUploadedFilePath(filePath);
+      if (!resolvedFilePath) {
+        return {
+          success: false,
+          message: `Excel 源文件不存在，请重新上传：${fileName}`,
+          database: fileName,
+          tables: [],
+          tableCount: 0,
+        };
+      }
+      let sheets: ParsedFileSheet[];
+      try {
+        sheets = this.stripSheetRows(this.parseFileSheets(resolvedFilePath));
+      } catch (error) {
+        return {
+          success: false,
+          message: `Excel 文件解析失败：${this.safeErrorMessage(error)}`,
+          database: fileName,
+          tables: [],
+          tableCount: 0,
+        };
+      }
       if (sheets.length === 0) {
         return { success: false, message: "Excel 文件尚未解析到可用工作表", database: this.displayFileName(config, source), tables: [], tableCount: 0 };
       }
@@ -550,9 +695,17 @@ export class DataService implements OnModuleInit {
 
       // Step 1: Schema discovery + data ingestion
       if (this.isFileSourceType(srcType)) {
-        for (const dataset of datasets) {
+        const parsedSheets = this.loadExcelRowsForSource(config);
+        if (parsedSheets.length === 0) {
+          throw new BadRequestException("Excel 文件没有可用工作表或数据列");
+        }
+        const selectedSheets = this.selectFileSheets(parsedSheets, tableNames);
+        const syncDatasets = datasets.length > 0
+          ? datasets
+          : [await this.ensureFileDataset(source, this.stripSheetRows(selectedSheets))];
+        for (const dataset of syncDatasets) {
           try {
-            await this.refreshExcelDatasetContent(source, dataset, tableNames);
+            await this.refreshExcelDatasetContent(source, dataset, tableNames, parsedSheets);
             tableSync.successCount += 1;
           } catch (ingestErr: unknown) {
             const message = this.safeErrorMessage(ingestErr, config);
@@ -561,7 +714,7 @@ export class DataService implements OnModuleInit {
             this.logger.error("Excel sync failed for " + dataset.id + ": " + message);
           }
         }
-        savedTask.progressMessage = "Excel 同步完成，共刷新 " + datasets.length + " 个数据集";
+        savedTask.progressMessage = "Excel 同步完成，共刷新 " + syncDatasets.length + " 个数据集";
         await this.syncTaskRepository.save(savedTask);
       } else if (srcType === "postgresql") {
         const { host, port, database, user, password } = this.requireDatabaseConnectionConfig(srcType, config);
@@ -691,8 +844,8 @@ export class DataService implements OnModuleInit {
     } finally { await queryRunner.release(); }
   }
 
-  private async getMaxSortNo(datasetId: string): Promise<number> {
-    const fields = await this.datasetFieldRepository.find({ where: { datasetId }, order: { sortNo: "DESC" }, take: 1 });
+  private async getMaxSortNo(datasetId: string, repository: DatasetFieldRepository = this.datasetFieldRepository): Promise<number> {
+    const fields = await repository.find({ where: { datasetId }, order: { sortNo: "DESC" }, take: 1 } as any);
     return fields.length > 0 ? fields[0].sortNo : 0;
   }
 
@@ -1241,7 +1394,8 @@ const dataset = await this.getDataset(datasetId);
       const aggExprs = measures.map((m) => this.buildMeasureSelectSQL({ alias: m.alias || m.field, ...m }, colExpr));
 const selectCols = [...dimCols, ...aggExprs].join(", ");
       const groupBy = dimCols.join(", ");
-      const sql = `SELECT ${selectCols} FROM "${pgTable}" AS "t0"${whereClause} GROUP BY ${groupBy} ORDER BY ${groupBy}`;
+      const groupedLimit = Math.min(Math.max(Number(payload.limit) || 500, 1), 2000);
+      const sql = `SELECT ${selectCols} FROM "${pgTable}" AS "t0"${whereClause} GROUP BY ${groupBy} ORDER BY ${groupBy} LIMIT ${groupedLimit}`;
 const result = await client.query(sql, whereParams);
       const rows = await this.applyDatasetFieldPermissions(
         datasetId,
@@ -1522,16 +1676,24 @@ const result = await client.query(sql, whereParams);
   }
 
   private async ensureFileDataset(source: DataSourceEntity, sheets: ParsedFileSheet[]): Promise<DatasetEntity> {
+    const dataset = await this.ensureFileDatasetRecord(source);
+    await this.ensureFileDatasetFields(dataset, sheets);
+    return dataset;
+  }
+
+  private async ensureFileDatasetRecord(
+    source: DataSourceEntity,
+    repository: DatasetRepository = this.datasetRepository,
+  ): Promise<DatasetEntity> {
     const datasetCode = `${source.sourceCode}_dataset`;
-    let dataset = await this.datasetRepository.findOne({ where: { datasetCode } });
+    let dataset = await repository.findOne({ where: { datasetCode } } as any);
     if (!dataset) {
-      dataset = this.datasetRepository.create({ datasetCode, datasetName: source.sourceName, sourceId: source.id, description: `Auto-created from ${source.sourceName}`, status: DatasetStatus.ACTIVE, latestDataAt: new Date() });
-      dataset = await this.datasetRepository.save(dataset);
+      dataset = repository.create({ datasetCode, datasetName: source.sourceName, sourceId: source.id, description: `Auto-created from ${source.sourceName}`, status: DatasetStatus.ACTIVE, latestDataAt: new Date() });
+      dataset = await repository.save(dataset);
     } else {
       dataset.status = DatasetStatus.ACTIVE; dataset.latestDataAt = new Date();
-      dataset = await this.datasetRepository.save(dataset);
+      dataset = await repository.save(dataset);
     }
-    await this.ensureFileDatasetFields(dataset, sheets);
     return dataset;
   }
 
@@ -1554,13 +1716,17 @@ const result = await client.query(sql, whereParams);
     return this.datasetRepository.save(dataset);
   }
 
-  private async ensureFileDatasetFields(dataset: DatasetEntity, sheets: ParsedFileSheet[]) {
-    let sortNo = await this.getMaxSortNo(dataset.id);
+  private async ensureFileDatasetFields(
+    dataset: DatasetEntity,
+    sheets: ParsedFileSheet[],
+    repository: DatasetFieldRepository = this.datasetFieldRepository,
+  ) {
+    let sortNo = await this.getMaxSortNo(dataset.id, repository);
     for (const sheet of sheets) {
       for (const column of sheet.columns) {
         const fieldType = this.mapFileType(column.type);
         const isNumeric = ["INTEGER", "DECIMAL", "FLOAT"].includes(fieldType);
-        const exists = await this.datasetFieldRepository.findOne({ where: { datasetId: dataset.id, physicalFieldName: column.name, sourceTableName: sheet.sheetName } });
+        const exists = await repository.findOne({ where: { datasetId: dataset.id, physicalFieldName: column.name, sourceTableName: sheet.sheetName } } as any);
         if (exists) {
           if (exists.fieldType !== fieldType && ["DATE", "DATETIME", "TIMESTAMP"].includes(fieldType)) {
             exists.fieldType = fieldType;
@@ -1569,12 +1735,12 @@ const result = await client.query(sql, whereParams);
             exists.defaultAggType = null;
             exists.displayFormat = this.defaultDisplayFormat(fieldType);
             exists.numberFormat = this.defaultNumberFormat(fieldType);
-            await this.datasetFieldRepository.save(exists);
+            await repository.save(exists);
           }
           continue;
         }
-        const field = this.datasetFieldRepository.create({ datasetId: dataset.id, physicalFieldName: column.name, businessFieldCode: column.name, businessFieldName: column.name, fieldType, sourceTableName: sheet.sheetName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, displayFormat: this.defaultDisplayFormat(fieldType), numberFormat: this.defaultNumberFormat(fieldType), isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE });
-        await this.datasetFieldRepository.save(field);
+        const field = repository.create({ datasetId: dataset.id, physicalFieldName: column.name, businessFieldCode: column.name, businessFieldName: column.name, fieldType, sourceTableName: sheet.sheetName, isFilterable: true, isGroupable: !isNumeric, isAggregatable: isNumeric, defaultAggType: isNumeric ? "SUM" : null, displayFormat: this.defaultDisplayFormat(fieldType), numberFormat: this.defaultNumberFormat(fieldType), isHidden: false, sortNo: ++sortNo, status: CommonStatus.ACTIVE });
+        await repository.save(field);
       }
     }
   }
@@ -1711,13 +1877,16 @@ const result = await client.query(sql, whereParams);
     const parsedSheets: ParsedFileSheetWithRows[] = [];
     for (const sheetName of workbook.SheetNames) {
       const sheet = workbook.Sheets[sheetName];
-      const range = XLSX.utils.decode_range(sheet["!ref"] || "A1:A1");
-      const headerRow = Array.from({ length: range.e.c - range.s.c + 1 }, (_item, offset) => {
+      const sheetRef = sheet?.["!ref"];
+      if (!sheetRef) continue;
+      const range = XLSX.utils.decode_range(sheetRef);
+      const rawHeaderRow = Array.from({ length: range.e.c - range.s.c + 1 }, (_item, offset) => {
         const colIndex = range.s.c + offset;
         const cell = sheet[XLSX.utils.encode_cell({ r: range.s.r, c: colIndex })];
-        return String(this.readExcelCellValue(cell) || `column_${offset + 1}`).trim();
+        return this.readExcelCellValue(cell);
       });
-      if (headerRow.length === 0 || headerRow.every((name) => !name)) continue;
+      if (rawHeaderRow.every((value) => !this.requiredString(value))) continue;
+      const headerRow = rawHeaderRow.map((value, offset) => this.requiredString(value) || `column_${offset + 1}`);
       const dataRows: Record<string, unknown>[] = [];
       for (let rowIndex = range.s.r + 1; rowIndex <= range.e.r; rowIndex += 1) {
         const record: Record<string, unknown> = {};
@@ -1730,14 +1899,29 @@ const result = await client.query(sql, whereParams);
           dataRows.push(record);
         }
       }
-      const sampleRow = dataRows[0] ?? null;
       const columns = headerRow.map((colName: string) => {
-        const sampleVal = sampleRow ? sampleRow[colName] : null;
-        return { name: String(colName), type: this.inferFileFieldType(sampleVal, String(colName)), sampleValue: sampleVal };
+        const observedValues = dataRows
+          .map((row) => row[colName])
+          .filter((value) => value !== null && value !== undefined && value !== "");
+        const sampleVal = observedValues[0] ?? null;
+        const observedTypes = observedValues.map((value) => this.inferFileFieldType(value, String(colName)));
+        return {
+          name: String(colName),
+          type: this.mergeFileFieldTypes(observedTypes),
+          sampleValue: sampleVal,
+        };
       });
       parsedSheets.push({ sheetName, rowCount: dataRows.length, columns, rows: dataRows });
     }
     return parsedSheets;
+  }
+
+  private mergeFileFieldTypes(types: string[]): string {
+    const distinct = [...new Set(types)];
+    if (distinct.length === 0) return "unknown";
+    if (distinct.length === 1) return distinct[0];
+    if (distinct.every((type) => type === "integer" || type === "number")) return "number";
+    return "string";
   }
 
   private stripSheetRows(sheets: ParsedFileSheetWithRows[]): ParsedFileSheet[] {
@@ -1746,6 +1930,180 @@ const result = await client.query(sql, whereParams);
       rowCount: sheet.rowCount,
       columns: sheet.columns,
     }));
+  }
+
+  private selectFileSheets(
+    parsedSheets: ParsedFileSheetWithRows[],
+    tableNames?: string[],
+  ): ParsedFileSheetWithRows[] {
+    const requested = [...new Set((tableNames ?? []).map((name) => String(name || "").trim()).filter(Boolean))];
+    if (requested.length === 0) return parsedSheets;
+    const byName = new Map(parsedSheets.map((sheet) => [sheet.sheetName, sheet]));
+    const missing = requested.filter((name) => !byName.has(name));
+    if (missing.length > 0) {
+      throw new BadRequestException(`未找到所选工作表: ${missing.join(", ")}`);
+    }
+    return requested.map((name) => byName.get(name)!);
+  }
+
+  private assertCompatibleFileReplacement(
+    currentConfig: Record<string, unknown>,
+    parsedSheets: ParsedFileSheetWithRows[],
+  ): void {
+    const currentSheets = this.getParsedSheetsFromConfig(currentConfig);
+    if (currentSheets.length === 0) return;
+    const nextByName = new Map(parsedSheets.map((sheet) => [sheet.sheetName, sheet]));
+    for (const currentSheet of currentSheets) {
+      const nextSheet = nextByName.get(currentSheet.sheetName);
+      if (!nextSheet) {
+        throw new BadRequestException(`新文件删除工作表 ${currentSheet.sheetName}，请新建数据源处理不兼容结构`);
+      }
+      const nextColumns = new Map(nextSheet.columns.map((column) => [column.name, column]));
+      for (const currentColumn of currentSheet.columns ?? []) {
+        const nextColumn = nextColumns.get(currentColumn.name);
+        if (!nextColumn) {
+          throw new BadRequestException(`新文件删除字段 ${currentSheet.sheetName}.${currentColumn.name}，请新建数据源处理不兼容结构`);
+        }
+        const currentType = this.mapFileType(currentColumn.type);
+        const nextType = this.mapFileType(nextColumn.type);
+        if (currentType !== nextType) {
+          throw new BadRequestException(
+            `新文件字段类型变化 ${currentSheet.sheetName}.${currentColumn.name}: ${currentType} -> ${nextType}，请新建数据源处理不兼容结构`,
+          );
+        }
+      }
+    }
+  }
+
+  private resolveUnknownFileColumnTypes(
+    currentConfig: Record<string, unknown>,
+    parsedSheets: ParsedFileSheetWithRows[],
+  ): ParsedFileSheetWithRows[] {
+    const currentBySheet = new Map(
+      this.getParsedSheetsFromConfig(currentConfig).map((sheet) => [sheet.sheetName, sheet]),
+    );
+    return parsedSheets.map((sheet) => {
+      const currentColumns = new Map(
+        (currentBySheet.get(sheet.sheetName)?.columns ?? []).map((column) => [column.name, column]),
+      );
+      return {
+        ...sheet,
+        columns: sheet.columns.map((column) => {
+          if (column.type !== "unknown") return column;
+          const currentColumn = currentColumns.get(column.name);
+          return currentColumn ? { ...column, type: currentColumn.type } : column;
+        }),
+      };
+    });
+  }
+
+  private fileSourceConfig(
+    payload: { filePath: string; fileName: string; fileSize: number },
+    sheets: ParsedFileSheet[],
+  ): Record<string, unknown> {
+    return {
+      filePath: payload.filePath,
+      fileName: this.repairMojibake(payload.fileName),
+      fileSize: payload.fileSize,
+      sheets: sheets.map((sheet) => ({
+        sheetName: sheet.sheetName,
+        rowCount: sheet.rowCount,
+        columns: sheet.columns,
+      })),
+      parseStatus: "success",
+      parseMessage: `Parsed ${sheets.length} sheets`,
+    };
+  }
+
+  private async stageExcelDatasets(
+    datasets: DatasetEntity[],
+    sheets: ParsedFileSheetWithRows[],
+  ): Promise<StagedIngestion[]> {
+    const staged: StagedIngestion[] = [];
+    try {
+      for (const dataset of datasets) {
+        for (const sheet of sheets) {
+          const columns = sheet.columns.map((column) => ({ name: column.name, type: column.type }));
+          staged.push(await this.ingestion.ingestRows(dataset.id, sheet.sheetName, columns, sheet.rows));
+        }
+      }
+      return staged;
+    } catch (error) {
+      await this.discardStagedIngestions(staged);
+      throw error;
+    }
+  }
+
+  private async discardStagedIngestions(staged: StagedIngestion[]): Promise<void> {
+    await Promise.all(staged.map(async (item) => {
+      try {
+        await this.ingestion.discardStaging(item);
+      } catch {
+        // Preserve the primary staging or transaction failure.
+      }
+    }));
+  }
+
+  private async commitExcelReplacement(
+    source: DataSourceEntity,
+    datasets: DatasetEntity[],
+    parsedSheets: ParsedFileSheetWithRows[],
+  ): Promise<DataSourceEntity> {
+    if (!this.dataSource || !this.dashboardRevisionService) {
+      throw new ServiceUnavailableException("Excel 原子替换依赖不可用");
+    }
+    const queryRunner = this.dataSource.createQueryRunner();
+    let staged: StagedIngestion[] = [];
+    await queryRunner.connect();
+    try {
+      await queryRunner.startTransaction();
+      const sourceRepository = queryRunner.manager.getRepository(DataSourceEntity);
+      const datasetRepository = queryRunner.manager.getRepository(DatasetEntity);
+      const fieldRepository = queryRunner.manager.getRepository(DatasetFieldEntity);
+      const transactionDatasets = datasets.length > 0
+        ? datasets
+        : [await this.ensureFileDatasetRecord(source, datasetRepository)];
+      staged = await this.stageExcelDatasets(transactionDatasets, parsedSheets);
+      for (const prepared of staged) await this.ingestion.swapStaging(prepared, queryRunner);
+      const savedSource = await sourceRepository.save(source);
+      const sheets = this.stripSheetRows(parsedSheets);
+      const changedTables = sheets.map((sheet) => sheet.sheetName);
+      for (const dataset of transactionDatasets) {
+        await this.ensureFileDatasetFields(dataset, sheets, fieldRepository);
+        dataset.status = DatasetStatus.ACTIVE;
+        dataset.latestDataAt = new Date();
+        await datasetRepository.save(dataset);
+        await this.dashboardRevisionService.commitDataRevision(dataset.id, changedTables, queryRunner.manager);
+      }
+      await queryRunner.commitTransaction();
+      return savedSource;
+    } catch (error) {
+      if (queryRunner.isTransactionActive) await queryRunner.rollbackTransaction();
+      await this.discardStagedIngestions(staged);
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  private removeManagedUploadedFile(filePath: unknown, replacementPath?: string): void {
+    const candidate = this.resolveUploadedFilePath(this.optionalString(filePath));
+    if (!candidate || (replacementPath && path.resolve(candidate) === path.resolve(replacementPath))) return;
+    const roots = [
+      path.resolve(process.cwd(), "uploads", "data-sources"),
+      path.resolve(process.cwd(), "apps", "backend", "uploads", "data-sources"),
+      path.resolve(__dirname, "..", "..", "..", "..", "uploads", "data-sources"),
+    ];
+    const managed = roots.some((root) => {
+      const relative = path.relative(root, candidate);
+      return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+    });
+    if (!managed) return;
+    try {
+      fs.rmSync(candidate, { force: true });
+    } catch (error) {
+      this.logger.warn(`清理数据源上传文件失败: ${this.safeErrorMessage(error)}`);
+    }
   }
 
   private validateUploadedFile(filePath: string, fileName: string) {
@@ -1789,7 +2147,6 @@ const result = await client.query(sql, whereParams);
     parsedSheets?: ParsedFileSheetWithRows[],
   ) {
     const config = source.configJson as Record<string, unknown>;
-    const selected = new Set((tableNames ?? []).filter(Boolean));
     const parsed = parsedSheets ?? this.loadExcelRowsForSource(config);
     const parsedConfigSheets = this.stripSheetRows(parsed);
     config.sheets = parsedConfigSheets.map((s) => ({ sheetName: s.sheetName, rowCount: s.rowCount, columns: s.columns }));
@@ -1797,11 +2154,7 @@ const result = await client.query(sql, whereParams);
     config.parseMessage = parsedConfigSheets.length > 0 ? "Parsed " + parsedConfigSheets.length + " sheets" : "Failed to parse";
     source.configJson = config;
     await this.dataSourceRepository.save(source);
-    const sheetsToSync = selected.size > 0 ? parsed.filter((sheet) => selected.has(sheet.sheetName)) : parsed;
-    if (sheetsToSync.length === 0) {
-      await this.ensureFileDatasetFields(dataset, this.getParsedSheetsFromConfig(config));
-      return;
-    }
+    const sheetsToSync = this.selectFileSheets(parsed, tableNames);
     await this.ensureFileDatasetFields(dataset, this.stripSheetRows(sheetsToSync));
     for (const sheet of sheetsToSync) {
       const columnsForIngestion = sheet.columns.map((column) => ({ name: column.name, type: column.type }));
@@ -1816,7 +2169,9 @@ const result = await client.query(sql, whereParams);
   private loadExcelRowsForSource(config: Record<string, unknown>): ParsedFileSheetWithRows[] {
     const filePath = config.filePath as string | undefined;
     const resolvedFilePath = this.resolveUploadedFilePath(filePath);
-    if (resolvedFilePath) return this.parseFileSheets(resolvedFilePath);
+    if (resolvedFilePath) {
+      return this.resolveUnknownFileColumnTypes(config, this.parseFileSheets(resolvedFilePath));
+    }
     const fileName = typeof config.fileName === "string" && config.fileName.trim() ? config.fileName : "Excel file";
     throw new BadRequestException(`Excel source file not found: ${fileName}`);
   }

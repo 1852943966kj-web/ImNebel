@@ -24,6 +24,16 @@ assert.equal(
   'function',
   'adaptive reading layout resolver must be exported',
 );
+assert.equal(
+  typeof presentation.resolveAdaptiveDashboardItemWidth,
+  'function',
+  'adaptive reading item width resolver must be exported',
+);
+assert.equal(
+  presentation.resolveAdaptiveDashboardItemWidth({ columns: 12, gap: 16, pagePadding: 24 }, { columnSpan: 6 }, 1265),
+  600.5,
+  '运行时容器宽度必须等于共享网格在真实阅读视口中的单元宽度',
+);
 
 function adaptiveInput(width) {
   return {

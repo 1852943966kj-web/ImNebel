@@ -1,4 +1,12 @@
+import {
+  normalizeDashboardFilterOptionSource,
+  type DashboardFilterFieldOptionSource as SchemaDashboardFilterFieldOptionSource,
+  type DashboardFilterOption as SchemaDashboardFilterOption,
+  type DashboardFilterOptionSource as SchemaDashboardFilterOptionSource,
+  type DashboardFilterStaticOptionSource as SchemaDashboardFilterStaticOptionSource,
+} from '@sanqingqi/schemas';
 import { buildInteractionLinkageRelations } from './dashboardInteractions';
+import { normalizeDashboardDateRangeValue } from './dashboardFilterControlValue';
 import {
   compactString,
   componentHasField,
@@ -22,6 +30,11 @@ export type DashboardFilterTargetMapping = {
   status?: 'ok' | 'missing';
 };
 
+export type DashboardFilterOption = SchemaDashboardFilterOption;
+export type DashboardFilterFieldOptionSource = SchemaDashboardFilterFieldOptionSource;
+export type DashboardFilterStaticOptionSource = SchemaDashboardFilterStaticOptionSource;
+export type DashboardFilterOptionSource = SchemaDashboardFilterOptionSource;
+
 export type DashboardSourceFieldLike = {
   code?: string | null;
   value?: string | null;
@@ -34,11 +47,13 @@ export type DashboardSourceFieldLike = {
 };
 
 export type DashboardChartSourceScope = {
-  kind: 'single' | 'multiple' | 'unknown';
+  kind: 'single' | 'multiple' | 'analysisInput' | 'unknown';
   sourceType?: 'analysis' | 'dataset';
   sourceId?: string;
   sourceTableName?: string;
   sourceTableNames: string[];
+  inputNodeId?: string;
+  outputFields?: string[];
   key: string;
   unresolvedFields?: string[];
 };
@@ -99,12 +114,22 @@ export type DashboardFieldMappingValidation = {
 
 export type DashboardFilterConfigLike = {
   filterType?: 'dateRange' | 'select' | 'input' | 'checkbox';
+  title?: string;
+  defaultValue?: unknown;
   field?: string;
+  datasetId?: string;
+  analysisTableId?: string;
+  sourceType?: 'analysis' | 'dataset';
+  sourceId?: string;
+  sourceTableName?: string;
+  analysisStepId?: string;
+  inputNodeId?: string;
+  options?: Array<{ label?: unknown; value?: unknown } | null | undefined>;
+  optionSource?: DashboardFilterOptionSource;
   contextKey?: string;
   fieldMapping?: Record<string, string>;
   linkageTargets?: string[];
   targetMappings?: DashboardFilterTargetMapping[];
-  [key: string]: unknown;
 };
 
 export type DashboardComponentLike = {
@@ -112,15 +137,14 @@ export type DashboardComponentLike = {
   componentCode?: string;
   componentType?: string;
   innerType?: string;
+  label?: string;
   pageId?: string;
   filterConfig?: DashboardFilterConfigLike;
   viewConfig?: {
     analysisTableId?: string | null;
     datasetId?: string | null;
     sourceTableName?: string | null;
-    [key: string]: unknown;
   };
-  [key: string]: unknown;
 };
 
 export type DashboardFilterCondition = {
@@ -182,6 +206,12 @@ function sourceScopeKey(source: Pick<DashboardFilterTargetMapping, 'sourceType' 
     : '';
 }
 
+function analysisInputScopeKey(source: Pick<DashboardFilterTargetMapping, 'sourceType' | 'sourceId'>, inputNodeId: string): string {
+  return source.sourceType === 'analysis' && source.sourceId && inputNodeId
+    ? `analysis:${source.sourceId}:input:${inputNodeId}`
+    : '';
+}
+
 function sourceScopeBase(component: DashboardComponentLike): Pick<DashboardFilterTargetMapping, 'sourceType' | 'sourceId' | 'sourceTableName'> {
   return targetSource(component);
 }
@@ -202,6 +232,220 @@ function parseFlowConfig(flowConfig: unknown): any {
 function flowNodes(flowConfig: unknown): any[] {
   const parsed = parseFlowConfig(flowConfig);
   return Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+}
+
+function nodeType(node: any): string {
+  return compactString(node?.nodeType) || compactString(node?.stepType) || compactString(node?.type);
+}
+
+function nodeConfig(node: any): Record<string, unknown> {
+  return node?.config && typeof node.config === 'object' && !Array.isArray(node.config) ? node.config : {};
+}
+
+function flowNodeMaps(flowConfig: unknown): { byNodeId: Map<string, any>; byOutputId: Map<string, any> } {
+  const byNodeId = new Map<string, any>();
+  const byOutputId = new Map<string, any>();
+  for (const node of flowNodes(flowConfig)) {
+    const nodeId = compactString(node?.nodeId) || compactString(node?.stepId) || compactString(node?.id);
+    const cfg = nodeConfig(node);
+    const outputNodeId = compactString(node?.outputNodeId) || compactString((cfg as any).outputNodeId) || nodeId;
+    if (nodeId) byNodeId.set(nodeId, node);
+    if (outputNodeId) byOutputId.set(outputNodeId, node);
+  }
+  return { byNodeId, byOutputId };
+}
+
+function flowNodeForInput(flowConfig: unknown, inputNodeId: string): any | undefined {
+  const maps = flowNodeMaps(flowConfig);
+  const id = compactString(inputNodeId);
+  return id ? maps.byOutputId.get(id) || maps.byNodeId.get(id) : undefined;
+}
+
+function flowFieldName(value: unknown): string {
+  if (typeof value === 'string') return compactString(value);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const source = value as Record<string, unknown>;
+  return compactString(source.alias)
+    || compactString(source.name)
+    || compactString(source.outputName)
+    || compactString(source.field)
+    || compactString(source.code);
+}
+
+function flowFieldList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map(flowFieldName).filter(Boolean))];
+}
+
+function appendFlowFields(fields: string[], additions: string[]): string[] {
+  return [...new Set([...fields, ...additions.filter(Boolean)])];
+}
+
+function flowSelectedAliases(items: unknown, aliases?: unknown): string[] {
+  const aliasMap = aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? aliases as Record<string, unknown> : {};
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => {
+    if (typeof item === 'string') return compactString(aliasMap[item]) || item;
+    return flowFieldName(item);
+  }).filter(Boolean);
+}
+
+function groupFlowOutputFields(config: Record<string, unknown>): string[] {
+  return appendFlowFields(
+    flowFieldList(config.groupFields),
+    flowFieldList(config.aggregations),
+  );
+}
+
+function sourceFlowFields(node: any): string[] {
+  const cfg = nodeConfig(node);
+  return appendFlowFields(
+    appendFlowFields(flowFieldList(cfg.outputFields), flowFieldList(cfg.fields)),
+    appendFlowFields(flowFieldList(cfg.visibleFields), appendFlowFields(flowFieldList(cfg.tableFields), flowFieldList(cfg.columns))),
+  );
+}
+
+function projectFlowFieldsForInput(flowConfig: unknown, inputNodeId: string): string[] {
+  const maps = flowNodeMaps(flowConfig);
+  const memo = new Map<string, string[]>();
+  const visiting = new Set<string>();
+  const outputForInput = (id: string): string[] => {
+    const key = compactString(id);
+    if (!key) return [];
+    const node = maps.byOutputId.get(key) || maps.byNodeId.get(key);
+    return node ? outputForNode(node) : [];
+  };
+  const outputForNode = (node: any): string[] => {
+    const cfg = nodeConfig(node);
+    const id = compactString(node?.nodeId) || compactString(node?.stepId) || compactString(node?.id) || compactString(node?.outputNodeId);
+    if (id && memo.has(id)) return memo.get(id)!;
+    if (id && visiting.has(id)) return [];
+    if (id) visiting.add(id);
+
+    const inputFields = outputForInput(compactString(node?.inputNodeId) || compactString((cfg as any).inputNodeId));
+    let outputFields = inputFields;
+    const type = nodeType(node);
+    if (type === 'source') {
+      const direct = sourceFlowFields(node);
+      outputFields = direct.length ? direct : [];
+    } else if (type === 'computedField') {
+      outputFields = appendFlowFields(inputFields, [
+        compactString((cfg as any).fieldName)
+        || compactString((cfg as any).name)
+        || compactString((cfg as any).outputName),
+      ]);
+    } else if (type === 'fieldSetting') {
+      const visible = flowFieldList((cfg as any).visibleFields);
+      outputFields = visible.length ? visible : inputFields;
+    } else if (type === 'dataMerge') {
+      const relations = Array.isArray((cfg as any).relations) ? (cfg as any).relations : [cfg];
+      let mergedFields = inputFields;
+      for (const relation of relations) {
+        const rel = relation && typeof relation === 'object' && !Array.isArray(relation) ? relation as Record<string, unknown> : {};
+        const aliases = flowSelectedAliases(Array.isArray(rel.selectedFields) ? rel.selectedFields : rel.fields, rel.fieldAliases);
+        const rightFields = outputForInput(compactString(rel.rightInputNodeId));
+        if (String(rel.mergeMode || (cfg as any).mergeMode || '').toLowerCase() === 'updown' && aliases.length) {
+          mergedFields = aliases;
+        } else {
+          mergedFields = appendFlowFields(mergedFields, aliases.length ? aliases : rightFields);
+        }
+      }
+      outputFields = mergedFields;
+    } else if (type === 'groupBy') {
+      const grouped = groupFlowOutputFields(cfg);
+      outputFields = grouped.length ? grouped : inputFields;
+    } else if (type === 'chart') {
+      outputFields = inputFields;
+    }
+
+    if (id) {
+      visiting.delete(id);
+      memo.set(id, outputFields);
+    }
+    return outputFields;
+  };
+  return outputForInput(inputNodeId);
+}
+
+function resolveFlowAnalysisInputScope(
+  source: Pick<DashboardFilterTargetMapping, 'sourceType' | 'sourceId'>,
+  flowConfig: unknown,
+  inputNodeId: string,
+): DashboardChartSourceScope | null {
+  const normalizedInputNodeId = compactString(inputNodeId);
+  if (source.sourceType !== 'analysis' || !source.sourceId || !normalizedInputNodeId) return null;
+
+  const maps = flowNodeMaps(flowConfig);
+  const start = maps.byOutputId.get(normalizedInputNodeId) || maps.byNodeId.get(normalizedInputNodeId);
+  if (!start) {
+    return {
+      kind: 'analysisInput',
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
+      inputNodeId: normalizedInputNodeId,
+      sourceTableNames: [],
+      key: analysisInputScopeKey(source, normalizedInputNodeId),
+    };
+  }
+
+  const sourceTables = new Set<string>();
+  let requiresAnalysisInputScope = false;
+  const seen = new Set<string>();
+  const visitInput = (id: string) => {
+    const inputId = compactString(id);
+    if (!inputId) return;
+    const node = maps.byOutputId.get(inputId) || maps.byNodeId.get(inputId);
+    if (node) visitNode(node);
+  };
+  const visitNode = (node: any) => {
+    const id = compactString(node?.nodeId) || compactString(node?.stepId) || compactString(node?.id) || compactString(node?.outputNodeId);
+    if (id && seen.has(id)) return;
+    if (id) seen.add(id);
+    const cfg = nodeConfig(node);
+    const type = nodeType(node);
+    if (type === 'source') {
+      const table = compactString((cfg as any).tableName) || compactString((node as any).tableName);
+      if (table) sourceTables.add(table);
+      return;
+    }
+    if (['dataMerge', 'groupBy', 'timeCompare'].includes(type)) {
+      requiresAnalysisInputScope = true;
+    } else if (!['computedField', 'fieldSetting', 'filter', 'chart'].includes(type)) {
+      requiresAnalysisInputScope = true;
+    }
+    visitInput(compactString(node?.inputNodeId) || compactString((cfg as any).inputNodeId));
+    if (type === 'dataMerge') {
+      const relations = Array.isArray((cfg as any).relations) ? (cfg as any).relations : [cfg];
+      for (const relation of relations) {
+        const rel = relation && typeof relation === 'object' && !Array.isArray(relation) ? relation as Record<string, unknown> : {};
+        visitInput(compactString(rel.rightInputNodeId));
+      }
+    }
+  };
+
+  visitNode(start);
+  if (!requiresAnalysisInputScope && sourceTables.size === 1) {
+    const sourceTableName = [...sourceTables][0];
+    return {
+      kind: 'single',
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
+      sourceTableName,
+      sourceTableNames: [sourceTableName],
+      key: sourceScopeKey(source, sourceTableName),
+    };
+  }
+
+  const outputFields = projectFlowFieldsForInput(flowConfig, normalizedInputNodeId);
+  return {
+    kind: 'analysisInput',
+    sourceType: source.sourceType,
+    sourceId: source.sourceId,
+    inputNodeId: normalizedInputNodeId,
+    sourceTableNames: [],
+    ...(outputFields.length > 0 ? { outputFields } : {}),
+    key: analysisInputScopeKey(source, normalizedInputNodeId),
+  };
 }
 
 function viewConfigInputNodeId(component: DashboardComponentLike): string {
@@ -261,6 +505,10 @@ export function resolveChartSourceScope(
   context: DashboardChartSourceContext = {},
 ): DashboardChartSourceScope {
   const source = sourceScopeBase(component);
+  const flowInputNodeId = resolvedComponentInputNodeId(component, context.flowConfig);
+  const analysisInputScope = resolveFlowAnalysisInputScope(source, context.flowConfig, flowInputNodeId);
+  if (analysisInputScope) return analysisInputScope;
+
   const explicitTable = compactString(source.sourceTableName);
   if (explicitTable) {
     return {
@@ -273,7 +521,7 @@ export function resolveChartSourceScope(
     };
   }
 
-  const flowTable = resolveFlowSourceTableName(context.flowConfig, resolvedComponentInputNodeId(component, context.flowConfig));
+  const flowTable = resolveFlowSourceTableName(context.flowConfig, flowInputNodeId);
   if (flowTable) {
     return {
       kind: 'single',
@@ -353,6 +601,10 @@ export function filterFieldsForChartSource<T extends DashboardSourceFieldLike>(
   context: DashboardChartSourceContext = {},
 ): T[] {
   const scope = resolveChartSourceScope(component, sourceFields, context);
+  if (scope.kind === 'analysisInput') {
+    const allowed = new Set((scope.outputFields || []).map(compactString).filter(Boolean));
+    return allowed.size > 0 ? sourceFields.filter((field) => allowed.has(fieldCode(field))) : sourceFields;
+  }
   if (scope.kind === 'single' && scope.sourceTableName) {
     return sourceFields.filter((field) => fieldSourceTable(field) === scope.sourceTableName);
   }
@@ -516,10 +768,24 @@ function findComponentById(components: DashboardComponentLike[], id: string): Da
   return components.find((component) => sameComponent(component, id));
 }
 
+export function hasCanonicalFilterTargetMappings(config: DashboardFilterConfigLike): boolean {
+  return Object.prototype.hasOwnProperty.call(config, 'targetMappings');
+}
+
 function configuredTargetIds(config: DashboardFilterConfigLike): string[] {
-  return Array.isArray(config.linkageTargets)
-    ? config.linkageTargets.map(compactString).filter(Boolean)
-    : [];
+  const ids = new Set<string>();
+  if (hasCanonicalFilterTargetMappings(config)) {
+    if (!Array.isArray(config.targetMappings)) return [];
+    config.targetMappings
+      .map((mapping) => compactString(mapping.componentId))
+      .filter(Boolean)
+      .forEach((id) => ids.add(id));
+    return [...ids];
+  }
+  if (Array.isArray(config.linkageTargets)) {
+    config.linkageTargets.map(compactString).filter(Boolean).forEach((id) => ids.add(id));
+  }
+  return [...ids];
 }
 
 function targetComponentsForConfig(
@@ -529,6 +795,7 @@ function targetComponentsForConfig(
 ): DashboardComponentLike[] {
   const charts = components.filter((component) => isTargetComponent(component) && isOnPage(component, currentPageId));
   const targetIds = configuredTargetIds(config);
+  if (hasCanonicalFilterTargetMappings(config) && targetIds.length === 0) return [];
   if (targetIds.length === 0) return charts;
   return charts.filter((chart) => componentKeys(chart).some((key) => targetIds.includes(key)));
 }
@@ -543,18 +810,6 @@ function fieldFromLegacyMapping(
     if (mapped) return mapped;
   }
   return compactString(config.field);
-}
-
-function fieldFromLegacyFieldMapping(
-  config: DashboardFilterConfigLike,
-  target: DashboardComponentLike,
-): string {
-  const legacy = config.fieldMapping || {};
-  for (const key of componentKeys(target)) {
-    const mapped = compactString(legacy[key]);
-    if (mapped) return mapped;
-  }
-  return '';
 }
 
 function findMappingForTarget(
@@ -580,28 +835,52 @@ function normalizeDateValue(value: unknown): unknown {
   return value;
 }
 
-function normalizeFilterValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizeDateValue);
-  return normalizeDateValue(value);
+function isValidNormalizedDateValue(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+}
+
+function normalizeFilterValue(value: unknown, config: DashboardFilterConfigLike): unknown {
+  if (config.filterType === 'dateRange') {
+    const range = normalizeDashboardDateRangeValue(value);
+    if (!range) return undefined;
+    const normalizedRange = range.map(normalizeDateValue);
+    return normalizedRange.every(isValidNormalizedDateValue) ? normalizedRange : undefined;
+  }
+  const normalized = Array.isArray(value) ? value.map(normalizeDateValue) : normalizeDateValue(value);
+  if (config.filterType === 'checkbox') return Array.isArray(normalized) ? normalized : [normalized];
+  return normalized;
 }
 
 function hasFilterValue(value: unknown): boolean {
-  if (value === undefined || value === null || value === '') return false;
-  if (Array.isArray(value)) return value.some((item) => item !== undefined && item !== null && item !== '');
+  if (value === undefined) return false;
+  if (value === null) return true;
+  if (typeof value === 'string') return value.trim() !== '';
+  if (Array.isArray(value)) return value.some(hasFilterValue);
   return true;
 }
 
 function operatorForFilter(config: DashboardFilterConfigLike): string {
   if (config.filterType === 'dateRange') return 'between';
   if (config.filterType === 'input') return 'contains';
+  if (config.filterType === 'checkbox') return 'in';
   return 'eq';
 }
 
+export function normalizeFilterOptionSource(
+  config: DashboardFilterConfigLike = {},
+): DashboardFilterOptionSource {
+  return normalizeDashboardFilterOptionSource(config as Record<string, unknown>);
+}
+
 function resolveMappedField(config: DashboardFilterConfigLike, target: DashboardComponentLike): string {
-  if (Array.isArray(config.targetMappings) && config.targetMappings.length > 0) {
+  if (hasCanonicalFilterTargetMappings(config)) {
     const mapping = findMappingForTarget(config.targetMappings, target);
-    const mappedField = mapping?.status === 'missing' ? '' : compactString(mapping?.field);
-    return mappedField || fieldFromLegacyFieldMapping(config, target);
+    return mapping?.status === 'missing' ? '' : compactString(mapping?.field);
   }
   return fieldFromLegacyMapping(config, target);
 }
@@ -611,6 +890,7 @@ export function normalizeFilterConfig(
   components: DashboardComponentLike[] = [],
   currentPageId?: string,
 ): DashboardFilterConfigLike {
+  const hasCanonicalMappings = hasCanonicalFilterTargetMappings(config);
   const targets = targetComponentsForConfig(config, components, currentPageId);
   const targetIds = configuredTargetIds(config);
   const existingMappings = Array.isArray(config.targetMappings) ? config.targetMappings : [];
@@ -626,7 +906,9 @@ export function normalizeFilterConfig(
     const sourceTableName = compactString(source.sourceTableName) || compactString(oldMapping?.sourceTableName);
     nextMappings.push({
       componentId,
-      field: compactString(oldMapping?.field) || fieldFromLegacyMapping(config, target),
+      field: hasCanonicalMappings
+        ? compactString(oldMapping?.field)
+        : compactString(oldMapping?.field) || fieldFromLegacyMapping(config, target),
       ...source,
       ...(sourceTableName ? { sourceTableName } : {}),
       status: 'ok',
@@ -645,13 +927,16 @@ export function normalizeFilterConfig(
     const oldMapping = existingMappings.find((mapping) => compactString(mapping.componentId) === missingId);
     nextMappings.push({
       componentId: missingId,
-      field: compactString(oldMapping?.field) || compactString(config.fieldMapping?.[missingId]),
+      field: hasCanonicalMappings
+        ? compactString(oldMapping?.field)
+        : compactString(oldMapping?.field) || compactString(config.fieldMapping?.[missingId]),
       status: 'missing',
     });
   }
 
   return {
     ...config,
+    optionSource: normalizeFilterOptionSource(config),
     targetMappings: nextMappings,
   };
 }
@@ -683,8 +968,8 @@ export function buildDashboardFilterPayload(
   for (const filter of filterComponents.filter(isFilterComponent).filter((component) => isOnPage(component, currentPageId))) {
     const config = filter.filterConfig || {};
     const rawValue = filterValues[dashboardFilterValueKey(filter)];
-    if (!hasFilterValue(rawValue)) continue;
-    const value = normalizeFilterValue(rawValue);
+    const value = normalizeFilterValue(rawValue, config);
+    if (!hasFilterValue(value)) continue;
     const operator = operatorForFilter(config);
 
     for (const target of resolveFilterTargets(filter, availableCharts, currentPageId)) {

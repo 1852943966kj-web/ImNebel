@@ -57,6 +57,22 @@ function solveLayout(layout, itemCount = 3) {
   return solveMetricCardLayout({ layout, itemCount, metrics: desktopMetrics, spacing: 12 });
 }
 
+function typographyLayout(itemRects, resolvedMode = 'default-grid') {
+  const width = Math.max(0, ...itemRects.map((rect) => rect.x + rect.width));
+  const height = Math.max(0, ...itemRects.map((rect) => rect.y + rect.height));
+  return {
+    requestedLayout: 'default-flow',
+    resolvedMode,
+    columns: 1,
+    rows: itemRects.length,
+    compact: false,
+    itemRects,
+    minVisualSize: { width, height },
+    overflow: 'none',
+    contentVisualHeight: height,
+  };
+}
+
 test('编辑器指标卡消费 ChartDataResult 且不把缺失 ratio 静默变为 0', () => {
   assert.match(metricCardComponentSource, /ChartDataResult/);
   assert.match(metricCardComponentSource, /numeratorField[\s\S]*denominatorField/);
@@ -66,21 +82,44 @@ test('编辑器指标卡消费 ChartDataResult 且不把缺失 ratio 静默变�
 test('typography uses per-item fit and token unit ratio without truncation flags', () => {
   const result = solveMetricTypography({
     metrics: { logicalSize: { width: 360, height: 184 }, visualSize: { width: 360, height: 184 }, renderScale: 1, dpr: 1 },
-    itemRects: [{ x: 0, y: 0, width: 360, height: 184 }],
+    layout: typographyLayout([{ x: 0, y: 0, width: 360, height: 184 }]),
     items: [{ label: '销售额', fullText: '￥123.5万元含税', unit: '万元' }],
     unitRatio: 0.44,
     measureText: ({ text, size }) => text.length * size * 0.55,
   });
   assert.equal(result.length, 1);
+  assert.equal(result[0].titleFontSize, 12, '指标标题必须消费 normal 语义说明字号');
+  assert.equal(result[0].labelFontSize, 12, '行式指标标签不得从值字号推导出另一套层级');
+  assert.equal(result[0].statusFontSize, 12, '指标状态必须消费 normal 语义说明字号');
   assert.equal(result[0].unitFontSize, result[0].valueFontSize * 0.44);
   assert.equal(result[0].contentOverflow, false);
   assert.equal('truncate' in result[0], false);
 });
 
+test('指标卡三个桌面尺寸只让主值自适应，说明文字遵守共享语义层级', () => {
+  for (const [size, expectedCaption] of [
+    [{ width: 200, height: 150 }, 11],
+    [{ width: 360, height: 240 }, 12],
+    [{ width: 720, height: 360 }, 12],
+  ]) {
+    const result = solveMetricTypography({
+      metrics: { logicalSize: size, visualSize: size, renderScale: 1, dpr: 1 },
+      layout: typographyLayout([{ x: 0, y: 0, width: size.width, height: size.height }]),
+      items: [{ label: '销售额', fullText: '￥123.5万元', unit: '万元', status: '↑' }],
+      unitRatio: 0.44,
+      measureText: ({ text, size: fontSize }) => text.length * fontSize * 0.55,
+    });
+    assert.equal(result[0].titleFontSize, expectedCaption);
+    assert.equal(result[0].labelFontSize, expectedCaption);
+    assert.equal(result[0].statusFontSize, expectedCaption);
+    assert.equal(result[0].valueFontSize >= result[0].titleFontSize, true);
+  }
+});
+
 test('短行指标字号必须连同紧凑内边距完整落在可用高度内', () => {
   const result = solveMetricTypography({
     metrics: { logicalSize: { width: 250, height: 48 }, visualSize: { width: 250, height: 48 }, renderScale: 1, dpr: 1 },
-    itemRects: [{ x: 0, y: 0, width: 250, height: 48 }],
+    layout: typographyLayout([{ x: 0, y: 0, width: 250, height: 48 }]),
     items: [{ label: '销售数量求和', fullText: '2,109' }],
     unitRatio: 0.44,
     measureText: ({ text, size }) => text.length * size * 0.55,
@@ -88,19 +127,20 @@ test('短行指标字号必须连同紧凑内边距完整落在可用高度内',
   assert.ok(result[0].valueLineHeight + 8 <= 48);
 });
 
-test('layout solver returns min size and vertical overflow instead of shrinking below contract', () => {
+test('layout solver fits below-min cards without creating a vertical scroll owner', () => {
   const small = solveMetricCardLayout({
     layout: 'equal-strip', itemCount: 8,
     metrics: { logicalSize: { width: 180, height: 128 }, visualSize: { width: 180, height: 128 }, renderScale: 1, dpr: 1 },
     spacing: 12,
   });
-  assert.equal(small.resolvedMode, 'stacked-overflow');
-  assert.equal(small.overflow, 'vertical');
+  assert.equal(small.resolvedMode, 'stacked-fit');
+  assert.equal(small.overflow, 'none');
   assert.deepEqual(small.minVisualSize, { width: 464, height: 184 });
-  assert.ok(small.contentVisualHeight >= 184);
+  assert.ok(small.contentVisualHeight <= 128);
   for (let index = 0; index < small.itemRects.length; index += 1) {
     const rect = small.itemRects[index];
-    assert.ok(rect.width >= 104 && rect.height >= 76);
+    assert.ok(rect.width <= 180 && rect.height > 0);
+    assert.ok(rect.y >= 0 && rect.y + rect.height <= 128);
     for (let other = index + 1; other < small.itemRects.length; other += 1) {
       const candidate = small.itemRects[other];
       const overlaps = rect.x < candidate.x + candidate.width && rect.x + rect.width > candidate.x
@@ -108,6 +148,36 @@ test('layout solver returns min size and vertical overflow instead of shrinking 
       assert.equal(overlaps, false);
     }
   }
+});
+
+test('极小 stacked-fit 指标卡字号和行高必须落在每个可见行内', () => {
+  const layout = solveMetricCardLayout({
+    layout: 'equal-strip',
+    itemCount: 3,
+    metrics: { logicalSize: { width: 100, height: 30 }, visualSize: { width: 100, height: 30 }, renderScale: 1, dpr: 1 },
+    spacing: 12,
+  });
+  assert.equal(layout.resolvedMode, 'stacked-fit');
+  const typography = solveMetricTypography({
+    metrics: { logicalSize: { width: 100, height: 30 }, visualSize: { width: 100, height: 30 }, renderScale: 1, dpr: 1 },
+    layout,
+    items: [
+      { label: '实际销售额', fullText: '￥17,226.36万', unit: '万', status: '↑' },
+      { label: '人员费比_含短视频', fullText: '26.69%达标', unit: '%', status: '↓' },
+      { label: '人员费比_不含短视频', fullText: '24.94%', unit: '%', status: '—' },
+    ],
+    unitRatio: 0.44,
+    measureText: ({ text, size }) => text.length * size * 0.55,
+  });
+  typography.forEach((item, index) => {
+    const rect = layout.itemRects[index];
+    assert.ok(item.titleLineHeight <= rect.height, `title line ${index} must fit row`);
+    assert.ok(item.valueLineHeight <= rect.height, `value line ${index} must fit row`);
+    assert.ok(item.statusLineHeight <= rect.height, `status line ${index} must fit row`);
+    assert.equal(item.contentOverflow, false, `tiny row ${index} must budget label, value and status inline`);
+    assert.ok(Number(item.itemInlinePadding) < 12, `tiny row ${index} must use compact inline padding`);
+    assert.ok(Number(item.itemColumnGap) < 12, `tiny row ${index} must use compact column gap`);
+  });
 });
 
 test('default-flow 将全部指标纵向等分并逐行满铺', () => {

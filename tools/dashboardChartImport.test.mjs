@@ -575,7 +575,7 @@ assert.match(
 
 assert.match(
   chartComponentSource,
-  /mergeRuntimeQueryPlan\(snapshot,\s*rebuilt,\s*isAnalysisChartSource\.value\)/,
+  /mergeRuntimeQueryPlan\(snapshot,\s*rebuilt,\s*isAnalysisChartSource\.value,\s*spec\.chartType\)/,
   '来源绑定图表叠加运行态筛选时必须保留 queryPlanSnapshot 内的分析表排序',
 );
 
@@ -583,6 +583,30 @@ assert.doesNotMatch(
   chartComponentSource,
   /sort:\s*runtime\.sort,\s*fingerprint:/,
   '合并 queryPlanSnapshot 时不能无条件用看板运行态排序覆盖分析表排序',
+);
+
+assert.match(
+  chartComponentSource,
+  /orderBy:\s*plan\.orderBy/,
+  '看板编辑器数据查询必须把共享 QueryPlan.orderBy 交给查询层',
+);
+
+assert.match(
+  chartComponentSource,
+  /allowExplicitWithoutDimensions:\s*chartType\s*===\s*'table'/,
+  '看板编辑器合并无维度表格快照时必须保留 table 的显式 orderBy',
+);
+
+assert.match(
+  chartComponentSource,
+  /chartType:\s*spec\.chartType/,
+  '看板编辑器向后端分析查询发送 QueryPlan 时必须携带 chartType，避免 table orderBy 被误清空',
+);
+
+assert.doesNotMatch(
+  chartComponentSource,
+  /\.sort\(\(a:\s*any,\s*b:\s*any\)/,
+  '看板编辑器不得在收到 rows 后端侧二次排序',
 );
 
 assert.match(

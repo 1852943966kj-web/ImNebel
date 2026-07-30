@@ -10,6 +10,8 @@ import type {
   DashboardVersion,
   DashboardPreviewResponse,
   DashboardPreviewPayload,
+  DashboardFilterOptionsPayload,
+  DashboardFilterOptionsResponse,
   DashboardForm,
   DashboardRevisionRawResponse,
   DashboardUpdateForm,
@@ -22,6 +24,10 @@ import type {
 import type { Dataset, PagedResult } from '../types/data-center';
 import { listUsableDashboardDatasets } from './dataCenter';
 import {
+  createBoundedAsyncScheduler,
+  DASHBOARD_FILTER_OPTION_CONCURRENCY,
+} from '@shared/boundedAsyncPool';
+import {
   get,
   post,
   put,
@@ -32,6 +38,8 @@ import {
 } from '../utils/request';
 
 // ---------------------------------------------------------------------------
+
+const dashboardFilterOptionScheduler = createBoundedAsyncScheduler(DASHBOARD_FILTER_OPTION_CONCURRENCY);
 
 export async function getDashboardDatasets(): Promise<Dataset[]> {
   const result = await listUsableDashboardDatasets(1, 100);
@@ -150,21 +158,28 @@ export async function previewDashboard(
   return await post<DashboardPreviewResponse>(`/api/admin/dashboards/${dashboardId}/preview`, payload, config);
 }
 
-export async function getDashboardFilterOptions(
+export async function getDashboardDraftFilterOptions(
   dashboardId: string,
   filterId: string,
-): Promise<{ field: string; options: Array<{ label: string; value: unknown }> }> {
-  return await post<{ field: string; options: Array<{ label: string; value: unknown }> }>(
-    `/api/admin/dashboards/${dashboardId}/filter-options/${filterId}`,
+  payload: DashboardFilterOptionsPayload,
+  config?: SessionAwareRequestConfig,
+): Promise<DashboardFilterOptionsResponse> {
+  return await dashboardFilterOptionScheduler.schedule(() => post<DashboardFilterOptionsResponse>(
+      `/api/admin/dashboards/${dashboardId}/filter-options/${filterId}/draft`,
+      payload,
+      config,
+    ),
   );
 }
 
 export async function getPortalDashboardFilterOptions(
   dashboardId: string,
   filterId: string,
-): Promise<{ field: string; options: Array<{ label: string; value: unknown }> }> {
-  return await post<{ field: string; options: Array<{ label: string; value: unknown }> }>(
+  publishRevision?: string,
+): Promise<DashboardFilterOptionsResponse> {
+  return await post<DashboardFilterOptionsResponse>(
     `/api/portal/dashboards/${dashboardId}/filter-options/${filterId}`,
+    publishRevision ? { publishRevision } : undefined,
   );
 }
 

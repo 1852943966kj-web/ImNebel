@@ -222,7 +222,7 @@ export function buildInteractionFilters(
   }
 
   for (const [sourceId, selection] of Object.entries(selections || {})) {
-    if (!selection || selection.value === undefined || selection.value === null || selection.value === '') continue;
+    if (!selection || selection.value === undefined || selection.value === '') continue;
     const source = componentMap.get(sourceId);
     if (!source || !samePage(source, currentPageId)) continue;
     const linkage = source.viewConfig?.clickLinkage;

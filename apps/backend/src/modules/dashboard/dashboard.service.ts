@@ -11,9 +11,15 @@ import {
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   buildChartDataResult,
+  buildQueryOrderBy,
+  buildQuerySourceFieldProjection,
+  canonicalDashboardFilterConfig,
   DEFAULT_NEW_DASHBOARD_THEME_ID,
   normalizeDashboardCanvasStyleForLayout,
+  normalizeQuerySort,
   normalizeStoredDashboardChartOverrides,
+  projectQuerySourceFields,
+  queryMeasureSourceFields,
   stableFingerprint,
 } from '@sanqingqi/schemas';
 import type {
@@ -22,6 +28,8 @@ import type {
   DashboardRevisionContext,
   DashboardTemplateOrigin,
   FrozenComponentQueryPlan,
+  FrozenFilterOptionQueryPlan,
+  QuerySort,
 } from '@sanqingqi/schemas';
 import { DataSource, In, Like, Repository } from 'typeorm';
 import {
@@ -86,6 +94,10 @@ function formatDashboardDimensionValue(value: unknown): string {
     return trimmed;
   }
   return String(value);
+}
+
+function formatDashboardFilterOptionValue(value: unknown): string {
+  return value === null || value === undefined ? '空值' : formatDashboardDimensionValue(value);
 }
 
 function normalizeDashboardMeasure(input: any): any | null {
@@ -350,7 +362,7 @@ export class DashboardService {
       let result: any;
       try {
         result = await this.dashboardResolutionService!.resolveComponent(
-          { dashboardId, componentId, analysisTableId, analysisStepId },
+          { ...viewConfig, dashboardId, componentId, analysisTableId, analysisStepId },
           this.dashboardOwnedDefinitionState(viewConfig),
           (config.canvasStyle ?? {}) as any,
         );
@@ -722,9 +734,16 @@ export class DashboardService {
             const payloadFilters = this.getComponentPayloadArray((payload as any).filters, component);
             const interactionFilters = this.getComponentPayloadArray((payload as any).interactionFilters, component);
             const drillPathFilters = this.drillPathToFilters(drillState);
-            const activeFilters = [...componentFilters, ...payloadFilters, ...interactionFilters, ...drillPathFilters].filter(
-              (f: any) => f && f.field && f.value !== undefined && f.value !== null && f.value !== ''
-            );
+            const activeFilters = [
+              ...componentFilters,
+              ...payloadFilters,
+              ...interactionFilters,
+              ...drillPathFilters,
+            ].filter((f: any) => {
+              if (!f || !f.field || f.value === undefined || f.value === '') return false;
+              if (f.value !== null) return true;
+              return payloadFilters.includes(f) || interactionFilters.includes(f);
+            });
             if (activeFilters.length > 0) {
               queryPayload.filters = activeFilters.map((f: any) => ({
                 operator: f.operator || 'eq',
@@ -737,15 +756,31 @@ export class DashboardService {
               queryPayload.inputNodeId = frozenPlan.inputNodeId || queryPayload.inputNodeId;
               queryPayload.chartInputNodeId = frozenPlan.inputNodeId || queryPayload.chartInputNodeId;
             }
-            const sourcePlanSort = frozenPlan?.sort || (hasRuntimePlan ? runtimeQueryPlan!.sort : undefined);
-            if (!isAnalysisChartSource && vc.sortDirection && vc.sortField) {
-              queryPayload.orderBy = [{ field: vc.sortField, direction: vc.sortDirection }];
+            const legacyRuntimeSort = this.legacyRuntimeSortFromViewConfig(vc);
+            const frozenOrderBy = this.nonEmptyOrderBy(frozenPlan?.orderBy);
+            const runtimeOrderBy = this.nonEmptyOrderBy(hasRuntimePlan ? runtimeQueryPlan!.orderBy : undefined);
+            const sourcePlanOrderBy = buildQueryOrderBy(activeDimensions, {
+              orderBy: frozenOrderBy || runtimeOrderBy,
+              sort: frozenOrderBy
+                ? normalizeQuerySort(frozenPlan?.sort)
+                : normalizeQuerySort(hasRuntimePlan ? runtimeQueryPlan!.sort : frozenPlan?.sort) || legacyRuntimeSort,
+            }, {
+              allowExplicitWithoutDimensions: runtimeChartType === 'table',
+            });
+            const dashboardSort = normalizeQuerySort({
+              field: vc.sortField,
+              direction: vc.sortDirection || vc.sortOrder,
+            });
+            if (!isAnalysisChartSource && dashboardSort) {
+              const dashboardOrderBy = buildQueryOrderBy(activeDimensions, {
+                sort: dashboardSort,
+              }, {
+                allowExplicitWithoutDimensions: runtimeChartType === 'table',
+              });
+              if (dashboardOrderBy.length > 0) queryPayload.orderBy = dashboardOrderBy;
             }
-            if (!queryPayload.orderBy && sourcePlanSort?.field) {
-              queryPayload.orderBy = [{
-                field: sourcePlanSort.field,
-                direction: sourcePlanSort.direction || 'desc',
-              }];
+            if (!queryPayload.orderBy && sourcePlanOrderBy.length > 0) {
+              queryPayload.orderBy = sourcePlanOrderBy;
             }
             const cacheFields = this.collectDashboardPreviewCacheFields(vc, {
               activeDimensions,
@@ -765,9 +800,35 @@ export class DashboardService {
                   field,
                 };
               }).filter((dimension: any) => dimension.field);
-              const runtimeSort = queryPayload.orderBy?.[0] || runtimeQueryPlan!.sort;
+              const runtimeOrderBy = buildQueryOrderBy(runtimeDimensions, {
+                orderBy: queryPayload.orderBy || runtimeQueryPlan!.orderBy,
+                sort: queryPayload.orderBy?.[0]
+                  || normalizeQuerySort(runtimeQueryPlan!.sort)
+                  || legacyRuntimeSort,
+              }, {
+                allowExplicitWithoutDimensions: runtimeChartType === 'table',
+              });
+              const runtimeSort = runtimeOrderBy[0];
+              const runtimePlanCacheFields = this.collectDashboardPreviewCacheFields({
+                cacheFields: runtimeQueryPlan!.cacheFields,
+              }, {
+                activeDimensions: runtimeDimensions,
+                tableFields: [],
+                measures: Array.isArray(runtimeQueryPlan!.measures) ? runtimeQueryPlan!.measures : measures,
+                activeFilters: [],
+                orderBy: [],
+              });
+              const runtimePlanRequiredFields = this.collectDashboardPreviewCacheFields({
+                cacheFields: runtimeQueryPlan!.requiredFields,
+              }, {
+                activeDimensions: runtimeDimensions,
+                tableFields: [],
+                measures: Array.isArray(runtimeQueryPlan!.measures) ? runtimeQueryPlan!.measures : measures,
+                activeFilters: [],
+                orderBy: [],
+              });
               const runtimeCacheFields = [...new Set([
-                ...(Array.isArray(runtimeQueryPlan!.cacheFields) ? runtimeQueryPlan!.cacheFields : []),
+                ...runtimePlanCacheFields,
                 ...cacheFields,
               ].map((field) => String(field || '').trim()).filter(Boolean))];
               effectiveRuntimeQueryPlan = {
@@ -775,21 +836,35 @@ export class DashboardService {
                 chartId,
                 dimensions: runtimeDimensions,
                 filters: activeFilters,
+                orderBy: runtimeOrderBy,
                 sort: runtimeSort,
+                requiredFields: runtimePlanRequiredFields,
                 cacheFields: runtimeCacheFields,
               };
+              if (!runtimeSort) delete effectiveRuntimeQueryPlan.sort;
               effectiveRuntimeQueryPlan.fingerprint = stableFingerprint({
                 chartId,
                 inputNodeId: effectiveRuntimeQueryPlan.inputNodeId,
                 dimensions: effectiveRuntimeQueryPlan.dimensions,
                 measures: effectiveRuntimeQueryPlan.measures,
                 filters: effectiveRuntimeQueryPlan.filters,
+                orderBy: effectiveRuntimeQueryPlan.orderBy,
                 sort: effectiveRuntimeQueryPlan.sort,
                 cacheFields: effectiveRuntimeQueryPlan.cacheFields,
               });
               queryPayload.queryPlan = effectiveRuntimeQueryPlan;
               queryPayload.cacheFields = runtimeCacheFields;
             }
+            const analysisTableId = String(
+              (runtimeDataSource?.kind === 'analysis' ? runtimeDataSource.analysisTableId : undefined)
+              || vc.analysisTableId
+              || '',
+            ).trim();
+            const datasetId = String(
+              (runtimeDataSource as any)?.datasetId
+              || vc.datasetId
+              || '',
+            ).trim();
             return {
               base,
               component,
@@ -799,15 +874,19 @@ export class DashboardService {
               activeCategoryField,
               chartId,
               queryPayload,
+              runtimeIdentity: {
+                sourceRevision: queryPayload.sourceRevision || null,
+                definitionFingerprint: vc.sourceFingerprint
+                  || (runtimeDataSource as any)?.sourceFingerprint
+                  || null,
+                dataRevision: queryPayload.dataRevision || null,
+                permissionRevision: queryPayload.permissionRevision || null,
+              },
               chartSpec: runtimeChartSpec,
               queryPlan: effectiveRuntimeQueryPlan,
               publishedQuerySnapshot: frozenPlan ? {
-                analysisTableId: runtimeDataSource?.kind === 'analysis'
-                  ? String(runtimeDataSource.analysisTableId)
-                  : vc.analysisTableId ? String(vc.analysisTableId) : '',
-                datasetId: runtimeDataSource?.kind === 'dataset'
-                  ? String(runtimeDataSource.datasetId)
-                  : vc.datasetId ? String(vc.datasetId) : '',
+                analysisTableId,
+                datasetId,
                 selectedTable: vc.sourceTableName || queryPayload.tableName || undefined,
                 sourceTableName: vc.sourceTableName || undefined,
                 inputNodeId: frozenPlan.inputNodeId || queryPayload.inputNodeId,
@@ -820,12 +899,8 @@ export class DashboardService {
                 frozenQueryPlan: frozenPlan,
                 queryPlanSnapshot: effectiveRuntimeQueryPlan || runtimeQueryPlan,
               } : undefined,
-              analysisTableId: runtimeDataSource?.kind === 'analysis'
-                ? String(runtimeDataSource.analysisTableId)
-                : vc.analysisTableId ? String(vc.analysisTableId) : '',
-              datasetId: runtimeDataSource?.kind === 'dataset'
-                ? String(runtimeDataSource.datasetId)
-                : vc.datasetId ? String(vc.datasetId) : '',
+              analysisTableId,
+              datasetId,
             };
           } catch (err: any) {
             const message = err?.message || '图表查询计划生成失败';
@@ -900,6 +975,10 @@ export class DashboardService {
       componentPlans.map(async (plan: any) => {
         const { base, measures, needsDimension, activeCategoryField, chartSpec, queryPlan } = plan;
         if (!plan.queryPayload) return base;
+        Object.assign(base, {
+          componentId: plan.chartId,
+          ...(plan.runtimeIdentity || {}),
+        });
         const queryStartedAt = Date.now();
         try {
             const result = plan.analysisTableId
@@ -910,11 +989,18 @@ export class DashboardService {
               throw new Error(String((result as any).error));
             }
             const sourceRows = Array.isArray(result.rows) ? result.rows : [];
+            const queryDiagnostics = Array.isArray((result as any).diagnostics) ? (result as any).diagnostics : [];
             if (chartSpec) {
               const runtimeResult = buildChartDataResult(chartSpec, sourceRows, {
                 sourceFingerprint: queryPlan?.fingerprint,
               });
               Object.assign(base, runtimeResult);
+              if (queryDiagnostics.length > 0) {
+                (base as any).diagnostics = [
+                  ...(Array.isArray((base as any).diagnostics) ? (base as any).diagnostics : []),
+                  ...queryDiagnostics,
+                ];
+              }
               base.total = result.total ?? runtimeResult.rows.length;
               (base as any).status = result.status || result.cacheStatus || 'fresh';
               (base as any).elapsedMs = Number(result.elapsedMs ?? Date.now() - queryStartedAt);
@@ -930,6 +1016,7 @@ export class DashboardService {
               name: m.field,
               data: rows.map((r: any) => Number(dashboardMeasureValue(r, m)) || 0),
             }));
+            if (queryDiagnostics.length > 0) (base as any).diagnostics = queryDiagnostics;
             (base as any).status = result.status || result.cacheStatus || 'fresh';
             (base as any).elapsedMs = Number(result.elapsedMs ?? Date.now() - queryStartedAt);
           } catch (err: any) {
@@ -955,6 +1042,12 @@ export class DashboardService {
     return {
       dashboardId: dashboard.id,
       datasetId: dashboard.datasetId,
+      dashboardConfigRevision: (revisionContext as any)?.dashboardConfigRevision ?? null,
+      dataRevision: (revisionContext as any)?.dataRevision ?? null,
+      permissionRevision: (revisionContext as any)?.permissionRevision ?? null,
+      ...((revisionContext as any)?.publishRevision
+        ? { publishRevision: (revisionContext as any).publishRevision }
+        : {}),
       filters: payload.filters ?? {},
       components: enrichedComponents,
       cache: {
@@ -1038,6 +1131,21 @@ export class DashboardService {
       if (plan) return plan;
     }
     return undefined;
+  }
+
+  private nonEmptyOrderBy(value: unknown): QuerySort[] | undefined {
+    if (!Array.isArray(value) || value.length === 0) return undefined;
+    const orderBy = value
+      .map((item) => normalizeQuerySort(item))
+      .filter((item): item is QuerySort => Boolean(item));
+    return orderBy.length > 0 ? orderBy : undefined;
+  }
+
+  private legacyRuntimeSortFromViewConfig(viewConfig: Record<string, any> | undefined): QuerySort | undefined {
+    return normalizeQuerySort({
+      field: viewConfig?.sortField,
+      direction: viewConfig?.sortDirection || viewConfig?.sortOrder,
+    }) || undefined;
   }
 
   private applyPublishedComponentSnapshot(viewConfig: unknown, runtimeSnapshot: Record<string, unknown>) {
@@ -1217,16 +1325,21 @@ export class DashboardService {
       const field = String(value ?? '').trim();
       if (field) fields.add(field);
     };
+    const sourceFieldsByOrderKey = buildQuerySourceFieldProjection({
+      dimensions: input.activeDimensions,
+      measures: input.measures,
+    });
+    const addProjected = (value: unknown) => {
+      const field = String(value ?? '').trim();
+      if (!field) return;
+      projectQuerySourceFields([field], sourceFieldsByOrderKey).forEach(add);
+    };
     input.tableFields.forEach(add);
     input.activeDimensions.forEach((dimension: any) => add(typeof dimension === 'string' ? dimension : dimension?.field));
-    input.measures.forEach((measure: any) => {
-      add(measure?.field);
-      add(measure?.numeratorField);
-      add(measure?.denominatorField);
-    });
+    input.measures.forEach((measure: any) => queryMeasureSourceFields(measure).forEach(add));
     input.activeFilters.forEach((filter: any) => add(filter?.field));
-    (input.orderBy || []).forEach((order: any) => add(order?.field));
-    (Array.isArray(viewConfig?.cacheFields) ? viewConfig.cacheFields : []).forEach(add);
+    (input.orderBy || []).forEach((order: any) => addProjected(order?.field));
+    (Array.isArray(viewConfig?.cacheFields) ? viewConfig.cacheFields : []).forEach(addProjected);
     (Array.isArray(viewConfig?.dashboardFilterBindings) ? viewConfig.dashboardFilterBindings : [])
       .forEach((binding: any) => add(binding?.targetField || binding?.field));
     (Array.isArray(viewConfig?.drilldown?.levels) ? viewConfig.drilldown.levels : [])
@@ -1338,6 +1451,19 @@ export class DashboardService {
     filterId: string,
     payload: PreviewDashboardDto & { userId?: string; simulateUserId?: string; accessContext?: string } = {},
   ) {
+    if (payload.filterComponent !== undefined || payload.targetComponents !== undefined) {
+      throw new BadRequestException('已保存筛选器选项接口不接受草稿配置');
+    }
+    await this.getDashboardEntity(id);
+    const config = await this.getStoredDashboardConfig(id);
+    return this.getDashboardFilterOptionsFromConfig(id, filterId, config, payload);
+  }
+
+  async getDashboardDraftFilterOptions(
+    id: string,
+    filterId: string,
+    payload: PreviewDashboardDto & { userId?: string; simulateUserId?: string; accessContext?: string },
+  ) {
     await this.getDashboardEntity(id);
     const config = await this.getStoredDashboardConfig(id);
     return this.getDashboardFilterOptionsFromConfig(id, filterId, config, payload);
@@ -1355,7 +1481,8 @@ export class DashboardService {
       filterId,
       this.dashboardConfigFromPublishBundle(bundle),
       payload,
-      bundle.queryPlans,
+      bundle.filterOptionPlans,
+      true,
     );
   }
 
@@ -1364,102 +1491,242 @@ export class DashboardService {
     filterId: string,
     config: DashboardConfig,
     payload: PreviewDashboardDto & { userId?: string; simulateUserId?: string; accessContext?: string } = {},
-    frozenQueryPlans?: Record<string, FrozenComponentQueryPlan>,
+    frozenOptionPlans?: Record<string, FrozenFilterOptionQueryPlan>,
+    published = false,
   ) {
-    const filterComponent = config.components.find((component: any) =>
+    const draftFilter = payload.filterComponent && typeof payload.filterComponent === 'object'
+      ? payload.filterComponent as Record<string, unknown>
+      : undefined;
+    if (draftFilter && !this.componentHasAlias(draftFilter, filterId)) {
+      throw new BadRequestException('草稿筛选器标识与请求不一致');
+    }
+    const filterComponent = (draftFilter ?? config.components.find((component: any) =>
       this.componentHasAlias(component, filterId),
-    ) as any;
+    )) as any;
 
     if (!filterComponent?.filterConfig) {
       throw new NotFoundException('筛选器不存在');
     }
-
-    const chartComponents = config.components.filter((component: any) =>
-      component?.viewConfig?.analysisTableId,
-    ) as any[];
-    const linkageTargets = Array.isArray(filterComponent.filterConfig.linkageTargets)
-      ? filterComponent.filterConfig.linkageTargets
-      : [];
-    const targetMappings = Array.isArray(filterComponent.filterConfig.targetMappings)
-      ? filterComponent.filterConfig.targetMappings
-      : [];
-    const targetChart =
-      chartComponents.find((chart: any) => {
-        const chartKeys = this.componentAliases(chart);
-        return targetMappings.some((mapping: any) =>
-          mapping?.status !== 'missing' &&
-          mapping?.field &&
-          chartKeys.includes(String(mapping.componentId)),
-        );
-      }) ??
-      chartComponents.find((chart: any) =>
-        linkageTargets.length === 0 ||
-        this.componentAliases(chart).some((alias) => linkageTargets.includes(alias)),
-      ) ?? chartComponents[0];
-
-    if (!targetChart?.viewConfig?.analysisTableId) {
-      return { field: filterComponent.filterConfig.field || '', options: [] };
+    const optionContextComponents = draftFilter && Array.isArray(payload.targetComponents)
+      ? payload.targetComponents
+      : config.components;
+    const canonical = canonicalDashboardFilterConfig(
+      this.filterConfigWithLegacySourceConsensus(filterComponent.filterConfig, optionContextComponents),
+    );
+    const source = canonical.optionSource;
+    if (source.mode === 'static') {
+      return {
+        source,
+        field: '',
+        options: structuredClone(source.options),
+        truncated: false,
+        totalKnown: source.options.length,
+      };
+    }
+    if (!source.sourceId || !source.field) {
+      return {
+        source,
+        field: '',
+        options: [],
+        truncated: false,
+        totalKnown: 0,
+      };
     }
 
-    const chartId = targetChart.id || targetChart.componentCode;
-    const targetMapping = targetMappings.find((mapping: any) =>
-      mapping?.status !== 'missing' &&
-      mapping?.field &&
-      this.componentAliases(targetChart).includes(String(mapping.componentId)),
-    );
-    const chartAliases = this.componentAliases(targetChart);
-    const mappedField =
-      targetMapping?.field ||
-      chartAliases.map((alias) => filterComponent.filterConfig.fieldMapping?.[alias]).find(Boolean) ||
-      filterComponent.filterConfig.field;
+    const componentId = this.componentIdentity(filterComponent) || filterId;
+    const frozenPlan = this.filterOptionPlanForComponent(frozenOptionPlans, filterComponent, filterId);
+    if (published && !frozenPlan) {
+      throw new BadRequestException('已发布筛选器缺少冻结选项来源，请重新发布');
+    }
+    if (frozenPlan && (
+      frozenPlan.sourceType !== source.sourceType
+      || frozenPlan.sourceId !== source.sourceId
+      || frozenPlan.field !== source.field
+    )) {
+      throw new ConflictException('筛选器选项来源与发布快照不一致');
+    }
 
-    if (!mappedField) return { field: '', options: [] };
-
-    const frozenPlan = this.getFrozenQueryPlan(frozenQueryPlans, String(chartId), String(targetChart.componentCode || ''), targetChart);
+    const ephemeral = frozenPlan ?? await this.compileDraftFilterOptionPlan(componentId, source);
     const queryPayload = {
-      tableName: targetChart.viewConfig.sourceTableName || undefined,
-      dimensions: [mappedField],
+      tableName: source.sourceTableName || ephemeral.sourceTableName || undefined,
+      dimensions: [source.field],
       measures: [],
-      limit: 5000,
+      orderBy: [{ field: source.field, direction: 'asc' }],
+      limit: 501,
       userId: payload.simulateUserId || payload.userId,
       accessContext: payload.accessContext,
       dashboardId: id,
-      chartId,
-      inputNodeId: targetChart.viewConfig.inputNodeId || targetChart.viewConfig.chartInputNodeId || undefined,
-      chartInputNodeId: targetChart.viewConfig.chartInputNodeId || targetChart.viewConfig.inputNodeId || undefined,
-      ...(frozenPlan
-        ? {
-            flowConfig: frozenPlan.flowSnapshot,
-            inputNodeId: frozenPlan.inputNodeId,
-            chartInputNodeId: frozenPlan.inputNodeId,
-          }
+      chartId: componentId,
+      ...(ephemeral.flowSnapshot !== undefined ? { flowConfig: ephemeral.flowSnapshot } : {}),
+      ...(ephemeral.inputNodeId
+        ? { inputNodeId: ephemeral.inputNodeId, chartInputNodeId: ephemeral.inputNodeId }
         : {}),
     };
-    const result = frozenPlan
-      ? await (this.analysisService as any).queryPublishedAnalysisData({
-          analysisTableId: String(targetChart.viewConfig.analysisTableId),
-          datasetId: String(targetChart.viewConfig.datasetId || ''),
-          selectedTable: targetChart.viewConfig.sourceTableName || undefined,
-          sourceTableName: targetChart.viewConfig.sourceTableName || undefined,
-          inputNodeId: frozenPlan.inputNodeId || targetChart.viewConfig.inputNodeId || targetChart.viewConfig.chartInputNodeId || undefined,
-          flowSnapshot: frozenPlan.flowSnapshot,
-          frozenQueryPlan: frozenPlan,
-        }, queryPayload)
-      : await this.analysisService.queryAnalysisData(targetChart.viewConfig.analysisTableId, queryPayload);
+    let result: any;
+    if (source.sourceType === 'dataset') {
+      if (!this.dataService) throw new BadRequestException('数据集筛选选项服务不可用');
+      result = await this.dataService.queryDataset(source.sourceId, queryPayload as any);
+    } else if (published) {
+      result = await (this.analysisService as any).queryPublishedAnalysisData({
+        analysisTableId: source.sourceId,
+        datasetId: ephemeral.datasetId || '',
+        selectedTable: source.sourceTableName || ephemeral.sourceTableName || undefined,
+        sourceTableName: source.sourceTableName || ephemeral.sourceTableName || undefined,
+        inputNodeId: ephemeral.inputNodeId,
+        flowSnapshot: ephemeral.flowSnapshot,
+        sourceRevision: ephemeral.sourceRevision,
+        frozenQueryPlan: ephemeral,
+      }, queryPayload);
+    } else {
+      result = await this.analysisService.queryAnalysisData(source.sourceId, queryPayload);
+    }
 
-    const seen = new Set<string>();
-    const options = (result.rows || [])
-      .map((row: any) => row?.[mappedField])
-      .filter((value: any) => value !== undefined && value !== null && value !== '')
-      .filter((value: any) => {
-        const key = String(value);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .map((value: any) => ({ label: String(value), value }));
+    const values = this.normalizeFilterOptionValues(result?.rows, source.field);
+    const truncated = values.length > 500;
+    const options = values.slice(0, 500).map((value) => ({
+      label: formatDashboardFilterOptionValue(value),
+      value,
+    }));
+    return {
+      source,
+      field: source.field,
+      sourceRevision: ephemeral.sourceRevision,
+      sourceFingerprint: stableFingerprint({ source, sourceRevision: ephemeral.sourceRevision }),
+      options,
+      truncated,
+      totalKnown: truncated ? null : options.length,
+    };
+  }
 
-    return { field: mappedField, options };
+  private async compileDraftFilterOptionPlan(
+    filterId: string,
+    source: Extract<ReturnType<typeof canonicalDashboardFilterConfig>['optionSource'], { mode: 'field' }>,
+  ): Promise<FrozenFilterOptionQueryPlan> {
+    if (source.sourceType === 'dataset') {
+      return {
+        filterId,
+        sourceType: source.sourceType,
+        sourceId: source.sourceId,
+        datasetId: source.sourceId,
+        ...(source.sourceTableName ? { sourceTableName: source.sourceTableName } : {}),
+        ...(source.inputNodeId ? { inputNodeId: source.inputNodeId } : {}),
+        field: source.field,
+        sourceRevision: 'draft',
+      };
+    }
+    if (!this.dashboardResolutionService) {
+      return {
+        filterId,
+        sourceType: source.sourceType,
+        sourceId: source.sourceId,
+        ...(source.sourceTableName ? { sourceTableName: source.sourceTableName } : {}),
+        ...(source.analysisStepId ? { analysisStepId: source.analysisStepId } : {}),
+        ...(source.inputNodeId ? { inputNodeId: source.inputNodeId } : {}),
+        field: source.field,
+        sourceRevision: 'legacy-draft',
+      };
+    }
+    const resolved = await this.dashboardResolutionService.resolveFilterOptionSource(source);
+    return {
+      filterId,
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
+      ...(resolved.datasetId ? { datasetId: resolved.datasetId } : {}),
+      ...(source.sourceTableName || resolved.sourceTableName
+        ? { sourceTableName: source.sourceTableName || resolved.sourceTableName }
+        : {}),
+      ...(resolved.analysisStepId ? { analysisStepId: resolved.analysisStepId } : {}),
+      inputNodeId: resolved.inputNodeId,
+      field: source.field,
+      flowSnapshot: structuredClone(resolved.flowSnapshot),
+      sourceRevision: resolved.sourceRevision,
+    };
+  }
+
+  private filterOptionPlanForComponent(
+    plans: Record<string, FrozenFilterOptionQueryPlan> | undefined,
+    component: Record<string, unknown>,
+    requestedId: string,
+  ): FrozenFilterOptionQueryPlan | undefined {
+    if (!plans) return undefined;
+    for (const key of [requestedId, ...this.componentAliases(component)]) {
+      if (plans[key]) return plans[key];
+    }
+    return undefined;
+  }
+
+  private filterConfigWithLegacySourceConsensus(
+    filterConfig: Record<string, unknown>,
+    components: Array<Record<string, unknown>>,
+  ): Record<string, unknown> {
+    if (filterConfig.optionSource && typeof filterConfig.optionSource === 'object') return filterConfig;
+    const rawMappings = Array.isArray(filterConfig.targetMappings)
+      ? filterConfig.targetMappings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      : [];
+    const hasCanonicalMappings = Object.prototype.hasOwnProperty.call(filterConfig, 'targetMappings');
+    const configuredIds = [...new Set((hasCanonicalMappings
+      ? rawMappings.map((mapping) => String(mapping.componentId ?? '').trim())
+      : Array.isArray(filterConfig.linkageTargets)
+        ? filterConfig.linkageTargets.map((value) => String(value ?? '').trim())
+        : []
+    ).filter(Boolean))];
+    const targets = configuredIds.length > 0
+      ? configuredIds.map((id) => components.find((component) => this.componentHasAlias(component, id))).filter(Boolean)
+      : hasCanonicalMappings
+        ? []
+        : components.filter((component) => {
+          const viewConfig = component?.viewConfig as Record<string, unknown> | undefined;
+          return Boolean(viewConfig?.analysisTableId || viewConfig?.datasetId);
+        });
+    const mappings = targets.map((target) => {
+      const componentId = this.componentIdentity(target as Record<string, unknown>);
+      const previous = rawMappings.find((mapping) => this.componentHasAlias(target as Record<string, unknown>, String(mapping.componentId ?? '')));
+      const viewConfig = (target as Record<string, any>).viewConfig ?? {};
+      const analysisTableId = String(viewConfig.analysisTableId ?? '').trim();
+      const datasetId = String(viewConfig.datasetId ?? '').trim();
+      const sourceTableName = String(viewConfig.sourceTableName ?? '').trim();
+      const legacyFieldMapping = filterConfig.fieldMapping && typeof filterConfig.fieldMapping === 'object'
+        ? filterConfig.fieldMapping as Record<string, unknown>
+        : {};
+      return {
+        ...previous,
+        componentId,
+        field: String(previous?.field ?? legacyFieldMapping[componentId] ?? filterConfig.field ?? '').trim(),
+        ...(analysisTableId
+          ? { sourceType: 'analysis', sourceId: analysisTableId }
+          : datasetId
+            ? { sourceType: 'dataset', sourceId: datasetId }
+            : {}),
+        ...(sourceTableName ? { sourceTableName } : {}),
+      };
+    });
+    return { ...filterConfig, targetMappings: mappings.length > 0 ? mappings : rawMappings };
+  }
+
+  private normalizeFilterOptionValues(rows: unknown, field: string): unknown[] {
+    if (!Array.isArray(rows)) return [];
+    const values = new Map<string, unknown>();
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const value = (row as Record<string, unknown>)[field];
+      const label = formatDashboardFilterOptionValue(value);
+      if (!label) continue;
+      const key = `${value instanceof Date ? 'date' : typeof value}:${label}`;
+      if (!values.has(key)) values.set(key, value);
+    }
+    return [...values.values()].sort((left, right) => this.compareFilterOptionValues(left, right));
+  }
+
+  private compareFilterOptionValues(left: unknown, right: unknown): number {
+    if (left === null || left === undefined) return right === null || right === undefined ? 0 : -1;
+    if (right === null || right === undefined) return 1;
+    if (typeof left === 'number' && typeof right === 'number') return left - right;
+    if (left instanceof Date && right instanceof Date) return left.getTime() - right.getTime();
+    return formatDashboardDimensionValue(left).localeCompare(
+      formatDashboardDimensionValue(right),
+      'zh-CN',
+      { numeric: true, sensitivity: 'base' },
+    );
   }
 
   async getDashboardVersions(id: string) {
@@ -1668,8 +1935,9 @@ export class DashboardService {
     if (!raw || typeof raw !== 'object') return fallback;
 
     const candidate = raw as Partial<DashboardConfig>;
-    const components = (Array.isArray(candidate.components) ? candidate.components : fallback.components)
-      .map((component) => this.normalizeStoredComponent(component));
+    const components = this.normalizeStoredComponents(
+      Array.isArray(candidate.components) ? candidate.components : fallback.components,
+    );
     const pageState = this.normalizePagesFromConfig(candidate.pages, components, candidate.currentPageId);
     const templateOrigin = this.normalizeTemplateOrigin(candidate.templateOrigin, false);
     const canvasStyle = normalizeDashboardCanvasStyleForLayout(
@@ -1695,8 +1963,7 @@ export class DashboardService {
   }
 
   private normalizeConfig(payload: SaveDashboardConfigDto): DashboardConfig {
-    const components = (payload.components ?? [])
-      .map((component) => this.normalizeStoredComponent(component));
+    const components = this.normalizeStoredComponents(payload.components ?? []);
     const pageState = this.normalizePagesFromConfig(
       (payload as any).pages,
       components,
@@ -1742,6 +2009,26 @@ export class DashboardService {
       viewConfig.dashboardOverrides = normalizeStoredDashboardChartOverrides(viewConfig.dashboardOverrides);
     }
     return { ...component, viewConfig };
+  }
+
+  private normalizeStoredComponents(values: unknown[]): Record<string, unknown>[] {
+    const components = values.map((component) => this.normalizeStoredComponent(component));
+    return components.map((component) => {
+      const componentType = String(component.innerType || component.componentType || '').trim();
+      const filterConfig = component.filterConfig;
+      if (componentType !== 'filter' || !filterConfig || typeof filterConfig !== 'object' || Array.isArray(filterConfig)) {
+        return component;
+      }
+      return {
+        ...component,
+        filterConfig: canonicalDashboardFilterConfig(
+          this.filterConfigWithLegacySourceConsensus(
+            filterConfig as Record<string, unknown>,
+            components,
+          ),
+        ),
+      };
+    });
   }
 
   private normalizeTemplateOrigin(raw: unknown, strict: boolean): DashboardTemplateOrigin | undefined {

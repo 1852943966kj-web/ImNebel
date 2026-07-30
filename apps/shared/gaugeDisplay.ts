@@ -1,3 +1,5 @@
+import { CHART_FONT_FAMILY, type ChartTypographyScale } from './chartTypography';
+
 export type GaugeDisplayMode = 'value' | 'percent' | 'both';
 
 export type GaugeValueFormat = {
@@ -106,7 +108,16 @@ export type ResponsiveGaugeOptionInput = {
   displayMode?: unknown;
   percentLabel?: string;
   size?: { width?: number; height?: number };
+  typography: ChartTypographyScale;
   color?: string;
+  valueSeriesId?: string;
+  valueSeriesName?: string;
+  valueMeasureId?: string;
+  valueSourceName?: string;
+  targetSeriesId?: string;
+  targetSeriesName?: string;
+  targetMeasureId?: string;
+  targetSourceName?: string;
   renderTokens?: {
     text: { primary: string; secondary: string };
     chart: { axis: string; grid: string; palette: string[] };
@@ -131,6 +142,7 @@ function gaugeSize(input?: { width?: number; height?: number }) {
 
 export function buildResponsiveGaugeOption(input: ResponsiveGaugeOptionInput): any {
   const size = gaugeSize(input.size);
+  const typography = { ...input.typography };
   const chartType = input.chartType === 'gaugeFull' ? 'gaugeFull' : 'gauge';
   const rawValue = Number(input.value) || 0;
   const rawTarget = Number(input.targetValue) || 0;
@@ -144,8 +156,9 @@ export function buildResponsiveGaugeOption(input: ResponsiveGaugeOptionInput): a
     percent: gaugePercentValue(rawValue, rawTarget),
     percentLabel: input.percentLabel,
   });
+  const percent = gaugePercentValue(rawValue, rawTarget);
   const detailFontSize = size.tiny
-    ? Math.round(clampNumber(size.shortest * 0.08, 9, 11))
+    ? Math.round(clampNumber(size.shortest * 0.08, typography.minimumVisual, Math.max(11, typography.minimumVisual)))
     : Math.round(clampNumber(size.shortest * 0.085, 12, chartType === 'gaugeFull' ? 22 : 24));
   const titleFontSize = Math.round(clampNumber(size.shortest * 0.055, 11, 15));
   const axisWidth = Math.round(clampNumber(size.shortest * (chartType === 'gaugeFull' ? 0.06 : 0.045), 8, chartType === 'gaugeFull' ? 20 : 14));
@@ -163,6 +176,11 @@ export function buildResponsiveGaugeOption(input: ResponsiveGaugeOptionInput): a
     gaugeProgress[2] || negative,
   ];
   const showDetailedScale = chartType === 'gaugeFull' && size.width >= 640 && size.height >= 360;
+  const detailOffsetY = size.tiny
+    ? '48%'
+    : size.compact
+      ? (chartType === 'gaugeFull' ? '58%' : '46%')
+      : (chartType === 'gaugeFull' ? '48%' : '22%');
   const axisLabelFormatter = (tickValue: number) => {
     if (!showDetailedScale) {
       const tolerance = Math.max(1, max) * 1e-6;
@@ -176,6 +194,8 @@ export function buildResponsiveGaugeOption(input: ResponsiveGaugeOptionInput): a
     title: { show: false },
     tooltip: { show: false },
     series: [{
+      id: input.valueSeriesId,
+      name: input.valueSeriesName,
       type: 'gauge',
       center: ['50%', size.tiny ? '52%' : (chartType === 'gaugeFull' ? '55%' : '56%')],
       radius: size.tiny ? '72%' : (size.compact ? '78%' : '84%'),
@@ -189,10 +209,26 @@ export function buildResponsiveGaugeOption(input: ResponsiveGaugeOptionInput): a
       pointer: { show: showPointer, length: '58%', width: Math.max(3, Math.round(axisWidth * 0.32)), itemStyle: { color: input.renderTokens?.gauge?.pointer || color } },
       axisTick: { show: chartType === 'gaugeFull' && !size.compact, distance: -axisWidth, length: Math.max(4, Math.round(axisWidth * 0.4)) },
       splitLine: { show: chartType === 'gaugeFull' && !size.compact, distance: -axisWidth - 3, length: Math.max(8, Math.round(axisWidth * 0.7)) },
-      axisLabel: { show: showAxisLabel, distance: chartType === 'gaugeFull' ? -Math.round(axisWidth * 2.2) : 6, fontSize: size.roomy ? 10 : 9, color: input.renderTokens?.text.secondary, formatter: axisLabelFormatter },
-      detail: { valueAnimation: true, fontSize: detailFontSize, lineHeight: Math.round(detailFontSize * 1.35), fontWeight: 700, color: input.renderTokens?.text.primary, offsetCenter: [0, size.tiny ? '48%' : (chartType === 'gaugeFull' ? '58%' : '46%')], formatter: () => detailText },
-      title: { show: false, offsetCenter: [0, chartType === 'gaugeFull' ? '78%' : '68%'], fontSize: Math.max(11, titleFontSize - 1), color: input.renderTokens?.text.secondary || '#64748b' },
-      data: [{ value, name: input.title || '' }],
+      axisLabel: { show: showAxisLabel, distance: chartType === 'gaugeFull' ? -Math.round(axisWidth * 2.2) : 6, fontFamily: CHART_FONT_FAMILY, fontSize: typography.axis, color: input.renderTokens?.text.secondary, formatter: axisLabelFormatter },
+      detail: { valueAnimation: true, fontFamily: CHART_FONT_FAMILY, fontSize: detailFontSize, lineHeight: Math.round(detailFontSize * 1.35), fontWeight: 700, color: input.renderTokens?.text.primary, offsetCenter: [0, detailOffsetY], formatter: () => detailText },
+      title: { show: false, offsetCenter: [0, chartType === 'gaugeFull' ? '78%' : '68%'], fontFamily: CHART_FONT_FAMILY, fontSize: typography.annotation, color: input.renderTokens?.text.secondary || '#64748b' },
+      data: [{ value, name: input.title || input.valueSeriesName || '' }],
+      __dashboardGaugeProjection: {
+        valueMeasureId: input.valueMeasureId || '',
+        valueSeriesId: input.valueSeriesId || '',
+        valueSourceName: input.valueSourceName || '',
+        valueDisplayName: input.valueSeriesName || '',
+        targetMeasureId: input.targetMeasureId || '',
+        targetSeriesId: input.targetSeriesId || '',
+        targetSourceName: input.targetSourceName || '',
+        targetDisplayName: input.targetSeriesName || '',
+        rawValue,
+        rawTarget,
+        rawMax,
+        displayValue: value,
+        displayMax: max,
+        percent,
+      },
     }],
   };
 }

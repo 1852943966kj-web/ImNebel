@@ -31,8 +31,13 @@ assert.match(portalSource, /planDashboardRefresh/, 'portal 必须使用共享刷
 assert.match(portalSource, /refreshReason/, 'portal 局部数据请求必须携带刷新原因');
 assert.match(portalSource, /DashboardRequestCoordinator/, 'portal 必须阻止旧请求覆盖新结果');
 assert.match(portalSource, /runAbortable[\s\S]*apiPost<DashboardData>[\s\S]*signal/, 'portal 新的组件级请求必须取消旧的重叠组件请求');
-assert.match(portalSource, /onRefreshData:[\s\S]*currentDataComponentIds\(\)[\s\S]*buildRuntimePayload\([^,]+,\s*["']dataRevision["']\)/, 'portal revision sync 数据刷新必须携带组件范围和 dataRevision 原因');
-assert.match(portalSource, /initialComponentIds[\s\S]*buildRuntimePayload\(initialComponentIds,\s*["']initialLoad["']\)/, 'portal 首屏数据请求必须携带当前页组件范围和 initialLoad 原因');
+const portalCoordinatedRefresh = portalSource.match(/onRefreshData:\s*async\s*\(revision\)[\s\S]*?\n\s*},\n\s*onRevalidatePermission/)?.[0] || '';
+assert.match(portalCoordinatedRefresh, /portalDashboardDataComponentIds\(activeLayoutComponents\.value\)/, 'portal revision sync 数据刷新必须覆盖跨页完整组件集合');
+assert.match(portalCoordinatedRefresh, /buildAllPagesRuntimePayload\(componentIds,\s*["']dataRevision["']\)/, 'portal revision sync 数据刷新必须使用逐页求值的看板级运行时载荷');
+assert.match(portalCoordinatedRefresh, /buildAllPagesRuntimePayload\([^\n]+\),\s*true,\s*\{/, 'portal revision sync 数据刷新必须原子替换完整 dataRevision 快照');
+assert.match(portalSource, /buildDashboardRuntimePayloadForAllPages/, 'Portal 必须复用共享的逐页运行时载荷合并规则');
+assert.doesNotMatch(portalSource, /currentPageId:\s*pageScope\s*===\s*["']allPages["']\s*\?\s*undefined/, '跨页刷新不能通过取消 currentPageId 来破坏页隔离');
+assert.match(portalSource, /const initialPayload\s*=\s*\{[\s\S]*componentIds:\s*initialComponentIds[\s\S]*refreshReason:\s*["']initialLoad["'][\s\S]*publishRevision:\s*revision\.publishRevision/, 'portal 首屏数据请求必须携带当前页组件范围、initialLoad 原因和发布版本');
 assert.match(
   portalSource,
   /handleFilterChange[\s\S]*componentIds[\s\S]*fetchComponentData/,
@@ -58,18 +63,20 @@ assert.match(adminPreviewSource, /filterChangesForValueKeys[\s\S]*?currentCompon
 assert.match(adminPreviewSource, /watch\(currentPageId[\s\S]*?refreshPreviewData\(\[\{\s*kind:\s*["']page["']/);
 assert.match(portalSource, /watch\(currentPageId[\s\S]*?handleFilterChange\(\[\{\s*kind:\s*["']page["']/);
 assert.match(portalSource, /dashboardFilterRefreshDebounceMs\(currentComponents\.value/, 'portal 必须使用共享筛选防抖策略');
-assert.match(portalSource, /CLICK_LINKAGE_BATCH_MS\s*=\s*50/, 'portal 点击联动必须使用 50ms 批处理窗口');
+assert.doesNotMatch(portalSource, /CLICK_LINKAGE_BATCH_MS\s*=\s*50/, 'portal 点击联动不能再固定等待 50ms');
 assert.match(portalSource, /scheduleFilterChange[\s\S]*handleFilterChange/, 'portal 筛选变更必须通过防抖调度后再刷新');
-assert.match(portalSource, /scheduleInteractionRefresh[\s\S]*handleFilterChange/, 'portal 点击联动和钻取必须通过 50ms 批处理调度后再刷新');
+assert.match(portalSource, /scheduleInteractionRefresh[\s\S]*queueMicrotask[\s\S]*handleFilterChange/, 'portal 点击联动和钻取必须在 microtask 内合并并刷新');
 assert.match(portalSource, /beginComponentRequest\(componentIds\)/, 'portal 组件数据请求必须创建组件级请求代际');
 assert.match(portalSource, /isCurrentForComponents\([^)]*componentIds/, 'portal 数据响应必须按组件代际判断，不得只依赖全局版本');
 assert.match(portalSource, /currentComponentsFromResponse\([^)]*componentIds/, 'portal 初始全量响应被局部刷新打断时必须过滤出仍然有效的组件数据');
 assert.doesNotMatch(portalSource, /async function fetchComponentData[\s\S]*?const version = requestCoordinator\.nextVersion\(\);/, 'portal 局部组件刷新不能递增全局请求版本');
 assert.match(adminPreviewSource, /dashboardFilterRefreshDebounceMs\([\s\S]*currentComponents\.value/, '管理端预览必须使用共享筛选防抖策略');
-assert.match(adminPreviewSource, /CLICK_LINKAGE_BATCH_MS\s*=\s*50/, '管理端预览点击联动必须使用 50ms 批处理窗口');
+assert.doesNotMatch(adminPreviewSource, /CLICK_LINKAGE_BATCH_MS\s*=\s*50/, '管理端预览点击联动不能再固定等待 50ms');
+assert.match(adminPreviewSource, /scheduleInteractionRefresh[\s\S]*queueMicrotask[\s\S]*refreshPreviewData/, '管理端预览点击联动必须在 microtask 内合并并刷新');
 const {
   affectedRuntimeComponentIds,
   buildDashboardRuntimePayload,
+  buildDashboardRuntimePayloadForAllPages,
   chartSelectionChangeComponentIds,
   createDashboardComponentIndex,
   dashboardRuntimeFingerprint,
@@ -215,6 +222,16 @@ const runtimeInput = {
 const previousSelections = {
   source_chart: { field: 'department', value: '电商部' },
 };
+assert.deepEqual(
+  toggleActiveChartSelection(undefined, 'source_chart', 'department', '电商部'),
+  { source_chart: { field: 'department', value: '电商部' } },
+  '未选中时点击 A 应立即选中 A',
+);
+assert.deepEqual(
+  toggleActiveChartSelection(previousSelections, 'source_chart', 'department', '客服部'),
+  { source_chart: { field: 'department', value: '客服部' } },
+  '已选 A 后点击同来源 B 应一步替换为 B',
+);
 const nextSelections = toggleActiveChartSelection(
   previousSelections,
   'other_source_chart',
@@ -235,6 +252,16 @@ assert.deepEqual(
   toggleActiveChartSelection(nextSelections, 'other_source_chart', 'category', '美妆'),
   {},
   '再次点击同一数据点应清空选中态，等价于清除筛选',
+);
+assert.deepEqual(
+  toggleActiveChartSelection({ alias_source_chart: { field: 'department', value: 123 } }, 'alias_source_chart', 'department', '123'),
+  {},
+  '数字和字符串形式的同一维度值应按运行时筛选语义视为同一选中点',
+);
+assert.deepEqual(
+  toggleActiveChartSelection(undefined, 'source_chart', 'department', null),
+  { source_chart: { field: 'department', value: null } },
+  '空值也是有效点击值，状态机不能把它误判为无选择',
 );
 
 const payload = buildDashboardRuntimePayload(runtimeInput);
@@ -389,6 +416,67 @@ assert.deepEqual(
   {
     shared_target_page_two: [{ field: 'stat_date', operator: 'between', value: ['2026-07-01', '2026-07-12'] }],
   },
+);
+assert.deepEqual(
+  buildDashboardRuntimePayloadForAllPages({
+    components: sharedContextComponents,
+    currentPageId: 'page_1',
+    filterValues: sharedFilterValues,
+  }).filters,
+  {
+    shared_target_page_one: [{ field: 'stat_date', operator: 'between', value: ['2026-07-01', '2026-07-12'] }],
+    shared_target_page_two: [{ field: 'stat_date', operator: 'between', value: ['2026-07-01', '2026-07-12'] }],
+    shared_target_page_four: [{ field: 'category', operator: 'eq', value: '家居' }],
+  },
+  '看板级数据刷新必须逐页计算筛选，第一页筛选不能污染其他页面的目标',
+);
+assert.deepEqual(
+  buildDashboardRuntimePayloadForAllPages({
+    components: [
+      {
+        id: 'page_one_source',
+        innerType: 'chart',
+        pageId: 'page_1',
+        viewConfig: {
+          datasetId: 'shared_dataset',
+          xField: ['department'],
+          clickLinkage: {
+            enabled: true,
+            sourceField: 'department',
+            targets: [
+              { componentId: 'page_one_target', targetField: 'department' },
+              { componentId: 'page_two_target', targetField: 'department' },
+            ],
+          },
+        },
+      },
+      {
+        id: 'page_one_target',
+        innerType: 'chart',
+        pageId: 'page_1',
+        viewConfig: { datasetId: 'shared_dataset', xField: ['department'] },
+      },
+      {
+        id: 'page_two_target',
+        innerType: 'chart',
+        pageId: 'page_2',
+        viewConfig: { datasetId: 'shared_dataset', xField: ['department'] },
+      },
+    ],
+    currentPageId: 'page_1',
+    chartSelections: {
+      page_one_source: { field: 'department', value: '电商部' },
+    },
+  }).interactionFilters,
+  {
+    page_one_target: [{
+      field: 'department',
+      operator: 'eq',
+      value: '电商部',
+      sourceComponentId: 'page_one_source',
+    }],
+  },
+  '看板级数据刷新必须保留点击联动的页边界，第一页选中态不能作用到第二页',
 );
 assert.deepEqual(
   affectedRuntimeComponentIds({

@@ -12,7 +12,7 @@ import {
 import type { DashboardChartOverrides, DashboardChartSourceRef, DashboardRenderTokens } from '@sanqingqi/schemas';
 import type { Repository } from 'typeorm';
 import { AnalysisTableEntity, DashboardComponentDependencyEntity, DashboardDefinitionResolutionEntity } from '../../database/entities';
-import { projectAnalysisInput } from './analysis-flow-projection';
+import { projectAnalysisInput, projectAnalysisInputNode } from './analysis-flow-projection';
 
 type ResolutionDiagnostic = {
   code: string;
@@ -28,6 +28,58 @@ export class DashboardResolutionService {
     @InjectRepository(DashboardDefinitionResolutionEntity) private readonly resolutionRepository: Repository<any>,
     @InjectRepository(DashboardComponentDependencyEntity) private readonly dependencyRepository: Repository<any>,
   ) {}
+
+  async resolveFilterOptionSource(source: {
+    sourceId: string;
+    analysisStepId?: string;
+    inputNodeId?: string;
+    field: string;
+  }): Promise<{
+    analysisStepId?: string;
+    datasetId: string;
+    sourceTableName?: string;
+    inputNodeId: string;
+    availableFields: string[];
+    flowSnapshot: unknown;
+    sourceRevision: string;
+  }> {
+    const analysis = await this.analysisRepository.findOne({ where: { id: source.sourceId } });
+    if (!analysis) throw Object.assign(new Error('analysis source missing'), { code: 'REFERENCE_MISSING' });
+
+    const analysisStepId = String(source.analysisStepId ?? '').trim();
+    const requestedInputNodeId = String(source.inputNodeId ?? '').trim();
+    let projection;
+    if (analysisStepId) {
+      projection = projectAnalysisInput(analysis.flowConfig, analysisStepId);
+      if (requestedInputNodeId && projection.inputNodeId !== requestedInputNodeId) {
+        throw Object.assign(new Error('analysis source selection mismatch'), { code: 'SOURCE_MISMATCH' });
+      }
+    } else if (requestedInputNodeId) {
+      projection = projectAnalysisInputNode(analysis.flowConfig, requestedInputNodeId);
+    } else {
+      const chartSteps = this.analysisChartSteps(analysis.flowConfig);
+      const inputNodeIds = [...new Set(chartSteps.map((step) => step.inputNodeId).filter(Boolean))];
+      if (inputNodeIds.length !== 1) {
+        throw Object.assign(new Error('analysis source is ambiguous'), { code: 'SOURCE_AMBIGUOUS' });
+      }
+      projection = projectAnalysisInputNode(analysis.flowConfig, inputNodeIds[0]);
+    }
+
+    const field = String(source.field ?? '').trim();
+    if (!field || (projection.outputFieldsComplete && !projection.outputFields.includes(field))) {
+      throw Object.assign(new Error('analysis source field missing'), { code: 'FIELD_MISSING', field });
+    }
+    const sourceRevision = String(analysis.updatedAt?.getTime?.() ?? '').trim();
+    if (!sourceRevision) throw Object.assign(new Error('analysis source revision missing'), { code: 'SOURCE_REVISION_MISSING' });
+    return {
+      ...(analysisStepId ? { analysisStepId } : {}),
+      datasetId: String(analysis.datasetId ?? '').trim(),
+      inputNodeId: projection.inputNodeId,
+      availableFields: [...projection.outputFields],
+      flowSnapshot: structuredClone(projection.frozenFlowSnapshot),
+      sourceRevision,
+    };
+  }
 
   async resolveComponent(binding: Record<string, any>, dashboardOwned: Record<string, unknown>, _theme: DashboardRenderTokens) {
     const previous = await this.resolutionRepository.findOne({ where: { dashboardId: binding.dashboardId, componentId: binding.componentId } });
@@ -62,21 +114,67 @@ export class DashboardResolutionService {
       sourceRefResult.diagnostics,
     );
     if (lockedDefinition) {
-      const entity = previous ?? this.resolutionRepository.create({ dashboardId: binding.dashboardId, componentId: binding.componentId });
-      Object.assign(entity, {
-        resolvedDefinition: lockedDefinition,
-        lastGoodDefinition: lockedDefinition,
-        sourceRevision: sourceRef.sourceRevision,
-        sourceFingerprint: sourceRef.sourceFingerprint,
-        status: 'ready',
-        issues: [],
-        availableFilterFields: Array.isArray(lockedDefinition.queryPlan?.requiredFields)
-          ? lockedDefinition.queryPlan.requiredFields
-          : [],
-        lastSuccessAt: new Date(),
-      });
-      await this.resolutionRepository.save(entity);
-      return { definition: lockedDefinition, status: 'ready', projection: null };
+      const analysis = await this.analysisRepository.findOne({ where: { id: sourceRef.analysisTableId } });
+      if (!analysis) return this.failure(binding, previous, 'REFERENCE_MISSING', []);
+      try {
+        const projection = projectAnalysisInput(analysis.flowConfig, sourceRef.analysisStepId);
+        const requiredFields = Array.isArray(lockedDefinition.queryPlan?.requiredFields)
+          ? lockedDefinition.queryPlan.requiredFields.map((field: unknown) => String(field ?? '').trim()).filter(Boolean)
+          : [];
+        const missingFields = projection.outputFieldsComplete
+          ? requiredFields.filter((field: string) => !projection.outputFields.includes(field))
+          : [];
+        if (missingFields.length) return this.failure(binding, previous, 'FIELD_MISSING', missingFields);
+
+        const lockedDataSource = this.isRecord(lockedDefinition.chartSpec?.dataSource)
+          ? lockedDefinition.chartSpec.dataSource
+          : {};
+        const executableDefinition = {
+          ...lockedDefinition,
+          datasetId: String(
+            lockedDefinition.datasetId
+            || lockedDataSource.datasetId
+            || analysis.datasetId
+            || '',
+          ).trim(),
+          inputNodeId: String(
+            lockedDefinition.inputNodeId
+            || lockedDefinition.queryPlan?.inputNodeId
+            || projection.inputNodeId
+            || '',
+          ).trim(),
+        };
+        const entity = previous ?? this.resolutionRepository.create({ dashboardId: binding.dashboardId, componentId: binding.componentId });
+        Object.assign(entity, {
+          resolvedDefinition: executableDefinition,
+          lastGoodDefinition: executableDefinition,
+          sourceRevision: sourceRef.sourceRevision,
+          sourceFingerprint: sourceRef.sourceFingerprint,
+          status: 'ready',
+          issues: [],
+          availableFilterFields: projection.outputFields,
+          lastSuccessAt: new Date(),
+        });
+        await this.resolutionRepository.save(entity);
+        await this.dependencyRepository.delete({
+          dashboardId: String(binding.dashboardId),
+          componentId: String(binding.componentId),
+          analysisTableId: sourceRef.analysisTableId,
+        });
+        await this.dependencyRepository.save(this.dependencyRepository.create({
+          dashboardId: String(binding.dashboardId),
+          componentId: String(binding.componentId),
+          analysisTableId: sourceRef.analysisTableId,
+          inputNodeId: projection.inputNodeId || null,
+          datasetId: executableDefinition.datasetId || projection.datasetIds[0] || null,
+          upstreamNodeIds: projection.upstreamNodeIds,
+          upstreamFingerprints: projection.nodeFingerprints,
+        }));
+        return { definition: executableDefinition, status: 'ready', projection };
+      } catch (error: any) {
+        const code = error?.code === 'STEP_MISSING' ? 'STEP_MISSING' : 'SOURCE_UNAVAILABLE';
+        return this.failure(binding, previous, code, []);
+      }
     }
     const analysis = await this.analysisRepository.findOne({ where: { id: sourceRef.analysisTableId } });
     if (!analysis) return this.failure(binding, previous, 'REFERENCE_MISSING', []);
@@ -108,7 +206,7 @@ export class DashboardResolutionService {
           ? { field: definition.sortField, direction: definition.sortDirection }
           : undefined,
       });
-      const missingFields = projection.outputFields.length
+      const missingFields = projection.outputFieldsComplete
         ? queryPlan.requiredFields.filter((field) => !projection.outputFields.includes(field))
         : [];
       if (missingFields.length) return this.failure(binding, previous, 'FIELD_MISSING', missingFields);
@@ -316,6 +414,33 @@ export class DashboardResolutionService {
 
   private isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  private analysisChartSteps(flowConfig: unknown): Array<{ id: string; inputNodeId: string }> {
+    let parsed = flowConfig;
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        parsed = [];
+      }
+    }
+    const root = this.isRecord(parsed) ? parsed : {};
+    const nodes = (Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(root.nodes)
+        ? root.nodes
+        : Array.isArray(root.steps)
+          ? root.steps
+          : []) as Array<Record<string, unknown>>;
+    return nodes.flatMap((node) => {
+      const type = String(node?.nodeType ?? node?.stepType ?? node?.type ?? '').trim();
+      if (type && type !== 'chart') return [];
+      const config = this.isRecord(node?.config) ? node.config : {};
+      const id = String(node?.nodeId ?? node?.stepId ?? node?.id ?? '').trim();
+      const inputNodeId = String(node?.inputNodeId ?? config.inputNodeId ?? '').trim();
+      return id && inputNodeId ? [{ id, inputNodeId }] : [];
+    }).sort((left, right) => left.id.localeCompare(right.id));
   }
 
   private titleOverride(

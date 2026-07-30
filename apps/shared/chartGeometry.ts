@@ -6,6 +6,12 @@ import {
   type ChartViewportMode,
   type ChartViewportTextMeasurements,
 } from './chartViewport';
+import { resolveCategoryValueLabelPacking } from './categoryNavigator';
+import {
+  CATEGORY_AXIS_MAX_CROSS_RATIO,
+  resolveCategoryAxisLayout,
+} from './categoryAxisLayout';
+export { resolveCategoryAxisLayout } from './categoryAxisLayout';
 import type { ChartRenderedMeasurement, Rect } from './chartRenderedMeasurement';
 import {
   resolveHorizontalBarRenderedLabels,
@@ -13,9 +19,16 @@ import {
 } from './horizontalBarLabelGeometry';
 import { measureText as measureZrenderText } from 'zrender/lib/contain/text.js';
 import { collectGraphemes } from 'unicode-segmenter/grapheme';
+import {
+  CHART_FONT_FAMILY,
+  CHART_TYPOGRAPHY,
+  resolveChartTypography,
+  type ChartTypographyScale,
+} from './chartTypography';
+export { CHART_FONT_FAMILY } from './chartTypography';
 
-export const CHART_FONT_FAMILY = 'SimSun, "宋体", STSong, serif';
-export const MINIMUM_CHART_FONT_SIZE = 11;
+export const MINIMUM_CHART_FONT_SIZE = CHART_TYPOGRAPHY.compact.minimumVisual;
+const MINIMUM_CHART_DATA_LABEL_FONT_SIZE = MINIMUM_CHART_FONT_SIZE;
 const MINIMUM_BAR_WIDTH = 4;
 
 export type ChartAdaptiveMode = ChartViewportMode;
@@ -23,16 +36,13 @@ export type ChartGeometryStrategy = ChartViewportGeometryStrategy;
 
 export type ResolveChartGeometryInput = {
   chartType: string;
+  typography?: ChartTypographyScale;
   fontFamily?: string;
   measureText?: (text: string, fontSize: number, fontFamily: string) => number;
   logicalSize?: { width?: unknown; height?: unknown };
-  renderScale?: number;
   categories?: readonly unknown[];
   totalSeriesCount?: number;
   barSeriesCount?: number;
-  axisFontSize?: unknown;
-  dataLabelFontSize?: unknown;
-  titleFontSize?: unknown;
   legendRequested?: boolean;
   longestValueLabelWidth?: number;
   categoryGapPercent?: unknown;
@@ -68,7 +78,6 @@ export type ChartGeometry = {
     chartType: string;
     fontFamily: string;
     logicalSize: { width: number; height: number };
-    renderScale: number;
     categories: string[];
     sourceCategoryCount: number;
     totalSeriesCount: number;
@@ -76,6 +85,7 @@ export type ChartGeometry = {
     axisFontSize: number;
     dataLabelFontSize: number;
     titleFontSize: number;
+    typography: ChartTypographyScale;
     legendRequested: boolean;
     longestValueLabelWidth: number;
     categoryGapPercent: number;
@@ -100,8 +110,9 @@ const MAX_LOGICAL_SIZE = 100_000;
 const MAX_SERIES_COUNT = 1_000;
 const MAX_CATEGORY_COUNT = 50_000;
 const MINIMUM_VISUAL_LEGEND_WIDTH = 260;
-const MINIMUM_VISUAL_LEGEND_HEIGHT = 180;
-const MAX_NAVIGATOR_LEGEND_VISUAL_HEIGHT = 260;
+const COMPACT_VISUAL_LEGEND_BAND = 20;
+const REGULAR_VISUAL_LEGEND_BAND = 24;
+const HORIZONTAL_NAVIGATOR_VISUAL_BAND = 20;
 
 function finite(value: unknown, fallback: number): number {
   const numeric = Number(value);
@@ -111,10 +122,6 @@ function finite(value: unknown, fallback: number): number {
 function finitePositive(value: unknown, fallback: number): number {
   const numeric = Number(value);
   return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
-}
-
-function normalizedLogicalFontSize(value: unknown, scale: number, fallback: number): number {
-  return Math.max(finitePositive(value, fallback), MINIMUM_CHART_FONT_SIZE / scale);
 }
 
 function nonNegativeInteger(value: unknown, fallback = 0): number {
@@ -145,7 +152,7 @@ function percentile(values: number[], fraction: number): number {
 }
 
 function resolveMode(width: number, height: number): ChartAdaptiveMode {
-  if (width < 96 || height < 64) return 'micro';
+  if ((width <= 100 && height <= 100) || width < 96 || height < 64) return 'micro';
   if (width < 280 || height < 150) return 'compact';
   return 'regular';
 }
@@ -164,22 +171,18 @@ function minimumWrappedColumnCategorySpan(
   input: NormalizedChartGeometryInput,
   categoryMetrics: CategoryMetrics,
   visualAxisFontSize: number,
-  scale: number,
 ): number {
   const padding = Math.max(6, visualAxisFontSize * 0.55);
   const readableFloor = visualAxisFontSize * 2.2;
   const textBasis = Math.min(
     visualAxisFontSize * 8,
-    Math.max(categoryMetrics.percentile80, input.longestValueLabelWidth * scale),
+    categoryMetrics.percentile80,
   );
   const twoLineReadableSpan = textBasis / 2 + padding;
-  const valueLabelReadableSpan = input.longestValueLabelWidth > 0
-    ? input.longestValueLabelWidth * scale
-    : 0;
   const textSlotSpan = clamp(
-    Math.ceil(Math.max(readableFloor, twoLineReadableSpan, valueLabelReadableSpan)),
+    Math.ceil(Math.max(readableFloor, twoLineReadableSpan)),
     Math.ceil(readableFloor),
-    96,
+    input.totalSeriesCount > 1 ? 96 : 84,
   );
   return Math.max(textSlotSpan, minimumBarGroupSlotSpan(input));
 }
@@ -397,21 +400,25 @@ function normalizeInput(input: ResolveChartGeometryInput): NormalizedChartGeomet
   const rawFixedWidth = Number(input.fixedWidth);
   const fixedWidth = Number.isFinite(rawFixedWidth) ? clamp(rawFixedWidth, 8, 96) : undefined;
   const widthMode = input.widthMode === 'fixed' && fixedWidth !== undefined ? 'fixed' : 'auto';
+  const logicalSize = {
+    width: Math.min(MAX_LOGICAL_SIZE, finitePositive(input.logicalSize?.width, 360)),
+    height: Math.min(MAX_LOGICAL_SIZE, finitePositive(input.logicalSize?.height, 240)),
+  };
+  const typography = input.typography
+    ? { ...input.typography }
+    : resolveChartTypography(logicalSize);
   return {
     chartType: String(input.chartType || 'bar'),
-    fontFamily: String(input.fontFamily || CHART_FONT_FAMILY),
-    logicalSize: {
-      width: Math.min(MAX_LOGICAL_SIZE, finitePositive(input.logicalSize?.width, 360)),
-      height: Math.min(MAX_LOGICAL_SIZE, finitePositive(input.logicalSize?.height, 240)),
-    },
-    renderScale: clamp(finite(input.renderScale, 1), 0.05, 4),
+    fontFamily: CHART_FONT_FAMILY,
+    logicalSize,
     categories,
     sourceCategoryCount: categories.length,
     totalSeriesCount: Math.min(MAX_SERIES_COUNT, Math.max(1, nonNegativeInteger(input.totalSeriesCount, 1))),
     barSeriesCount: Math.min(MAX_SERIES_COUNT, nonNegativeInteger(input.barSeriesCount, 0)),
-    axisFontSize: normalizedLogicalFontSize(input.axisFontSize, clamp(finite(input.renderScale, 1), 0.05, 4), MINIMUM_CHART_FONT_SIZE),
-    dataLabelFontSize: normalizedLogicalFontSize(input.dataLabelFontSize, clamp(finite(input.renderScale, 1), 0.05, 4), MINIMUM_CHART_FONT_SIZE),
-    titleFontSize: normalizedLogicalFontSize(input.titleFontSize, clamp(finite(input.renderScale, 1), 0.05, 4), 13),
+    axisFontSize: typography.axis,
+    dataLabelFontSize: typography.dataLabel,
+    titleFontSize: typography.title,
+    typography,
     legendRequested: input.legendRequested === true,
     longestValueLabelWidth: Math.max(0, finite(input.longestValueLabelWidth, 0)),
     categoryGapPercent: normalizedPercent(input.categoryGapPercent, 80, 20),
@@ -431,7 +438,7 @@ function defaultViewportInput(
     chartType: input.chartType,
     seriesCount: input.totalSeriesCount,
     logicalSize: input.logicalSize,
-    renderScale: input.renderScale,
+    renderScale: 1,
     title: { visible: false, height: 0 },
     legend: { visible: true, position: 'bottom', height: 24 },
     axes: {
@@ -443,8 +450,8 @@ function defaultViewportInput(
       categoryCount: categories.length,
       seriesCount: input.totalSeriesCount,
       longestCategoryWidth: categoryMetrics.longestWidth,
-      longestValueLabelWidth: input.longestValueLabelWidth * input.renderScale,
-      labelHeight: Math.max(MINIMUM_CHART_FONT_SIZE, input.axisFontSize * input.renderScale),
+      longestValueLabelWidth: input.longestValueLabelWidth,
+      labelHeight: Math.max(MINIMUM_CHART_FONT_SIZE, input.axisFontSize),
     },
   };
 }
@@ -452,73 +459,135 @@ function defaultViewportInput(
 function resolveStrategy(
   input: NormalizedChartGeometryInput,
   categoryMetrics: CategoryMetrics,
-  plotSize?: { width: number; height: number },
+  plotSize?: { width: number; height: number; categoryAxisCrossSpan?: number },
   explicitRightLabels = false,
+  hasDualValueAxes = false,
+  dataLabelsVisible = false,
 ): ChartGeometryStrategy {
-  const scale = input.renderScale;
-  const width = Math.max(0, finite(plotSize?.width, input.logicalSize.width) * scale);
-  const height = Math.max(0, finite(plotSize?.height, input.logicalSize.height) * scale);
-  const canvasWidth = input.logicalSize.width * scale;
+  const width = Math.max(0, finite(plotSize?.width, input.logicalSize.width));
+  const height = Math.max(0, finite(plotSize?.height, input.logicalSize.height));
+  const canvasWidth = input.logicalSize.width;
+  const canvasHeight = input.logicalSize.height;
   const mode = resolveMode(width, height);
   const categoryAxis = input.chartType === 'horizontalBar' ? 'y' : 'x';
   const totalSeriesCount = input.totalSeriesCount;
   const barSeriesCount = input.barSeriesCount;
-  const visualAxisFontSize = input.axisFontSize * scale;
-  const visualDataLabelFontSize = input.dataLabelFontSize * scale;
-  const horizontalCategoryBand = Math.min(canvasWidth * 0.31, 220);
-  const horizontalCategoryTextWidth = Math.max(
-    visualAxisFontSize * 2,
-    horizontalCategoryBand - (mode === 'regular' ? 14 : 8),
+  const visualAxisFontSize = input.axisFontSize;
+  const visualDataLabelFontSize = input.dataLabelFontSize;
+  const visualValueLabelWidth = input.longestValueLabelWidth;
+  const visualLegendBand = canvasHeight < 190
+    ? COMPACT_VISUAL_LEGEND_BAND
+    : REGULAR_VISUAL_LEGEND_BAND;
+  const measuredLabelScale = dataLabelsVisible
+    && categoryAxis === 'x'
+    && visualValueLabelWidth > width * 0.96
+    ? Math.max(
+        MINIMUM_CHART_DATA_LABEL_FONT_SIZE / Math.max(1, visualDataLabelFontSize),
+        (width * 0.96) / visualValueLabelWidth,
+      )
+    : 1;
+  const adaptiveVisualDataLabelFontSize = visualDataLabelFontSize * Math.min(1, measuredLabelScale);
+  const minimumMarkSpan = minimumBarGroupSlotSpan(input);
+  const requestedCategoryAxisCrossSpan = Number(plotSize?.categoryAxisCrossSpan);
+  const availableCategoryAxisCrossSpan = Number.isFinite(requestedCategoryAxisCrossSpan)
+    && requestedCategoryAxisCrossSpan > 0
+    ? requestedCategoryAxisCrossSpan
+    : canvasHeight * CATEGORY_AXIS_MAX_CROSS_RATIO;
+  const categoryLabel = categoryAxis === 'x'
+      ? resolveCategoryAxisLayout({
+        plotLength: width,
+        categoryCount: input.sourceCategoryCount,
+        fontSize: visualAxisFontSize,
+        measuredWidths: categoryMetrics.widths,
+        minimumMarkSpan,
+        availableCrossSpan: Math.max(
+          visualAxisFontSize * 2.36,
+          availableCategoryAxisCrossSpan,
+        ),
+      })
+    : {
+        rotation: 0 as const,
+        maxLines: 2 as const,
+        overflow: 'breakAll' as const,
+        minimumSlotSpan: Math.max(
+          minimumMarkSpan,
+          visualAxisFontSize * 1.25,
+          explicitRightLabels ? visualDataLabelFontSize * 1.2 : 0,
+        ),
+        visibleCount: input.sourceCategoryCount,
+        navigatorRequired: false,
+      };
+  const labelPacking = resolveCategoryValueLabelPacking({
+    plotWidth: width,
+    plotHeight: height,
+    labelWidth: visualValueLabelWidth * Math.min(1, measuredLabelScale),
+    labelHeight: adaptiveVisualDataLabelFontSize,
+    seriesCount: totalSeriesCount,
+    visible: dataLabelsVisible && categoryAxis === 'x',
+  });
+  const minimumCategorySpan = Math.max(
+    categoryLabel.minimumSlotSpan,
+    labelPacking.minimumSlotSpan,
   );
-  const horizontalCategoryLineCount = Math.max(
-    1,
-    Math.ceil(categoryMetrics.longestWidth / Math.max(1, horizontalCategoryTextWidth)),
+  const likelyNeedsHorizontalNavigator = categoryAxis === 'x'
+    && input.sourceCategoryCount * Math.max(1, minimumCategorySpan) > Math.max(1, canvasWidth);
+  const horizontalNavigatorBand = likelyNeedsHorizontalNavigator
+    ? HORIZONTAL_NAVIGATOR_VISUAL_BAND + (mode === 'regular' ? 8 : 7)
+    : 0;
+  const xAxisMinimumBand = categoryAxis === 'x'
+    ? Math.max(
+        visualAxisFontSize * 1.18 + (mode === 'regular' ? 5 : 4),
+        MINIMUM_CHART_FONT_SIZE + 4,
+      )
+    : 0;
+  const edgeBudget = Math.max(2, Math.min(mode === 'regular' ? 8 : 4, canvasWidth * 0.1, canvasHeight * 0.1));
+  const minimumPlotHeightWithLegend = Math.max(
+    64,
+    visualAxisFontSize * 4.2,
+    visualDataLabelFontSize * 3.6,
   );
-  const horizontalCategoryTextHeight = horizontalCategoryLineCount * visualAxisFontSize * 1.18;
-  const horizontalValueTextWidth = Math.max(visualDataLabelFontSize * 2, canvasWidth * 0.35);
-  const horizontalValueLineCount = Math.max(
-    1,
-    Math.ceil(input.longestValueLabelWidth * scale / Math.max(1, horizontalValueTextWidth)),
-  );
-  const horizontalLabelLaneGap = Math.max(0.6, visualDataLabelFontSize * 0.1);
-  const horizontalLabelBlockHeight = visualDataLabelFontSize * horizontalValueLineCount;
-  const horizontalLabelLanesHeight = totalSeriesCount * horizontalLabelBlockHeight
-    + Math.max(0, totalSeriesCount - 1) * horizontalLabelLaneGap;
-  const minimumCategorySpan = categoryAxis === 'x'
-    ? minimumWrappedColumnCategorySpan(input, categoryMetrics, visualAxisFontSize, scale)
-    : Math.max(
-        Math.ceil(MINIMUM_CHART_FONT_SIZE * 1.35),
-        ...(explicitRightLabels ? [] : [
-          Math.ceil(horizontalCategoryTextHeight),
-          Math.ceil(horizontalLabelLanesHeight),
-        ]),
-        minimumBarGroupSlotSpan(input),
-      );
-  const navigatorLikely = categoryAxis === 'x'
-    && input.sourceCategoryCount > 0
-    && input.sourceCategoryCount * minimumCategorySpan > width;
-  const constrainedByNavigatorBand = navigatorLikely
-    && input.logicalSize.height * scale <= MAX_NAVIGATOR_LEGEND_VISUAL_HEIGHT;
+  const compactLegendFitsHeight = canvasHeight
+    >= edgeBudget
+      + visualLegendBand
+      + xAxisMinimumBand
+      + horizontalNavigatorBand
+      + minimumPlotHeightWithLegend;
   const visualLegendFits = categoryAxis !== 'x'
     || (
-      canvasWidth > MINIMUM_VISUAL_LEGEND_WIDTH
-      && input.logicalSize.height * scale > MINIMUM_VISUAL_LEGEND_HEIGHT
-      && !constrainedByNavigatorBand
+      canvasWidth >= MINIMUM_VISUAL_LEGEND_WIDTH
+      && compactLegendFitsHeight
     );
   const legendVisible = input.legendRequested && totalSeriesCount > 1 && visualLegendFits;
+  const compactDualAxisBudget = categoryAxis === 'x'
+    && input.chartType === 'combo'
+    && hasDualValueAxes
+    && totalSeriesCount > 1
+    && input.sourceCategoryCount <= 6
+    && input.logicalSize.width <= 640
+    && input.logicalSize.height <= 240;
+  const reserveOutsideValueAxisLabels = mode !== 'micro' && !compactDualAxisBudget;
   return {
     mode,
     text: {
       axisFontSize: input.axisFontSize,
-      labelFontSize: input.dataLabelFontSize,
+      labelFontSize: adaptiveVisualDataLabelFontSize,
       titleFontSize: input.titleFontSize,
-      minimumVisualFontSize: MINIMUM_CHART_FONT_SIZE,
+      minimumVisualFontSize: input.typography.minimumVisual,
     },
-    axis: { valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2, showNames: mode === 'regular', reserveOutsideLabels: mode !== 'micro' },
+    axis: {
+      valueSplitNumber: mode === 'regular' ? 5 : mode === 'compact' ? 3 : 2,
+      showNames: mode === 'regular' && reserveOutsideValueAxisLabels,
+      reserveOutsideLabels: reserveOutsideValueAxisLabels,
+      categoryLabel: {
+        rotation: categoryLabel.rotation,
+        maxLines: categoryLabel.maxLines,
+        overflow: categoryLabel.overflow,
+      },
+    },
     legend: { visible: legendVisible, position: legendVisible ? 'bottom' : 'none', mode: legendVisible ? 'scroll' : 'plain' },
     bar: { autoWidth: true, targetOccupancy: mode === 'regular' ? 0.68 : mode === 'compact' ? 0.78 : 0.82, minimumWidth: MINIMUM_BAR_WIDTH },
     navigator: { categoryAxis, orientation: categoryAxis === 'x' ? 'horizontal' : 'vertical', minimumCategorySpan },
-    minimumVisibleCategories: 1,
+    minimumVisibleCategories: canvasWidth >= 200 && canvasHeight >= 150 && input.sourceCategoryCount >= 2 ? 2 : 1,
     preserveAllSeries: true,
   };
 }
@@ -569,21 +638,27 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
   const normalizedInput = normalizeInput(input);
   const viewportInput = input.viewportInput || {};
   const explicitRightLabels = viewportInput.dataLabels?.placement === 'right';
-  const visualAxisFontSize = Math.max(
-    MINIMUM_CHART_FONT_SIZE,
-    normalizedInput.axisFontSize * normalizedInput.renderScale,
+  const hasDualValueAxes = Boolean(
+    viewportInput.axes?.yRight?.visible
+      && viewportInput.axes.yRight.type === 'value',
   );
-  const visualDataLabelFontSize = Math.max(
-    MINIMUM_CHART_FONT_SIZE,
-    normalizedInput.dataLabelFontSize * normalizedInput.renderScale,
-  );
+  const visualAxisFontSize = normalizedInput.axisFontSize;
+  const visualDataLabelFontSize = normalizedInput.dataLabelFontSize;
   const categoryMetrics = measureCategoryMetrics(
     normalizedInput.categories,
     visualAxisFontSize,
     input.measureText ?? measureChartText,
     normalizedInput.fontFamily,
   );
-  let strategy = resolveStrategy(normalizedInput, categoryMetrics, undefined, explicitRightLabels);
+  const dataLabelsVisible = viewportInput.dataLabels?.visible === true;
+  let strategy = resolveStrategy(
+    normalizedInput,
+    categoryMetrics,
+    undefined,
+    explicitRightLabels,
+    hasDualValueAxes,
+    dataLabelsVisible,
+  );
   const defaults = defaultViewportInput(normalizedInput, categoryMetrics);
   const categoryNavigation = viewportInput.categoryNavigation || defaults.categoryNavigation;
   const spatialInput: ChartViewportInput = {
@@ -592,7 +667,7 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
     chartType: normalizedInput.chartType,
     seriesCount: normalizedInput.totalSeriesCount,
     logicalSize: normalizedInput.logicalSize,
-    renderScale: normalizedInput.renderScale,
+    renderScale: 1,
     legend: {
       ...defaults.legend,
       ...viewportInput.legend,
@@ -613,7 +688,7 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
       ...viewportInput.dataLabels,
       fontSize: strategy.text.labelFontSize,
       minimumFontSize: Math.max(
-        MINIMUM_CHART_FONT_SIZE / normalizedInput.renderScale,
+        normalizedInput.typography.minimumVisual,
         Math.min(
           strategy.text.labelFontSize,
           finitePositive(viewportInput.dataLabels?.minimumFontSize, strategy.text.labelFontSize),
@@ -628,10 +703,13 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
         0,
         finite(
           categoryNavigation?.longestValueLabelWidth,
-          normalizedInput.longestValueLabelWidth * normalizedInput.renderScale,
+          normalizedInput.longestValueLabelWidth,
         ),
       ),
       labelHeight: Math.max(0, finite(categoryNavigation?.labelHeight, visualAxisFontSize)),
+      maximumVisibleCount: Number.isFinite(Number(categoryNavigation?.maximumVisibleCount))
+        ? Math.max(1, nonNegativeInteger(categoryNavigation?.maximumVisibleCount, 1))
+        : undefined,
     },
     geometryStrategy: strategy,
   };
@@ -678,17 +756,42 @@ export function resolveChartGeometry(input: ResolveChartGeometryInput): ChartGeo
     );
   }
   let viewport = resolveChartViewport(spatialInput);
-  const measuredStrategy = resolveStrategy(
-    normalizedInput,
-    categoryMetrics,
-    { width: viewport.safePlot.width, height: viewport.safePlot.height },
-    explicitRightLabels,
-  );
-  const modeDowngraded = strategy.mode === 'regular'
-    ? measuredStrategy.mode !== 'regular'
-    : strategy.mode === 'compact' && measuredStrategy.mode === 'micro';
-  if (modeDowngraded) {
-    strategy = measuredStrategy;
+  let legendLockedHidden = !strategy.legend.visible;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const categoryAxisCrossSpan = normalizedInput.chartType === 'horizontalBar'
+      ? undefined
+      : viewport.axes.x.crossSpanBudget;
+    const measuredStrategy = resolveStrategy(
+      normalizedInput,
+      categoryMetrics,
+      {
+        width: viewport.safePlot.width,
+        height: viewport.safePlot.height,
+        categoryAxisCrossSpan,
+      },
+      explicitRightLabels,
+      hasDualValueAxes,
+      dataLabelsVisible,
+    );
+    legendLockedHidden ||= !measuredStrategy.legend.visible;
+    strategy = {
+      ...strategy,
+      text: {
+        ...strategy.text,
+        labelFontSize: measuredStrategy.text.labelFontSize,
+      },
+      axis: {
+        ...strategy.axis,
+        categoryLabel: measuredStrategy.axis.categoryLabel,
+      },
+      legend: legendLockedHidden
+        ? { visible: false, position: 'none', mode: 'plain' }
+        : measuredStrategy.legend,
+      navigator: {
+        ...strategy.navigator,
+        minimumCategorySpan: measuredStrategy.navigator.minimumCategorySpan,
+      },
+    };
     viewport = resolveChartViewport({
       ...spatialInput,
       legend: { ...spatialInput.legend, visible: strategy.legend.visible, position: strategy.legend.position },

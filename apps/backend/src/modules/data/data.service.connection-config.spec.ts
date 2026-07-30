@@ -230,6 +230,48 @@ describe('DataService database connection config validation', () => {
     expect(Client).not.toHaveBeenCalled();
   });
 
+  it('replaces a legacy plaintext password with a newly supplied encrypted password', async () => {
+    const { service, dataSources, secretProtection } = createService();
+    await dataSources.save({
+      id: 'src1', sourceCode: 'pg1', sourceName: 'Postgres', sourceType: 'postgresql', connectionMode: 'direct',
+      configJson: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: 'legacy-password',
+      },
+    });
+
+    const result = await service.updateDataSource('src1', {
+      config: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: 'replacement-password',
+      },
+    } as any);
+
+    expect(result.configJson.password).toBe('******');
+    expect(isSecretEnvelope(dataSources.rows[0].configJson.password)).toBe(true);
+    expect(JSON.stringify(dataSources.rows[0].configJson)).not.toContain('legacy-password');
+    expect(JSON.stringify(dataSources.rows[0].configJson)).not.toContain('replacement-password');
+    await expect(secretProtection.revealSensitiveValues(dataSources.rows[0].configJson, {
+      scope: 'data-source:pg1',
+    })).resolves.toEqual(expect.objectContaining({ password: 'replacement-password' }));
+  });
+
+  it('does not implicitly migrate a legacy plaintext password from a redacted placeholder', async () => {
+    const { service, dataSources } = createService();
+    await dataSources.save({
+      id: 'src1', sourceCode: 'pg1', sourceName: 'Postgres', sourceType: 'postgresql', connectionMode: 'direct',
+      configJson: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: 'legacy-password',
+      },
+    });
+
+    await expect(service.updateDataSource('src1', {
+      config: {
+        host: 'db.example.com', port: 5432, database: 'sales', username: 'reader', password: '******',
+      },
+    } as any)).rejects.toThrow('未迁移');
+
+    expect(dataSources.rows[0].configJson.password).toBe('legacy-password');
+  });
+
   it('redacts credentials from connection errors and returned messages', async () => {
     (Client as unknown as jest.Mock).mockImplementation(() => ({
       connect: jest.fn().mockRejectedValue(new Error(

@@ -488,24 +488,11 @@ export const useDashboardEditorStore = defineStore('dashboardEditor', () => {
     recordSnapshot();
   }
 
-  function applyCurrentLayoutVariantToComponents() {
-    const layoutVariant = materializeDashboardLayoutVariant({
-      layoutMode: canvasStyle.value.layoutMode,
-      components: componentData.value,
-      canvasStyle: canvasStyle.value,
-      pages: pages.value,
-      currentPageId: currentPageId.value,
-    });
-    componentData.value = layoutVariant.components as EditorComponent[];
-    if (layoutVariant.pageId) currentPageId.value = layoutVariant.pageId;
-  }
-
   function mergeAnalysisDefinitions(fragments: DashboardComponentDefinitionFragment[]) {
     const result = mergeAnalysisOwnedComponentDefinitions(componentData.value, fragments);
     if (result.changedIds.length === 0) return;
     const selectedId = curComponent.value?.id;
     componentData.value = result.components as EditorComponent[];
-    applyCurrentLayoutVariantToComponents();
     if (selectedId) {
       const selectedIndex = componentData.value.findIndex((component) => component.id === selectedId);
       curComponent.value = selectedIndex >= 0 ? componentData.value[selectedIndex] : null;
@@ -904,15 +891,15 @@ export const useDashboardEditorStore = defineStore('dashboardEditor', () => {
         [canvasStyle.value.layoutMode || 'commandScreen']: captureDashboardLayoutVisualState(canvasStyle.value),
       };
     }
-    const layoutVariant = materializeDashboardLayoutVariant({
-      layoutMode: canvasStyle.value.layoutMode,
-      components: deepCopy(componentData.value),
-      canvasStyle: canvasStyle.value,
-      pages: pages.value,
-      currentPageId: currentPageId.value,
-    });
-    componentData.value = layoutVariant.components as EditorComponent[];
-    if (layoutVariant.pageId) currentPageId.value = layoutVariant.pageId;
+    const grid = Number(canvasStyle.value.grid || 10);
+    componentData.value = componentData.value.map((component) => ({
+      ...component,
+      style: {
+        ...(component.style || {}),
+        width: Number(component.sizeX) * grid * 2,
+        height: Number(component.sizeY) * grid * 2,
+      },
+    }));
     syncThemeSnapshot(canvasStyle.value.themeId);
     rememberCurrentLayoutVisualState();
     curComponent.value = null;

@@ -31,6 +31,10 @@ type RequestResult<T> = {
   envelope: ApiResponse<T>;
 };
 
+function isAbortError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError');
+}
+
 function getToken(): string {
   if (typeof window !== 'undefined') return localStorage.getItem('accessToken') || '';
   return '';
@@ -41,6 +45,7 @@ async function readPayload(response: Response): Promise<unknown> {
   try {
     text = await response.text();
   } catch (cause) {
+    if (isAbortError(cause)) throw cause;
     throw createApiError({
       status: response.status,
       payload: null,
@@ -118,6 +123,7 @@ async function requestEnvelope<T>(
   try {
     response = await fetch(`${API_BASE}${path}`, { ...init, headers });
   } catch (cause) {
+    if (isAbortError(cause)) throw cause;
     throw createApiError({ status: 0, payload: null, cause });
   }
 
@@ -159,6 +165,7 @@ export async function apiGetRaw<T>(path: string, etag?: string): Promise<RawApiR
   try {
     response = await fetch(`${API_BASE}${path}`, { method: 'GET', headers });
   } catch (cause) {
+    if (isAbortError(cause)) throw cause;
     throw createApiError({ status: 0, payload: null, cause });
   }
 

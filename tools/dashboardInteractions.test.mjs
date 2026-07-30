@@ -16,6 +16,15 @@ await build({
   format: 'esm',
   target: 'node20',
 });
+const runtimeOutfile = new URL('dashboardRuntime.mjs', outdir);
+await build({
+  entryPoints: ['apps/shared/dashboardRuntime.ts'],
+  outfile: fileURLToPath(runtimeOutfile),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+});
 
 const {
   buildInteractionFilters,
@@ -23,10 +32,72 @@ const {
   nextDrillState,
   drillBreadcrumbItems,
 } = await import(pathToFileURL(fileURLToPath(outfile)).href);
+const { DashboardRequestCoordinator } = await import(pathToFileURL(fileURLToPath(runtimeOutfile)).href);
 
 const portalSource = await readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8');
+const portalApiSource = await readFile('apps/portal/src/services/api.ts', 'utf8');
+const adminPreviewSource = await readFile('apps/admin/src/views/dashboard-center/DashboardPreviewView.vue', 'utf8');
+const adminEditorSource = await readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8');
 assert.match(portalSource, /affectedComponentIds\(changes\)/, 'portal 联动应只刷新 affected component ids');
 assert.match(portalSource, /componentIds\.length\s*\?\s*componentIds/, 'portal 不应把局部联动退化为整板刷新');
+assert.doesNotMatch(portalSource, /CLICK_LINKAGE_BATCH_MS\s*=\s*50/, 'portal 点击联动不能固定等待 50ms 才请求');
+assert.doesNotMatch(adminPreviewSource, /CLICK_LINKAGE_BATCH_MS\s*=\s*50/, '管理端预览点击联动不能固定等待 50ms 才请求');
+assert.match(portalSource, /queueMicrotask[\s\S]*handleFilterChange/, 'portal 点击联动应在当前事件循环末尾合并后请求');
+assert.match(adminPreviewSource, /queueMicrotask[\s\S]*refreshPreviewData/, '管理端预览点击联动应在当前事件循环末尾合并后请求');
+assert.match(adminEditorSource, /scheduleEditorInteractionRefresh/, '看板编辑端也必须有选择/下钻联动刷新调度，不能只更新本地高亮');
+assert.match(
+  adminEditorSource,
+  /JSON\.stringify\(\{\s*selections:\s*store\.chartSelections,\s*drills:\s*store\.drillStates\s*\}\)[\s\S]*scheduleEditorInteractionRefresh/,
+  '看板编辑端必须监听 chartSelections/drillStates，并通过同一联动调度刷新受影响目标组件',
+);
+assert.match(adminEditorSource, /queueMicrotask[\s\S]*refreshEditorData/, '看板编辑端点击联动应在当前事件循环末尾合并后请求');
+assert.match(adminPreviewSource, /previewDashboard\([^)]*\{[^}]*signal[^}]*suppressErrorMessage:\s*true/s, '管理端预览主动 abort 的联动请求不得弹全局网络错误');
+assert.match(adminEditorSource, /previewDashboard\([^)]*\{[^}]*signal[^}]*suppressErrorMessage:\s*true/s, '看板编辑端主动 abort 的联动请求不得弹全局网络错误');
+assert.match(
+  portalApiSource,
+  /catch\s*\(cause\)\s*{\s*if\s*\(isAbortError\(cause\)\)\s*throw cause;\s*throw createApiError\(\{\s*status:\s*0/s,
+  'Portal 服务层必须保留 AbortError 取消语义，不能包装成普通 ApiError(status=0)',
+);
+const portalDataFetchBody = portalSource.slice(
+  portalSource.indexOf('async function fetchComponentData'),
+  portalSource.indexOf('function switchToPrevPage'),
+);
+assert.ok(
+  portalDataFetchBody.indexOf('if (isAbortError(e)) return;') >= 0
+    && portalDataFetchBody.indexOf('if (isAbortError(e)) return;') < portalDataFetchBody.indexOf('console.error("[PortalDashboard] Data fetch failed:'),
+  'Portal 联动数据刷新主动 abort 必须在 console.error 前静默返回',
+);
+
+const staleCoordinator = new DashboardRequestCoordinator();
+const tokenA = staleCoordinator.beginComponentRequest(['target']);
+let resolveA;
+const oldAResponse = staleCoordinator.runAbortable('target:A', ['target'], async () => {
+  await new Promise((resolve) => { resolveA = resolve; });
+  return { code: 500, message: 'old A failed after B', components: [{ id: 'target', rows: [{ value: 'stale-A' }] }] };
+});
+const tokenB = staleCoordinator.beginComponentRequest(['target']);
+const bResponse = await staleCoordinator.runAbortable('target:B', ['target'], async () => ({
+  code: 0,
+  components: [{ id: 'target', rows: [{ value: 'fresh-B' }] }],
+}));
+assert.deepEqual(
+  staleCoordinator.currentComponentsFromResponse(tokenB, bResponse.components, ['target']),
+  [{ id: 'target', rows: [{ value: 'fresh-B' }] }],
+  '快 B 成功响应必须仍然是 target 的当前组件响应',
+);
+resolveA();
+const aResponse = await oldAResponse;
+const currentComponentsFromOldA = staleCoordinator.currentComponentsFromResponse(tokenA, aResponse.components, ['target']);
+const oldAStillCurrent = staleCoordinator.isCurrentForComponents(tokenA, ['target']);
+let staleApplicationError = null;
+if (currentComponentsFromOldA.length === 0 || !oldAStillCurrent) {
+  staleCoordinator.discardStaleForComponents(tokenA, ['target']);
+} else if (aResponse.code !== 0) {
+  staleApplicationError = new Error(aResponse.message);
+}
+assert.equal(oldAStillCurrent, false, '旧 A 的组件代际必须在 B 请求开始后失效');
+assert.deepEqual(currentComponentsFromOldA, [], '旧 A 返回的 target 组件必须被 currentComponentsFromResponse 过滤掉');
+assert.equal(staleApplicationError, null, '旧 A 应用层失败必须在解释 code 前被丢弃，不能覆盖快 B 成功状态');
 
 const components = [
   {
@@ -75,6 +146,18 @@ const filters = buildInteractionFilters(components, {
 assert.deepEqual(filters, {
   target: [{ field: '归属部门', operator: 'eq', value: '天猫部', sourceComponentId: 'source' }],
 });
+
+const nullCategoryFilters = buildInteractionFilters(components, {
+  source: { field: 'department', value: null },
+});
+
+assert.deepEqual(
+  nullCategoryFilters,
+  {
+    target: [{ field: '归属部门', operator: 'eq', value: null, sourceComponentId: 'source' }],
+  },
+  '真实空类目是有效图表点击值，必须进入联动筛选；undefined 才代表字段缺失',
+);
 
 const autoSourceComponents = [
   {
@@ -356,6 +439,74 @@ assert.match(
   chartComponentSource,
   /isClickableChartType[\s\S]*area[\s\S]*funnel[\s\S]*scatter[\s\S]*bubble[\s\S]*miniTrend/,
   '新增可视化图表类型也应能作为点击联动来源',
+);
+assert.match(
+  chartComponentSource,
+  /Object\.prototype\.hasOwnProperty\.call\(row,\s*valueField\)[\s\S]*row\[valueField\][\s\S]*params\?\.name/,
+  '编辑端图表点击必须用字段存在性决定是否回退，不能把真实 null 类目替换成可见分类名',
+);
+assert.doesNotMatch(
+  chartComponentSource,
+  /row\[valueField\]\s*\?\?\s*params\?\.name/,
+  '编辑端图表点击不能用 ?? fallback；null 是有效空类目，不是字段缺失',
+);
+assert.match(
+  portalSource,
+  /Object\.prototype\.hasOwnProperty\.call\(row,\s*valueField\)[\s\S]*row\[valueField\][\s\S]*\(params as any\)\?\.name/,
+  'Portal 图表点击必须用字段存在性决定是否回退，不能把真实 null 类目替换成可见分类名',
+);
+assert.doesNotMatch(
+  portalSource,
+  /row\[valueField\]\s*\?\?\s*\(params as any\)\?\.name/,
+  'Portal 图表点击不能用 ?? fallback；null 是有效空类目，不是字段缺失',
+);
+assert.ok(
+  portalDataFetchBody.indexOf('currentComponentsFromResponse') >= 0
+    && portalDataFetchBody.indexOf('currentComponentsFromResponse') < portalDataFetchBody.indexOf('dataRes.code !== 0'),
+  'Portal 必须先做组件代际检查，再解释 dataRes.code；旧失败响应不能越过 latest-wins 门禁',
+);
+assert.ok(
+  portalDataFetchBody.indexOf('isCurrentForComponents') >= 0
+    && portalDataFetchBody.indexOf('isCurrentForComponents') < portalDataFetchBody.indexOf('dataRes.code !== 0'),
+  'Portal 旧请求 token 失效时必须在 dataRes.code 抛错前静默丢弃',
+);
+assert.match(
+  chartComponentSource,
+  /function\s+invalidatePendingChartDataRequest\(/,
+  '看板编辑器必须提供“立即使旧请求失效”的代际入口，不能只在 fetchData 开始时递增',
+);
+const filterWatchBody = chartComponentSource.slice(
+  chartComponentSource.indexOf('watch(filterFingerprint'),
+  chartComponentSource.indexOf('onMounted('),
+);
+assert.match(
+  filterWatchBody,
+  /invalidatePendingChartDataRequest\(['"]filter-change['"]\)/,
+  '联动筛选变化必须在 debounce 等待前立即失效旧请求，避免慢 A 覆盖新 B',
+);
+assert.ok(
+  filterWatchBody.indexOf('invalidatePendingChartDataRequest') >= 0
+    && filterWatchBody.indexOf('invalidatePendingChartDataRequest') < filterWatchBody.indexOf('setTimeout'),
+  '联动筛选变化的旧请求失效必须早于 300ms setTimeout',
+);
+assert.ok(
+  filterWatchBody.indexOf('invalidatePendingChartDataRequest') >= 0
+    && filterWatchBody.indexOf('invalidatePendingChartDataRequest') < filterWatchBody.indexOf('if (hasData.value)'),
+  '联动筛选变化即使让图表进入无效配置，也必须先失效旧请求',
+);
+const queryWatchBody = chartComponentSource.slice(
+  chartComponentSource.indexOf('watch(queryFingerprint'),
+  chartComponentSource.indexOf('// KEY FIX: filter change triggers data re-fetch'),
+);
+assert.match(
+  queryWatchBody,
+  /invalidatePendingChartDataRequest\(['"]query-change['"]\)/,
+  '图表查询语义变化也必须立即失效旧请求，避免旧配置响应短暂覆盖新配置',
+);
+assert.ok(
+  queryWatchBody.indexOf('invalidatePendingChartDataRequest') >= 0
+    && queryWatchBody.indexOf('invalidatePendingChartDataRequest') < queryWatchBody.indexOf('if (hasData.value)'),
+  '查询配置变化即使让图表进入无效配置，也必须先失效旧请求',
 );
 
 console.log('dashboardInteractions tests passed');

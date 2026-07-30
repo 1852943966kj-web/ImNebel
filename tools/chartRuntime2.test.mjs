@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import * as echarts from 'echarts';
 import ts from 'typescript';
 
 const outdir = new URL('../.tmp-chart-runtime2-test/', import.meta.url);
@@ -10,11 +11,17 @@ await mkdir(outdir, { recursive: true });
 
 const typeCheckFile = new URL('visual-type-check.ts', outdir);
 await writeFile(typeCheckFile, `
-  import type { ChartVisualSpec } from '../packages/schemas/src/chart-runtime.js';
+  import type { ChartVisualSpec, QuerySort } from '../packages/schemas/src/chart-runtime.js';
   const validVisual: ChartVisualSpec = { label: { visible: true } };
   const invalidVisual: ChartVisualSpec = { yFields: ['sales'] };
+  const validSort: QuerySort = { field: 'sales', direction: 'asc' };
+  const invalidMissingDirection: QuerySort = { field: 'sales' };
+  const invalidSortDirection: QuerySort = { field: 'sales', direction: 'sideways' };
   void validVisual;
   void invalidVisual;
+  void validSort;
+  void invalidMissingDirection;
+  void invalidSortDirection;
 `);
 const typeProgram = ts.createProgram([fileURLToPath(typeCheckFile)], {
   noEmit: true,
@@ -28,6 +35,14 @@ const typeDiagnostics = ts.getPreEmitDiagnostics(typeProgram);
 assert.ok(
   typeDiagnostics.some((item) => ts.flattenDiagnosticMessageText(item.messageText, '\n').includes('yFields')),
   'ChartVisualSpec 类型层必须拒绝 yFields 等查询语义字段',
+);
+assert.ok(
+  typeDiagnostics.some((item) => ts.flattenDiagnosticMessageText(item.messageText, '\n').includes('direction')),
+  'QuerySort 类型层必须要求 direction 为必填规范字段',
+);
+assert.ok(
+  typeDiagnostics.some((item) => ts.flattenDiagnosticMessageText(item.messageText, '\n').includes('sideways')),
+  'QuerySort 类型层必须拒绝 asc/desc 之外的方向',
 );
 
 const outfile = new URL('chartRuntime.mjs', outdir);
@@ -78,8 +93,228 @@ await build({
 const {
   buildRuntimeChartOption,
   resolveChartLabelVisibility,
+  resolveRuntimeChartGeometryContext,
+  resolveRuntimeTableScroll,
   runtimeSpecToLegacyChartConfig,
 } = await import(pathToFileURL(fileURLToPath(optionOutfile)).href);
+
+const runtimeGeometryContexts = [0.65, 0.8, 1].map((renderScale) =>
+  resolveRuntimeChartGeometryContext({ width: 580, height: 460, renderScale }),
+);
+assert.deepEqual(runtimeGeometryContexts[0], runtimeGeometryContexts[1]);
+assert.deepEqual(runtimeGeometryContexts[1], runtimeGeometryContexts[2]);
+assert.deepEqual(runtimeGeometryContexts[0], {
+  logicalSize: { width: 580, height: 460 },
+});
+const runtimeTableScrolls = [0.65, 0.8, 1].map((renderScale) =>
+  resolveRuntimeTableScroll({ width: 580, height: 460, renderScale }),
+);
+assert.deepEqual(runtimeTableScrolls[0], runtimeTableScrolls[1]);
+assert.deepEqual(runtimeTableScrolls[1], runtimeTableScrolls[2]);
+assert.deepEqual(runtimeTableScrolls[0], { x: 'max-content', y: 396 });
+
+const [
+  runtimeRendererTableSource,
+  dashboardChartTableSource,
+  analysisTableSource,
+  portalTableSource,
+  editorComponentSource,
+  dashboardEditorSource,
+  dashboardCanvasRendererSource,
+  dashboardPreviewSource,
+  horizontalBarLabelLayerSource,
+] = await Promise.all([
+  readFile('apps/shared/components/RuntimeChartRenderer.vue', 'utf8'),
+  readFile('apps/admin/src/editor-components/chart/Component.vue', 'utf8'),
+  readFile('apps/admin/src/views/analysis/AnalysisTableEditorView.vue', 'utf8'),
+  readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8'),
+  readFile('apps/admin/src/editor-components/canvas/EditorComponent.vue', 'utf8'),
+  readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8'),
+  readFile('apps/admin/src/views/dashboard-center/DashboardCanvasRenderer.vue', 'utf8'),
+  readFile('apps/admin/src/views/dashboard-center/DashboardPreviewView.vue', 'utf8'),
+  readFile('apps/shared/components/HorizontalBarLabelLayer.vue', 'utf8'),
+]);
+assert.doesNotMatch(
+  runtimeRendererTableSource,
+  /type RuntimeChartPresentation\s*=\s*\{[^}]*renderScale/s,
+  'presentation contract must not carry editor viewport scale into the runtime chart',
+);
+assert.doesNotMatch(
+  dashboardChartTableSource,
+  /renderScale:\s*props\.renderScale|renderScale\?:\s*number/,
+  'dashboard chart adapter must not forward an outer canvas scale into chart layout',
+);
+assert.match(
+  editorComponentSource,
+  /editorViewportScale:\s*props\.scale/,
+  'editor wrapper must name outer observation scale explicitly and keep it outside chart geometry',
+);
+assert.match(dashboardEditorSource, /1:1检查/);
+assert.match(dashboardEditorSource, /resolveChartEditorReadability/);
+assert.match(dashboardPreviewSource, /1:1检查/);
+assert.match(
+  dashboardPreviewSource,
+  /:framing="previewActualSize\s*\?\s*['"]authored['"]\s*:\s*['"]optimize['"]"/,
+  'Admin 预览必须在适应视图低于阅读字号时提供不改保存几何的 1:1 路径',
+);
+assert.match(
+  dashboardPreviewSource,
+  /preview-body--actual-size[\s\S]*overflow:\s*auto/,
+  '1:1 预览只能由单一画布容器承担滚动',
+);
+assert.match(
+  runtimeRendererTableSource,
+  /const runtimeTypography = computed\(\(\) => resolveChartTypography\(normalizedContainer\.value\)\)/,
+  '真实组件尺寸必须只解析一次共享语义字号',
+);
+assert.match(
+  runtimeRendererTableSource,
+  /typography:\s*runtimeTypography\.value/,
+  'ECharts option 必须消费与 DOM 标题完全相同的共享语义字号结果',
+);
+assert.match(
+  editorComponentSource,
+  /runtimeContainer:\s*\{\s*width:\s*logicalFrame\.value\.width,\s*height:\s*logicalFrame\.value\.height,/,
+  'Admin 编辑器必须把真实逻辑 frame 传给共享图表运行时',
+);
+assert.match(
+  dashboardCanvasRendererSource,
+  /runtimeContainer:\s*widget\.runtimeContainer/,
+  'Admin 预览必须透传共享 presentation widget 的真实运行时容器',
+);
+assert.match(
+  analysisTableSource,
+  /ref="analysisChartHostRef"/,
+  '分析表编辑器必须测量真实图表内容区，而不是使用固定预览尺寸',
+);
+assert.match(
+  analysisTableSource,
+  /new ResizeObserver\(\(\[entry\]\)/,
+  '分析表编辑器必须在容器变化时更新共享运行时尺寸',
+);
+assert.match(
+  analysisTableSource,
+  /return\s*\{\s*\.\.\.analysisRuntimeSize\.value,\s*role:/,
+  '分析表运行时容器必须直接消费 ResizeObserver 解析的真实尺寸',
+);
+assert.doesNotMatch(
+  analysisTableSource,
+  /const analysisPreviewSize = \{ width: 760, height: 420 \}/,
+  '分析表不得把固定 760x420 作为正常运行时尺寸源',
+);
+assert.match(
+  dashboardChartTableSource,
+  /runtimeContainer\?:\s*RuntimeChartContainer/,
+  'Admin 图表薄适配层必须显式接收上层解析的逻辑容器',
+);
+assert.match(
+  runtimeRendererTableSource,
+  /function resolveRenderedGeometry[\s\S]*?resolveChartGeometry\(\{[\s\S]*?typography:\s*runtimeTypography\.value/,
+  'horizontal bar 二阶段几何必须复用完整组件已经解析的共享字号',
+);
+assert.match(
+  runtimeRendererTableSource,
+  /<HorizontalBarLabelLayer[\s\S]*?:typography="runtimeTypography"/,
+  'horizontal bar DOM 标签层必须消费完整组件的共享字号对象',
+);
+assert.match(
+  horizontalBarLabelLayerSource,
+  /typography:\s*ChartTypographyScale/,
+  'horizontal bar DOM 标签层必须以 ChartTypographyScale 为唯一字号输入',
+);
+assert.match(
+  horizontalBarLabelLayerSource,
+  /fontSize:\s*`\$\{props\.typography\.dataLabel\}px`/,
+  'horizontal bar DOM 标签必须渲染共享 dataLabel 语义字号',
+);
+assert.match(
+  horizontalBarLabelLayerSource,
+  /itemStyle\(item,\s*decision\.rail\.rect,\s*decision\.rail\.contentWidth\)/,
+  'safe rail 标签必须保留完整测量宽度，由轨道视口负责滚动',
+);
+assert.match(
+  horizontalBarLabelLayerSource,
+  /width:\s*`\$\{Math\.max\(item\.rect\.width,\s*minimumWidth\s*\|\|\s*0\)\}px`/,
+  'safe rail 标签不得把自身宽度压缩为狭窄轨道视口宽度',
+);
+assert.doesNotMatch(
+  runtimeRendererTableSource,
+  /const runtimeTitleMetrics = computed\(\(\) => \(\{[\s\S]{0,160}fontSize:\s*13/,
+  '真实可见标题不得保留独立的固定 13px 规则',
+);
+assert.match(
+  dashboardCanvasRendererSource,
+  /comp\.innerType === ['"]chart['"]\s*\?\s*\{\}\s*:\s*\{\s*renderScale:/,
+  'preview and Portal adapters must not inject authored canvas scale into chart layout',
+);
+assert.match(
+  runtimeRendererTableSource,
+  /replaceMerge:\s*\[[^\]]*'series'[^\]]*'graphic'[^\]]*\]/s,
+  'every complete runtime option replacement must remove routed guide graphics from the previous navigator window',
+);
+assert.doesNotMatch(
+  runtimeRendererTableSource,
+  /replaceMerge:\s*props\.selection\s*\?/s,
+  'selection may change series styling, but it must not weaken complete option ownership of routed graphics',
+);
+assert.match(
+  runtimeRendererTableSource,
+  /GraphicComponent/,
+  'the modular ECharts runtime must register the graphic component used by routed guides',
+);
+
+const selectedNavigatorGraphicChart = echarts.init(null, null, {
+  renderer: 'svg',
+  ssr: true,
+  width: 220,
+  height: 140,
+});
+const routedGraphic = (labelId, x) => ({
+  id: `dashboard-label-guide:${labelId}`,
+  name: `dashboard-label-guide:${labelId}`,
+  type: 'polyline',
+  silent: true,
+  shape: { points: [[x, 20], [x, 60], [x + 24, 42]] },
+  style: { stroke: '#1677ff', lineWidth: 1, opacity: 0.72, fill: null },
+});
+const renderedRoutedGraphicIds = () => selectedNavigatorGraphicChart.getZr().storage
+  .getDisplayList(true)
+  .map((item) => String(item?.name || ''))
+  .filter((name) => name.startsWith('dashboard-label-guide:'));
+try {
+  selectedNavigatorGraphicChart.setOption({ graphic: [routedGraphic('s1:d1', 20)] });
+  selectedNavigatorGraphicChart.getZr().refreshImmediately(true);
+  assert.deepEqual(renderedRoutedGraphicIds(), ['dashboard-label-guide:s1:d1']);
+
+  selectedNavigatorGraphicChart.setOption(
+    { graphic: [routedGraphic('s1:d68', 80)] },
+    { notMerge: false, lazyUpdate: false, replaceMerge: ['graphic'] },
+  );
+  selectedNavigatorGraphicChart.getZr().refreshImmediately(true);
+  assert.deepEqual(
+    renderedRoutedGraphicIds(),
+    ['dashboard-label-guide:s1:d68'],
+    'a selected chart moving to a different navigator window must replace the previous routed guide',
+  );
+
+  selectedNavigatorGraphicChart.setOption(
+    { graphic: [] },
+    { notMerge: false, lazyUpdate: false, replaceMerge: ['graphic'] },
+  );
+  selectedNavigatorGraphicChart.getZr().refreshImmediately(true);
+  assert.deepEqual(
+    renderedRoutedGraphicIds(),
+    [],
+    'a selected chart moving to a window without routed guides must clear the previous routed guide',
+  );
+} finally {
+  selectedNavigatorGraphicChart.dispose();
+}
+assert.match(runtimeRendererTableSource, /resolveRuntimeTableScroll\(chartPlotContainer\.value\)/);
+for (const source of [dashboardChartTableSource, analysisTableSource, portalTableSource]) {
+  assert.doesNotMatch(source, /:table-scroll=/, '运行表面不得覆盖共享表格视口几何');
+  assert.doesNotMatch(source, /:table-pagination=/, '运行表面不得覆盖共享表格分页参数');
+}
 
 const visualConfigOutfile = new URL('chartVisualConfig.mjs', outdir);
 const schemasSourceEntry = fileURLToPath(
@@ -538,6 +773,14 @@ assert.equal(
   ).bar.maxWidth,
   72,
   '空 current view config 不得生成 auto override 覆盖已有 fixed ChartSpec',
+);
+assert.deepEqual(
+  mergeChartVisual(
+    { series: { a: { color: '#111111' }, b: { color: '#222222' } } },
+    { series: { a: { color: '#AAAAAA' } } },
+  ).series,
+  { a: { color: '#AAAAAA' }, b: { color: '#222222' } },
+  'Dashboard 部分系列覆盖必须逐 series key 合并，不能删除未覆盖的分析系列色',
 );
 for (const emptyPercent of [undefined, null, '', ' ', '%', ' % ']) {
   assert.equal(optionalPercentNumber(emptyPercent, 100), undefined);
@@ -1039,9 +1282,109 @@ assert.deepEqual(
   ['区域', '实际销售额', '店铺', '排序值', '销售目标', '销售额'].sort(),
 );
 assert.deepEqual(plan.sort, { field: '排序值', direction: 'desc' });
+assert.deepEqual(
+  plan.orderBy,
+  [
+    { field: '排序值', direction: 'desc' },
+    { field: '店铺', direction: 'asc' },
+  ],
+  '显式排序必须补第一维度升序 tie-breaker，保证三端同值行顺序稳定',
+);
+assert.equal(
+  runtime.buildChartQueryPlan(ratioSpec, { sort: { field: '排序值', direction: 'asc' } }).fingerprint === plan.fingerprint,
+  false,
+  'QueryPlan fingerprint 必须包含完整 orderBy，不同排序方向不能复用缓存',
+);
 assert.equal(plan.measures[1].kind, 'ratio');
 assert.equal(plan.measures[1].numerator.field, '实际销售额');
 assert.equal(plan.measures[1].denominator.field, '销售目标');
+
+const defaultDimensionOrderPlan = runtime.buildChartQueryPlan(ratioSpec);
+assert.deepEqual(
+  defaultDimensionOrderPlan.orderBy,
+  [{ field: '店铺', direction: 'asc' }],
+  '无显式排序时必须用第一维度升序，而不是依赖数据库任意行序',
+);
+assert.deepEqual(defaultDimensionOrderPlan.sort, { field: '店铺', direction: 'asc' });
+
+const metricIdSortSpec = {
+  id: 'metric-id-sort-contract',
+  version: 2,
+  chartType: 'bar',
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+  dimensions: [{ id: 'category', field: 'category' }],
+  measures: [{ id: 'metric_sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+  encodings: {
+    x: ['category'],
+    y: ['metric_sales'],
+    bar: ['metric_sales'],
+    line: [],
+    value: 'metric_sales',
+  },
+};
+const metricIdSortPlan = runtime.buildChartQueryPlan(metricIdSortSpec, {
+  sort: { field: 'metric_sales', direction: 'desc' },
+});
+assert.deepEqual(
+  metricIdSortPlan.orderBy,
+  [
+    { field: 'metric_sales', direction: 'desc' },
+    { field: 'category', direction: 'asc' },
+  ],
+  '指标 id 排序必须保留输出列身份，供后端 ORDER BY 聚合输出列',
+);
+assert.deepEqual(
+  metricIdSortPlan.cacheFields.sort(),
+  ['category', 'sales'].sort(),
+  'QueryPlan.cacheFields 必须只包含源字段依赖，不得把指标输出 id 当成源列物化',
+);
+assert.deepEqual(
+  metricIdSortPlan.requiredFields.sort(),
+  ['category', 'sales'].sort(),
+  'QueryPlan.requiredFields 必须只包含权限/物化所需源字段，不得混入指标输出 id',
+);
+
+const metricOnlySpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'metric-without-dimension',
+  viewConfig: {
+    chartType: 'metricCard',
+    metricItems: [{ field: '销售额', aggregation: 'SUM' }],
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const metricOnlyPlan = runtime.buildChartQueryPlan(metricOnlySpec);
+assert.deepEqual(metricOnlyPlan.orderBy, [], '无维度指标卡不应制造无意义排序');
+assert.equal(metricOnlyPlan.sort, undefined);
+const metricOnlyPlanWithResidualSort = runtime.buildChartQueryPlan(metricOnlySpec, {
+  sort: { field: '销售额', direction: 'desc' },
+});
+assert.deepEqual(metricOnlyPlanWithResidualSort.orderBy, [], '无维度指标卡必须忽略残留显式排序');
+assert.equal(metricOnlyPlanWithResidualSort.sort, undefined);
+
+const multiDimensionSpec = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'multi-dimension-order-chart',
+  viewConfig: {
+    chartType: 'bar',
+    xField: ['区域', '店铺'],
+    yFields: [{ field: '销售额', aggregation: 'SUM' }],
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '21' },
+});
+assert.deepEqual(
+  runtime.buildChartQueryPlan(multiDimensionSpec, {
+    sort: { field: '销售额', direction: 'desc' },
+  }).orderBy,
+  [
+    { field: '销售额', direction: 'desc' },
+    { field: '区域', direction: 'asc' },
+  ],
+  '显式排序只补第一维度 tie-breaker，避免多维度无谓扩大查询语义',
+);
+assert.deepEqual(
+  runtime.buildChartQueryPlan(multiDimensionSpec).orderBy,
+  [{ field: '区域', direction: 'asc' }],
+  '默认排序只使用第一维度升序',
+);
 
 const result = runtime.buildChartDataResult(ratioSpec, [
   { 店铺: 'A店', 实际销售额: 80, 销售目标: 100, 销售额: 80 },
@@ -1090,6 +1433,13 @@ const aliasedValueSpec = {
 };
 const aliasedValueResult = runtime.buildChartDataResult(aliasedValueSpec, [{ 店铺: 'C店', 销售额: 42 }]);
 assert.equal(aliasedValueResult.series[0].data[0], 42);
+const decimalStringValueResult = runtime.buildChartDataResult(aliasedValueSpec, [{ 店铺: 'D店', 销售额: '42.00' }]);
+assert.equal(
+  decimalStringValueResult.rows[0]['销售额'],
+  42,
+  '数值指标的明细行必须与系列值共用 number 语义，不能因数据库驱动差异保留 decimal string',
+);
+assert.equal(decimalStringValueResult.series[0].data[0], 42);
 
 const emptyResult = runtime.buildChartDataResult(ratioSpec, []);
 assert.equal(emptyResult.state, 'empty');
@@ -1211,11 +1561,103 @@ function stableOptionProjection(value) {
 }
 
 const runtimeOption = buildRuntimeChartOption(runtimeOptionInput);
+const fullComponentTypography = {
+  family: 'SimSun, "宋体", STSong, serif',
+  title: 14,
+  axis: 12,
+  dataLabel: 12,
+  legend: 12,
+  annotation: 12,
+  minimumVisual: 11,
+};
+const sharedTypographyOption = buildRuntimeChartOption({
+  ...runtimeOptionInput,
+  container: { width: 720, height: 270, role: 'panel', density: 'normal' },
+  typography: fullComponentTypography,
+});
+assert.equal(
+  sharedTypographyOption.title.textStyle.fontSize,
+  fullComponentTypography.title,
+  '扣除 DOM 标题后的绘图区不得重新计算并覆盖完整组件已经解析出的标题字号',
+);
 assert.deepEqual(
   stableOptionProjection(runtimeOption),
   stableOptionProjection(buildRuntimeChartOption(structuredClone(runtimeOptionInput))),
   '同一图表来源、结果、主题和容器输入必须生成稳定一致的运行 option',
 );
+
+const runtimeWindowRows = Array.from({ length: 84 }, (_unused, index) => ({
+  店铺: `窗口类目${index + 1}`,
+  实际销售额: 60 + (index % 9) * 3,
+  销售目标: 100,
+  销售额: 80 + (index % 7) * 4,
+}));
+const runtimeWindowResult = runtime.buildChartDataResult(ratioSpec, runtimeWindowRows);
+const runtimeWindowContainer = { width: 520, height: 300, role: 'panel', density: 'normal' };
+const initialRuntimeWindowOption = buildRuntimeChartOption({
+  spec: ratioSpec,
+  result: runtimeWindowResult,
+  renderTokens: sharedRuntimeTokens,
+  container: runtimeWindowContainer,
+});
+const initialRuntimeWindowEvidence = initialRuntimeWindowOption.__dashboardCartesianLabelLayout;
+assert.equal(initialRuntimeWindowEvidence?.complete, true);
+assert.equal(initialRuntimeWindowEvidence?.overlapCount, 0);
+const runtimeVisibleCount = initialRuntimeWindowEvidence.window.endValue
+  - initialRuntimeWindowEvidence.window.startValue
+  + 1;
+assert.equal(initialRuntimeWindowEvidence.maximumVisibleCount, runtimeVisibleCount);
+assert.equal(initialRuntimeWindowEvidence.windowMaximal, true);
+assert.equal(runtimeVisibleCount < runtimeWindowRows.length, true, '84 类目夹具必须启用共享窗口');
+const runtimeWindowStarts = [
+  0,
+  Math.floor((runtimeWindowRows.length - runtimeVisibleCount) / 2),
+  runtimeWindowRows.length - runtimeVisibleCount,
+];
+const runtimeWindowOptions = runtimeWindowStarts.map((startValue) => buildRuntimeChartOption({
+  spec: ratioSpec,
+  result: runtimeWindowResult,
+  renderTokens: sharedRuntimeTokens,
+  container: runtimeWindowContainer,
+  categoryWindow: { startValue, endValue: startValue + runtimeVisibleCount - 1 },
+}));
+assert.deepEqual(
+  runtimeWindowOptions.map((option) => option.__dashboardCartesianLabelLayout.window),
+  runtimeWindowStarts.map((startValue) => ({
+    startValue,
+    endValue: startValue + runtimeVisibleCount - 1,
+  })),
+  '首窗、中窗和尾窗必须把 categoryWindow 重新输入共享 option 求解链',
+);
+assert.equal(
+  new Set(runtimeWindowOptions.map((option) => option.__dashboardCartesianLabelLayout.signature)).size,
+  runtimeWindowOptions.length,
+  '不同数据窗口必须生成各自的共享标签布局签名',
+);
+for (const option of runtimeWindowOptions) {
+  assert.equal(option.__dashboardCartesianLabelLayout.complete, true);
+  assert.equal(option.__dashboardCartesianLabelLayout.overlapCount, 0);
+  assert.equal(option.__dashboardCartesianLabelLayout.maximumVisibleCount, runtimeVisibleCount);
+  assert.equal(option.__dashboardCartesianLabelLayout.windowMaximal, true);
+  assert.equal(
+    option.__dashboardCartesianLabelLayout.placements.length,
+    runtimeVisibleCount * option.series.length,
+  );
+  assert.equal(
+    option.series.every((series) => series.data.length === runtimeWindowRows.length),
+    true,
+    '切换窗口不得截断源系列数组',
+  );
+}
+const runtimeScaleSignatures = [0.65, 0.8, 1].map((renderScale) => buildRuntimeChartOption({
+  spec: ratioSpec,
+  result: runtimeWindowResult,
+  renderTokens: sharedRuntimeTokens,
+  container: { ...runtimeWindowContainer, renderScale },
+  categoryWindow: runtimeWindowOptions[1].__dashboardCartesianLabelLayout.window,
+}).__dashboardCartesianLabelLayout.signature);
+assert.deepEqual(runtimeScaleSignatures, [runtimeScaleSignatures[0], runtimeScaleSignatures[0], runtimeScaleSignatures[0]]);
+
 assert.equal(runtimeOption.backgroundColor, 'transparent');
 assert.equal(runtimeOption.series[0].itemStyle.color.type, 'linear');
 assert.deepEqual(
@@ -1229,6 +1671,200 @@ assert.equal(
   '缺省自动柱宽不得向 ECharts 发送会抵消动态间距的固定 maxWidth',
 );
 
+const emptyPaletteRuntimeOption = buildRuntimeChartOption({
+  ...runtimeOptionInput,
+  renderTokens: {
+    ...sharedRuntimeTokens,
+    chart: {
+      ...sharedRuntimeTokens.chart,
+      palette: [],
+      bar: {
+        ...sharedRuntimeTokens.chart.bar,
+        gradientStops: [],
+      },
+    },
+  },
+});
+assert.deepEqual(
+  emptyPaletteRuntimeOption.color.slice(0, 2),
+  ['#1677ff', '#52c41a'],
+  '真实 runtime 的空主题调色板必须回落系统默认色数组',
+);
+assert.equal(
+  emptyPaletteRuntimeOption.series[0].itemStyle.color,
+  '#1677ff',
+  '空主题调色板下柱形必须使用系统默认首色，而不是 undefined',
+);
+assert.equal(
+  emptyPaletteRuntimeOption.series[1].lineStyle.color,
+  '#52c41a',
+  '空主题调色板下折线必须使用系统默认次色，而不是 undefined',
+);
+
+const explicitColoredRuntimeSpec = {
+  ...ratioSpec,
+  measures: ratioSpec.measures.map((measure) => {
+    if (measure.id === '销售额') return { ...measure, color: '#AA2255' };
+    if (measure.id === '完成率') return { ...measure, color: '#22AA88' };
+    return measure;
+  }),
+};
+const explicitColoredRuntimeOption = buildRuntimeChartOption({
+  ...runtimeOptionInput,
+  spec: explicitColoredRuntimeSpec,
+});
+assert.equal(
+  explicitColoredRuntimeOption.series[0].itemStyle.color,
+  '#AA2255',
+  '运行态柱形显式系列色必须优先于主题渐变',
+);
+assert.equal(
+  explicitColoredRuntimeOption.series[1].itemStyle.color,
+  '#22AA88',
+  '运行态折线 symbol 显式系列色必须优先于主题调色盘',
+);
+assert.equal(
+  explicitColoredRuntimeOption.series[1].lineStyle.color,
+  '#22AA88',
+  '运行态折线主体必须与显式系列色一致',
+);
+
+const dashboardVisualColoredRuntimeSpec = {
+  ...explicitColoredRuntimeSpec,
+  id: 'dashboard-visual-series-color-priority',
+  visual: {
+    ...explicitColoredRuntimeSpec.visual,
+    series: {
+      销售额: { color: '#AABBCC' },
+      完成率: { color: '#DDEEFF' },
+    },
+  },
+};
+const dashboardVisualColoredLegacyConfig = runtimeSpecToLegacyChartConfig(dashboardVisualColoredRuntimeSpec);
+assert.deepEqual(
+  dashboardVisualColoredLegacyConfig.yFields.map((measure) => [measure.id, measure.color]),
+  [['销售额', '#AABBCC'], ['完成率', '#DDEEFF']],
+  'Dashboard visual.series 显式色必须在共享 runtime adapter 中优先于分析指标色',
+);
+const dashboardVisualColoredRuntimeOption = buildRuntimeChartOption({
+  ...runtimeOptionInput,
+  spec: dashboardVisualColoredRuntimeSpec,
+});
+assert.equal(
+  dashboardVisualColoredRuntimeOption.series[0].itemStyle.color,
+  '#AABBCC',
+  'Dashboard 柱形覆盖色必须优先于分析指标色和主题渐变',
+);
+assert.equal(
+  dashboardVisualColoredRuntimeOption.series[1].itemStyle.color,
+  '#DDEEFF',
+  'Dashboard 折线 symbol 覆盖色必须优先于分析指标色和主题调色盘',
+);
+assert.equal(
+  dashboardVisualColoredRuntimeOption.series[1].lineStyle.color,
+  '#DDEEFF',
+  'Dashboard 折线主体必须与 Dashboard 覆盖色一致',
+);
+
+const dashboardOnlyVisualColoredRuntimeSpec = {
+  ...ratioSpec,
+  id: 'dashboard-only-visual-series-color-priority',
+  visual: {
+    ...ratioSpec.visual,
+    series: {
+      销售额: { color: '#77AA11' },
+      完成率: { color: '#1177AA' },
+    },
+  },
+};
+const dashboardOnlyVisualColoredRuntimeOption = buildRuntimeChartOption({
+  ...runtimeOptionInput,
+  spec: dashboardOnlyVisualColoredRuntimeSpec,
+});
+assert.equal(
+  dashboardOnlyVisualColoredRuntimeOption.series[0].itemStyle.color,
+  '#77AA11',
+  '仅 Dashboard 提供柱形覆盖色时也必须优先于主题渐变',
+);
+assert.equal(
+  dashboardOnlyVisualColoredRuntimeOption.series[1].lineStyle.color,
+  '#1177AA',
+  '仅 Dashboard 提供折线覆盖色时也必须优先于主题调色盘',
+);
+
+const dashboardVisualHorizontalBarSpecBase = runtime.migrateLegacyChartConfigToSpec({
+  chartId: 'dashboard-visual-horizontal-color-priority',
+  viewConfig: {
+    chartType: 'horizontalBar',
+    xField: ['店铺'],
+    yFields: [{ field: '销售额', aggregation: 'SUM', color: '#221144' }],
+  },
+  dataSource: { kind: 'analysis', analysisTableId: '20' },
+});
+const dashboardVisualHorizontalBarSpec = {
+  ...dashboardVisualHorizontalBarSpecBase,
+  visual: {
+    ...dashboardVisualHorizontalBarSpecBase.visual,
+    series: {
+      销售额: { color: '#BB6611' },
+    },
+  },
+};
+const dashboardVisualHorizontalBarOption = buildRuntimeChartOption({
+  spec: dashboardVisualHorizontalBarSpec,
+  result: runtime.buildChartDataResult(dashboardVisualHorizontalBarSpec, [{ 店铺: 'A店', 销售额: 42 }]),
+  renderTokens: sharedRuntimeTokens,
+  container: { width: 520, height: 300, role: 'panel', density: 'normal' },
+});
+assert.equal(
+  dashboardVisualHorizontalBarOption.series[0].itemStyle.color,
+  '#BB6611',
+  'Dashboard 横向条形覆盖色必须与柱形/折线共用同一优先级',
+);
+
+function projectedSeriesColors(option) {
+  return option.series.map((series) => ({
+    id: series.id,
+    name: series.name,
+    type: series.type,
+    itemColor: series.itemStyle?.color,
+    lineColor: series.lineStyle?.color,
+  }));
+}
+
+const expectedDashboardVisualSeriesColors = [
+  { id: 'measure:%E9%94%80%E5%94%AE%E9%A2%9D', name: '销售额', type: 'bar', itemColor: '#AABBCC', lineColor: undefined },
+  { id: 'measure:%E5%AE%8C%E6%88%90%E7%8E%87', name: '完成率', type: 'line', itemColor: '#DDEEFF', lineColor: '#DDEEFF' },
+];
+const threeSurfaceColorOptions = {
+  analysisEditor: buildRuntimeChartOption({
+    ...runtimeOptionInput,
+    spec: structuredClone(dashboardVisualColoredRuntimeSpec),
+  }),
+  dashboardEditor: buildRuntimeChartOption({
+    ...runtimeOptionInput,
+    spec: structuredClone(dashboardVisualColoredRuntimeSpec),
+  }),
+  portalReader: buildRuntimeChartOption({
+    ...runtimeOptionInput,
+    spec: structuredClone(dashboardVisualColoredRuntimeSpec),
+  }),
+};
+assert.deepEqual(
+  Object.fromEntries(
+    Object.entries(threeSurfaceColorOptions).map(([surface, option]) => [
+      surface,
+      projectedSeriesColors(option),
+    ]),
+  ),
+  {
+    analysisEditor: expectedDashboardVisualSeriesColors,
+    dashboardEditor: expectedDashboardVisualSeriesColors,
+    portalReader: expectedDashboardVisualSeriesColors,
+  },
+  '同一合并后 ChartSpec 在分析编辑、看板编辑和用户端运行时必须得到深度相等的系列颜色数组',
+);
+
 const invalidRatioRuntimeOption = buildRuntimeChartOption({
   ...runtimeOptionInput,
   selection: undefined,
@@ -1237,9 +1873,14 @@ const selectedInvalidRatioRuntimeOption = buildRuntimeChartOption({
   ...runtimeOptionInput,
   selection: { field: '店铺', value: '零目标店' },
 });
+const runtimeDatumValue = (datum) => (
+  datum && typeof datum === 'object' && !Array.isArray(datum) && Object.prototype.hasOwnProperty.call(datum, 'value')
+    ? datum.value
+    : datum
+);
 assert.deepEqual(
   {
-    lineData: invalidRatioRuntimeOption.series[1].data,
+    lineData: invalidRatioRuntimeOption.series[1].data.map(runtimeDatumValue),
     nullLabel: invalidRatioRuntimeOption.series[1].label.formatter({ value: null, dataIndex: 1 }),
     nullTooltip: invalidRatioRuntimeOption.tooltip.formatter([{
       axisValueLabel: '零目标店',
@@ -1249,7 +1890,7 @@ assert.deepEqual(
       value: null,
       data: null,
     }]),
-    selectedNullValue: selectedInvalidRatioRuntimeOption.series[1].data[1].value,
+    selectedNullValue: runtimeDatumValue(selectedInvalidRatioRuntimeOption.series[1].data[1]),
   },
   {
     lineData: [80, null, null],
@@ -1333,11 +1974,27 @@ assert.equal(Object.hasOwn(typedVisualSpec.visual, 'themeRole'), false,
   '新迁移 ChartSpec 不得默认写入 panel 主题角色');
 assert.equal(typedVisualSpec.visual.showLabel, true, '旧版 showLabel 仍需保留，避免现有渲染链断裂');
 
-const [chartAttrSource, chartComponentSource, barGeometryControlsSource] = await Promise.all([
+const [
+  chartAttrSource,
+  chartComponentSource,
+  barGeometryControlsSource,
+  analysisEditorSource,
+  portalDashboardSource,
+] = await Promise.all([
   readFile('apps/admin/src/editor-components/chart/Attr.vue', 'utf8'),
   readFile('apps/admin/src/editor-components/chart/Component.vue', 'utf8'),
   readFile('apps/admin/src/components/chart/ChartBarGeometryControls.vue', 'utf8'),
+  readFile('apps/admin/src/views/analysis/AnalysisTableEditorView.vue', 'utf8'),
+  readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8'),
 ]);
+assert.match(analysisEditorSource, /<RuntimeChartRenderer\b[\s\S]*:spec=/);
+assert.match(chartComponentSource, /<RuntimeChartRenderer\b[\s\S]*:spec=/);
+assert.match(portalDashboardSource, /<RuntimeChartRenderer\b[\s\S]*:spec=/);
+assert.doesNotMatch(
+  portalDashboardSource,
+  /function mergeChartVisual/,
+  'Portal 不得维护第二份 chart visual 合并逻辑，应复用 shared mergeChartVisual',
+);
 assert.match(chartAttrSource, /<ChartBarGeometryControls\s+v-model="barGeometryModel"\s+:bar-series-count="barSeriesCount"/);
 assert.doesNotMatch(chartAttrSource, /function setPercentConfig|function setBarGapPercent|function setBarCategoryGapPercent/);
 assert.doesNotMatch(
@@ -1430,7 +2087,11 @@ assert.match(barGeometryControlsSource, /组内系列间距/);
 assert.match(barGeometryControlsSource, /柱宽模式/);
 assert.match(barGeometryControlsSource, /value:\s*["']auto["'][\s\S]*label:\s*["']自动["']/);
 assert.match(barGeometryControlsSource, /value:\s*["']fixed["'][\s\S]*label:\s*["']固定["']/);
-assert.match(barGeometryControlsSource, /normalizedModel\.widthMode\s*===\s*["']auto["']/);
+assert.doesNotMatch(
+  barGeometryControlsSource,
+  /<a-form-item\s+v-if=["']normalizedModel\.widthMode\s*===\s*['"]auto['"]["']\s+label=["']类目组间距["']/,
+  '类目组间距必须在自动和固定柱宽模式下都可见',
+);
 assert.match(barGeometryControlsSource, /normalizedModel\.widthMode\s*===\s*["']fixed["']/);
 assert.match(barGeometryControlsSource, /normalizedBarSeriesCount\s*>\s*1/);
 assert.match(barGeometryControlsSource, /:min=["']0["'][^>]*:max=["']100["']/);

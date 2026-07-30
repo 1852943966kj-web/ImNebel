@@ -30,6 +30,17 @@
           </template>
         </a-dropdown>
         <a-button v-if="hasActiveInteractions" @click="clearInteractions">清除全部</a-button>
+        <a-tooltip :title="previewActualSize ? '恢复适应画布' : '按实际尺寸检查文字和细节'">
+          <a-button
+            :type="previewActualSize ? 'primary' : 'default'"
+            :aria-pressed="previewActualSize"
+            aria-label="1:1检查"
+            @click="previewActualSize = !previewActualSize"
+          >
+            <template #icon><FullscreenOutlined aria-hidden="true" /></template>
+            1:1检查
+          </a-button>
+        </a-tooltip>
         <a-button @click="goToEditor">编辑</a-button>
         <a-button type="primary" @click="goToPublish">发布</a-button>
       </a-space>
@@ -55,7 +66,11 @@
             <span v-else class="preview-interaction-chip-bar__empty">筛选器条件已生效</span>
             <a-button size="small" type="link" @click="clearInteractions">清除全部</a-button>
           </div>
-          <div ref="previewBodyRef" class="preview-body">
+          <div
+            ref="previewBodyRef"
+            class="preview-body"
+            :class="{ 'preview-body--actual-size': previewActualSize }"
+          >
             <a-result
               v-if="error"
               status="error"
@@ -67,19 +82,23 @@
               </template>
             </a-result>
 
-            <a-empty v-else-if="currentComponents.length === 0" description="当前分页暂无组件" />
-
-            <DashboardCanvasRenderer
-              v-else
-              :components="currentComponents"
-              :canvas-style="canvasStyleConfig"
-              :theme-runtime="previewThemeRuntime"
-              :layout-mode="previewCanvasRenderMode"
-              :scale="previewCanvasScale"
-              :viewport="previewBodySize"
-              :refreshing-component-ids="refreshingComponentIds"
-              readonly
-            />
+            <template v-else>
+              <DashboardCanvasRenderer
+                :components="currentComponents"
+                :canvas-style="canvasStyleConfig"
+                :theme-runtime="previewThemeRuntime"
+                :layout-mode="previewCanvasRenderMode"
+                :framing="previewActualSize ? 'authored' : 'optimize'"
+                :viewport="previewBodySize"
+                :refreshing-component-ids="refreshingComponentIds"
+                readonly
+              />
+              <a-empty
+                v-if="currentComponents.length === 0"
+                class="preview-empty-overlay"
+                description="当前分页暂无组件"
+              />
+            </template>
           </div>
           <div v-if="pages.length > 1" class="preview-page-bar">
             <a-button size="small" @click="switchToPrevPage" :disabled="currentPageIndex === 0">上一页</a-button>
@@ -105,7 +124,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { ChartDataResult } from "@sanqingqi/schemas";
 import { useRoute, useRouter } from "vue-router";
-import { ArrowLeftOutlined } from "@ant-design/icons-vue";
+import { ArrowLeftOutlined, FullscreenOutlined } from "@ant-design/icons-vue";
 import {
   getDashboard,
   getDashboardComponentDefinitions,
@@ -136,13 +155,9 @@ import {
   resolveDashboardLayoutMode,
   resolveDashboardPreviewBackground,
   resolveDashboardPreviewChrome,
-  resolveDashboardPreviewScale,
 } from "@shared/dashboardPreviewLayout";
 import { resolveDashboardThemeRuntime } from "@shared/dashboardThemes";
-import {
-  materializeDashboardLayoutVariant,
-  visibleDashboardLayoutComponents,
-} from "@shared/dashboardLayoutVariants";
+import { visibleDashboardLayoutComponents } from "@shared/dashboardLayoutVariants";
 import DashboardCanvasRenderer from "./DashboardCanvasRenderer.vue";
 
 const route = useRoute();
@@ -165,28 +180,17 @@ const canvasStyleConfig = ref<CanvasStyle>({
 });
 const previewBodyRef = ref<HTMLElement | null>(null);
 const previewBodySize = ref({ width: 1440, height: 760 });
-const previewCanvasScale = computed(() => {
-  const canvasWidth = Number(canvasStyleConfig.value.width || 1920);
-  const canvasHeight = Number(canvasStyleConfig.value.height || 1080);
-  return resolveDashboardPreviewScale({
-    canvasWidth,
-    canvasHeight,
-    viewportWidth: previewBodySize.value.width,
-    viewportHeight: previewBodySize.value.height,
-    horizontalPadding: 24,
-    verticalPadding: 24,
-  });
-});
+const previewActualSize = ref(false);
 const previewLayoutMode = computed(() => resolveDashboardLayoutMode(canvasStyleConfig.value));
-const previewCanvasRenderMode = computed(() => previewLayoutMode.value === 'commandScreen' ? 'canvas' : 'adaptive');
+const previewCanvasRenderMode = computed(() => 'canvas' as const);
 const refreshingComponentIds = ref(new Set<string>());
 const refreshingVersions = new Map<string, number>();
 let previewResizeObserver: ResizeObserver | null = null;
 
 const MIN_REFRESH_FEEDBACK_MS = 180;
-const CLICK_LINKAGE_BATCH_MS = 50;
 let previewFilterRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-let previewInteractionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let previewInteractionRefreshQueued = false;
+let previewInteractionRefreshGeneration = 0;
 let pendingFilterChanges: DashboardRuntimeChange[] = [];
 let pendingInteractionChanges: DashboardRuntimeChange[] = [];
 const requestCoordinator = new DashboardRequestCoordinator();
@@ -208,15 +212,7 @@ const liveSync = useDashboardLiveSync({
   onFetchComponentDefinitions: (ids) => getDashboardComponentDefinitions(String(route.params.id || ''), ids),
   onMergeAnalysisDefinitions: (fragments) => {
     const merged = mergeAnalysisOwnedComponentDefinitions(components.value, fragments as any);
-    const layoutVariant = materializeDashboardLayoutVariant({
-      layoutMode: canvasStyleConfig.value.layoutMode,
-      components: merged.components as EditorComponent[],
-      canvasStyle: canvasStyleConfig.value,
-      pages: pages.value,
-      currentPageId: currentPageId.value,
-    });
-    components.value = layoutVariant.components as EditorComponent[];
-    if (layoutVariant.pageId) currentPageId.value = layoutVariant.pageId;
+    components.value = merged.components as EditorComponent[];
     store.loadConfig(components.value, canvasStyleConfig.value, pages.value, currentPageId.value, {
       recordSnapshot: false,
       preserveInteractions: true,
@@ -507,7 +503,7 @@ async function refreshPreviewData(
     const preview = await requestCoordinator.runAbortable(
       fingerprint,
       refreshingIds,
-      (signal) => previewDashboard(id, payload, { signal }),
+      (signal) => previewDashboard(id, payload, { signal, suppressErrorMessage: true }),
     );
     const previewComponents = ((preview as any)?.components || []) as Array<Record<string, unknown>>;
     const currentRefreshingIds = requestCoordinator.currentComponentIdsForRequest(requestToken, refreshingIds);
@@ -558,13 +554,16 @@ function scheduleFilterRefresh(changes: DashboardRuntimeChange[]) {
 
 function scheduleInteractionRefresh(changes: DashboardRuntimeChange[]) {
   pendingInteractionChanges = mergeRuntimeChanges(pendingInteractionChanges, changes);
-  if (previewInteractionRefreshTimer) clearTimeout(previewInteractionRefreshTimer);
-  previewInteractionRefreshTimer = setTimeout(() => {
+  if (previewInteractionRefreshQueued) return;
+  previewInteractionRefreshQueued = true;
+  const generation = previewInteractionRefreshGeneration;
+  requestAnimationFrame(() => queueMicrotask(() => {
+    if (generation !== previewInteractionRefreshGeneration) return;
     const changesToApply = pendingInteractionChanges;
     pendingInteractionChanges = [];
-    previewInteractionRefreshTimer = null;
+    previewInteractionRefreshQueued = false;
     void refreshPreviewData(changesToApply);
-  }, CLICK_LINKAGE_BATCH_MS);
+  }));
 }
 
 function changedRecordKeys(nextJson: string, previousJson: string) {
@@ -651,15 +650,7 @@ async function loadData() {
         previewPending: !snapshot,
       };
     });
-    const layoutVariant = materializeDashboardLayoutVariant({
-      layoutMode: canvasStyleConfig.value.layoutMode,
-      components: normalizedComponents,
-      canvasStyle: canvasStyleConfig.value,
-      pages: pages.value,
-      currentPageId: currentPageId.value,
-    });
-    components.value = layoutVariant.components as EditorComponent[];
-    if (layoutVariant.pageId) currentPageId.value = layoutVariant.pageId;
+    components.value = normalizedComponents;
     store.dashboardId = id;
     store.dashboardName = dashboardTitle.value;
     store.loadConfig(components.value, canvasStyleConfig.value, pages.value, currentPageId.value, { recordSnapshot: false });
@@ -672,7 +663,7 @@ async function loadData() {
     const previewPromise = requestCoordinator.runAbortable(
       `${id}:initial:${dashboardRuntimeFingerprint(initialPayload)}`,
       initialComponentIds,
-      (signal) => previewDashboard(id, initialPayload, { signal }),
+      (signal) => previewDashboard(id, initialPayload, { signal, suppressErrorMessage: true }),
     );
     void previewPromise.catch(() => undefined);
     await syncPreviewRevision(id);
@@ -741,7 +732,9 @@ onUnmounted(() => {
   liveSync.stop();
   requestCoordinator.nextVersion();
   if (previewFilterRefreshTimer) clearTimeout(previewFilterRefreshTimer);
-  if (previewInteractionRefreshTimer) clearTimeout(previewInteractionRefreshTimer);
+  previewInteractionRefreshGeneration += 1;
+  previewInteractionRefreshQueued = false;
+  pendingInteractionChanges = [];
   previewResizeObserver?.disconnect();
   previewResizeObserver = null;
   store.resetEditor();
@@ -845,16 +838,21 @@ watch(currentPageId, (pageId, previousPageId) => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
   padding: 14px 18px 16px;
 }
 
 .preview-interaction-chip-bar {
-  flex-shrink: 0;
+  position: absolute;
+  z-index: 12;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(1180px, 100%);
-  margin: 0 auto 10px;
+  max-width: min(1180px, calc(100% - 56px));
   padding: 8px 12px;
   border: 1px solid var(--preview-border);
   border-radius: 999px;
@@ -889,6 +887,11 @@ watch(currentPageId, (pageId, previousPageId) => {
   transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
 }
 
+.preview-interaction-chip,
+.preview-interaction-chip-bar :deep(.ant-btn) {
+  pointer-events: auto;
+}
+
 .preview-interaction-chip:hover {
   border-color: rgba(94, 234, 212, 0.78);
   background: rgba(20, 184, 166, 0.24);
@@ -902,16 +905,31 @@ watch(currentPageId, (pageId, previousPageId) => {
 .preview-body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   position: relative;
-  display: grid;
-  align-items: start;
-  justify-items: center;
-  padding: 12px;
+  display: flex;
+  align-items: stretch;
+  padding: 0;
   border: 1px solid var(--preview-border);
   border-radius: 12px;
-  background-color: var(--preview-stage-background);
+  background: transparent;
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.36), 0 18px 48px var(--preview-shadow);
+}
+
+.preview-body--actual-size {
+  overflow: auto;
+  align-items: flex-start;
+}
+
+.preview-empty-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
 }
 
 .preview-body :deep(.dashboard-canvas-renderer) {

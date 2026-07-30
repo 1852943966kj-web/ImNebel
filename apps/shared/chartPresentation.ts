@@ -1,23 +1,24 @@
 import { DASHBOARD_CATEGORY_NAVIGATOR_ID } from './categoryNavigator';
-import { CHART_FONT_FAMILY } from './chartGeometry';
+import {
+  CHART_FONT_FAMILY,
+  resolveChartTypography,
+  type ChartTypographyScale,
+} from './chartTypography';
 
 export type PortalChartPresentationOptions = {
   mode?: 'presentation' | 'editor';
-  renderScale?: number;
   textColor?: string;
   fontWeight?: number;
-  axisFontSize?: number;
-  labelFontSize?: number;
   logicalWidth?: number;
   logicalHeight?: number;
+  typography?: ChartTypographyScale;
 };
 
 type ResolvedPortalChartPresentationOptions = {
   mode: 'presentation' | 'editor';
   textColor?: string;
   fontWeight: number;
-  axisFontSize: number;
-  labelFontSize: number;
+  typography: ChartTypographyScale;
 };
 
 export type ChartPresentationResult<T> = {
@@ -47,18 +48,26 @@ function clonePresentationValue<T>(value: T): T {
   return value;
 }
 
-function presentationTextStyle(style: any, label = false): Record<string, any> {
+function presentationTextStyle(
+  style: any,
+  fontSize: number,
+  label = false,
+  preserveFontSize = false,
+): Record<string, any> {
   const source = style && typeof style === 'object' ? style : {};
   const rich: any = source.rich && typeof source.rich === 'object'
     ? Object.fromEntries(Object.entries(source.rich).map(([name, value]) => [
         name,
-        presentationTextStyle(value, label),
+        presentationTextStyle(value, fontSize, label, preserveFontSize),
       ]))
     : source.rich;
   return {
     ...source,
     ...(rich ? { rich } : {}),
     fontFamily: CHART_FONT_FAMILY,
+    fontSize: preserveFontSize && Number.isFinite(Number(source.fontSize))
+      ? Number(source.fontSize)
+      : fontSize,
     ...(label ? { textBorderWidth: 0, textShadowBlur: 0 } : {}),
   };
 }
@@ -69,15 +78,14 @@ function strengthenAxis(axis: any, options: ResolvedPortalChartPresentationOptio
   return {
     ...axis,
     axisLabel: {
-      ...presentationTextStyle(axis.axisLabel),
+      ...presentationTextStyle(axis.axisLabel, options.typography.axis),
       show: axis.axisLabel?.show === false ? false : true,
-      fontSize: axis.axisLabel?.fontSize ?? options.axisFontSize,
       fontWeight: axis.axisLabel?.fontWeight ?? options.fontWeight,
       color: options.textColor ?? axis.axisLabel?.color,
       interval: isCategoryAxis ? 0 : axis.axisLabel?.interval,
       hideOverlap: isCategoryAxis ? false : axis.axisLabel?.hideOverlap,
     },
-    nameTextStyle: presentationTextStyle(axis.nameTextStyle),
+    nameTextStyle: presentationTextStyle(axis.nameTextStyle, options.typography.annotation),
     splitLine: axis.splitLine ? {
       ...axis.splitLine,
       lineStyle: {
@@ -94,8 +102,7 @@ function strengthenSeries(series: any, options: ResolvedPortalChartPresentationO
   const next = {
     ...series,
     ...(sourceLabel && typeof sourceLabel === 'object' ? { label: {
-      ...presentationTextStyle(sourceLabel, true),
-      fontSize: sourceLabel.fontSize ?? options.labelFontSize,
+      ...presentationTextStyle(sourceLabel, options.typography.dataLabel, true),
       fontWeight: sourceLabel.fontWeight ?? options.fontWeight,
       color: options.textColor ?? sourceLabel.color,
     } } : {}),
@@ -104,10 +111,17 @@ function strengthenSeries(series: any, options: ResolvedPortalChartPresentationO
       focus: series.emphasis?.focus || 'series',
     },
   };
-  for (const key of ['endLabel', 'detail', 'title', 'axisLabel']) {
-    if (series[key] && typeof series[key] === 'object') {
-      next[key] = presentationTextStyle(series[key], true);
-    }
+  if (series.endLabel && typeof series.endLabel === 'object') {
+    next.endLabel = presentationTextStyle(series.endLabel, options.typography.dataLabel, true);
+  }
+  if (series.axisLabel && typeof series.axisLabel === 'object') {
+    next.axisLabel = presentationTextStyle(series.axisLabel, options.typography.axis, true);
+  }
+  if (series.title && typeof series.title === 'object') {
+    next.title = presentationTextStyle(series.title, options.typography.annotation, true);
+  }
+  if (series.detail && typeof series.detail === 'object') {
+    next.detail = presentationTextStyle(series.detail, options.typography.dataLabel, true, true);
   }
   return next;
 }
@@ -117,29 +131,28 @@ function strengthenLegend(legend: any, options: ResolvedPortalChartPresentationO
   return {
     ...legend,
     textStyle: {
-      ...presentationTextStyle(legend.textStyle),
+      ...presentationTextStyle(legend.textStyle, options.typography.legend),
       color: options.textColor ?? legend.textStyle?.color,
-      fontSize: legend.textStyle?.fontSize ?? options.axisFontSize,
       fontWeight: legend.textStyle?.fontWeight ?? options.fontWeight,
     },
-    pageTextStyle: presentationTextStyle(legend.pageTextStyle),
+    pageTextStyle: presentationTextStyle(legend.pageTextStyle, options.typography.legend),
   };
 }
 
-function strengthenTitle(title: any) {
+function strengthenTitle(title: any, options: ResolvedPortalChartPresentationOptions) {
   if (!title || typeof title !== 'object') return title;
   return {
     ...title,
-    textStyle: presentationTextStyle(title.textStyle),
-    subtextStyle: presentationTextStyle(title.subtextStyle),
+    textStyle: presentationTextStyle(title.textStyle, options.typography.title),
+    subtextStyle: presentationTextStyle(title.subtextStyle, options.typography.annotation),
   };
 }
 
-function strengthenTooltip(tooltip: any) {
+function strengthenTooltip(tooltip: any, options: ResolvedPortalChartPresentationOptions) {
   if (!tooltip || typeof tooltip !== 'object') return tooltip;
   return {
     ...tooltip,
-    textStyle: presentationTextStyle(tooltip.textStyle),
+    textStyle: presentationTextStyle(tooltip.textStyle, options.typography.annotation),
   };
 }
 
@@ -156,8 +169,8 @@ function strengthenPresentation<T extends Record<string, any>>(
   const yAxis = asArray(option.yAxis).map((axis) => strengthenAxis(axis, options));
   const series = asArray(option.series).map((item) => strengthenSeries(item, options));
   const legend = asArray(option.legend).map((item) => strengthenLegend(item, options));
-  const title = asArray(option.title).map(strengthenTitle);
-  const tooltip = asArray(option.tooltip).map(strengthenTooltip);
+  const title = asArray(option.title).map((item) => strengthenTitle(item, options));
+  const tooltip = asArray(option.tooltip).map((item) => strengthenTooltip(item, options));
   const restoredTooltip = restoreArrayShape(option.tooltip, tooltip);
   const tooltipDefaults = {
     trigger: hasAxis(option) ? 'axis' : 'item',
@@ -168,7 +181,7 @@ function strengthenPresentation<T extends Record<string, any>>(
     : {
         ...tooltipDefaults,
         ...(restoredTooltip || {}),
-        textStyle: presentationTextStyle((restoredTooltip as any)?.textStyle),
+        textStyle: presentationTextStyle((restoredTooltip as any)?.textStyle, options.typography.annotation),
       };
 
   return {
@@ -177,7 +190,7 @@ function strengthenPresentation<T extends Record<string, any>>(
     animationDuration: 0,
     animationDurationUpdate: 0,
     textStyle: {
-      ...presentationTextStyle(option.textStyle),
+      ...presentationTextStyle(option.textStyle, options.typography.annotation),
       color: options.textColor ?? option.textStyle?.color,
       fontWeight: options.fontWeight,
       textShadowBlur: 0,
@@ -216,12 +229,17 @@ export function resolvePresentationSourceIndex(sourceIndexMap: number[], dataInd
 function resolvePresentationOptions(
   rawOptions: PortalChartPresentationOptions,
 ): ResolvedPortalChartPresentationOptions {
+  const typography = rawOptions.typography
+    ? { ...rawOptions.typography }
+    : resolveChartTypography({
+        width: Number(rawOptions.logicalWidth) || 360,
+        height: Number(rawOptions.logicalHeight) || 240,
+      });
   return {
     mode: rawOptions.mode || 'presentation',
     textColor: rawOptions.textColor,
     fontWeight: rawOptions.fontWeight ?? 600,
-    axisFontSize: rawOptions.axisFontSize ?? 12,
-    labelFontSize: rawOptions.labelFontSize ?? 12,
+    typography,
   };
 }
 

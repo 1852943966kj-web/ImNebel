@@ -209,7 +209,8 @@ export class PortalService {
     const currentUser = await this.resolveCurrentUser(userId);
     await this.ensureDashboardVisible(id, currentUser.id);
 
-    const bundle = await this.loadPortalPublishBundle(id, this.optionalPublishRevision(payload?.publishRevision));
+    const publishRevision = this.requirePublishRevision(payload?.publishRevision);
+    const bundle = await this.loadPortalPublishBundle(id, publishRevision);
     return this.getDashboardService().getDashboardFilterOptionsBundle(id, filterId, bundle, {
       userId: currentUser.id,
       accessContext: 'portal',
@@ -719,7 +720,12 @@ export class PortalService {
         rows,
         columns,
         sourceRef: this.clone(viewConfig.sourceRef),
-        sourceFingerprint: String(viewConfig.sourceFingerprint ?? (viewConfig.sourceRef as any)?.sourceFingerprint ?? ''),
+        sourceFingerprint: String(
+          component.sourceFingerprint
+          ?? viewConfig.sourceFingerprint
+          ?? (viewConfig.sourceRef as any)?.sourceFingerprint
+          ?? '',
+        ),
         chartSpecSnapshot: this.clone(viewConfig.chartSpecSnapshot),
         queryPlanSnapshot: this.clone(viewConfig.queryPlanSnapshot),
         dashboardOverrides: this.clone(viewConfig.dashboardOverrides),

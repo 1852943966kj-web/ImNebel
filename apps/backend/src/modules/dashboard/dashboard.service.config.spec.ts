@@ -180,6 +180,152 @@ function createAtomicServiceHarness(options: { versionSaveError?: Error } = {}) 
 }
 
 describe('DashboardService config normalization', () => {
+  it('writes filter components with canonical option source and target mappings', () => {
+    const service = createService() as any;
+
+    const normalized = service.normalizeConfig({
+      components: [{
+        id: 'filter1',
+        componentCode: 'filter_1',
+        innerType: 'filter',
+        filterConfig: {
+          filterType: 'checkbox',
+          analysisTableId: 'analysis1',
+          field: 'store_name',
+          options: [{ label: 'legacy', value: 'legacy' }],
+          linkageTargets: ['chart1'],
+          fieldMapping: { chart1: 'shop' },
+          targetMappings: [{
+            componentId: 'chart1',
+            field: 'shop',
+            sourceType: 'analysis',
+            sourceId: 'analysis1',
+          }],
+        },
+      }],
+      filters: [],
+      layout: [],
+      interactions: [],
+      drilldowns: [],
+    });
+
+    expect(normalized.components[0].filterConfig).toEqual({
+      filterType: 'checkbox',
+      optionSource: {
+        mode: 'field',
+        sourceType: 'analysis',
+        sourceId: 'analysis1',
+        field: 'store_name',
+      },
+      targetMappings: [{
+        componentId: 'chart1',
+        field: 'shop',
+        sourceType: 'analysis',
+        sourceId: 'analysis1',
+        status: 'ok',
+      }],
+    });
+  });
+
+  it('preserves an explicitly empty canonical target set instead of restoring legacy targets', () => {
+    const service = createService() as any;
+    const normalized = service.normalizeConfig({
+      components: [
+        {
+          id: 'chart1',
+          innerType: 'chart',
+          viewConfig: { analysisTableId: 'analysis1' },
+        },
+        {
+          id: 'filter1',
+          innerType: 'filter',
+          filterConfig: {
+            filterType: 'select',
+            field: 'legacy_region',
+            linkageTargets: ['chart1'],
+            fieldMapping: { chart1: 'legacy_region' },
+            targetMappings: [],
+          },
+        },
+      ],
+      filters: [],
+      layout: [],
+      interactions: [],
+      drilldowns: [],
+    });
+
+    expect(normalized.components[1].filterConfig.targetMappings).toEqual([]);
+  });
+
+  it('derives a legacy option source from the complete target consensus before stale top-level ids', () => {
+    const service = createService() as any;
+    const chartA = { id: 'chart-a', innerType: 'chart', viewConfig: { analysisTableId: 'analysis-current' } };
+    const chartB = { id: 'chart-b', innerType: 'chart', viewConfig: { analysisTableId: 'analysis-current' } };
+    const filter = {
+      id: 'filter-source',
+      innerType: 'filter',
+      filterConfig: {
+        filterType: 'select',
+        field: 'store_name',
+        datasetId: 'stale-dataset-id',
+        targetMappings: [
+          { componentId: 'chart-a', field: 'region' },
+          { componentId: 'chart-b', field: 'shop' },
+        ],
+      },
+    };
+
+    const first = service.normalizeConfig({
+      components: [chartA, chartB, filter],
+      filters: [], layout: [], interactions: [], drilldowns: [],
+    });
+    const second = service.normalizeConfig({
+      components: [chartA, chartB, {
+        ...filter,
+        filterConfig: {
+          ...filter.filterConfig,
+          targetMappings: [...filter.filterConfig.targetMappings].reverse(),
+        },
+      }],
+      filters: [], layout: [], interactions: [], drilldowns: [],
+    });
+
+    const firstSource = first.components[2].filterConfig.optionSource;
+    const secondSource = second.components[2].filterConfig.optionSource;
+    expect(firstSource).toEqual({
+      mode: 'field', sourceType: 'analysis', sourceId: 'analysis-current', field: 'store_name',
+    });
+    expect(secondSource).toEqual(firstSource);
+  });
+
+  it('keeps a cross-source legacy option source pending instead of guessing from stale ids', () => {
+    const service = createService() as any;
+    const normalized = service.normalizeConfig({
+      components: [
+        { id: 'chart-a', innerType: 'chart', viewConfig: { analysisTableId: 'analysis-a' } },
+        { id: 'chart-b', innerType: 'chart', viewConfig: { analysisTableId: 'analysis-b' } },
+        {
+          id: 'filter-source',
+          innerType: 'filter',
+          filterConfig: {
+            filterType: 'select',
+            field: 'store_name',
+            datasetId: 'stale-dataset-id',
+            targetMappings: [
+              { componentId: 'chart-a', field: 'region' },
+              { componentId: 'chart-b', field: 'shop' },
+            ],
+          },
+        },
+      ],
+      filters: [], layout: [], interactions: [], drilldowns: [],
+    });
+
+    expect(normalized.components[2].filterConfig.optionSource).toMatchObject({
+      mode: 'field', sourceId: '', field: 'store_name',
+    });
+  });
+
   it('removes retired stored chart presentation fields while preserving supported overrides', () => {
     const service = createService() as any;
 
@@ -291,6 +437,325 @@ describe('DashboardService config normalization', () => {
     });
   });
 
+  it('uses runtime queryPlan.orderBy unchanged for live dashboard preview analysis queries', async () => {
+    const expectedOrderBy = [
+      { field: 'sales', direction: 'desc' },
+      { field: 'region', direction: 'asc' },
+    ];
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: {
+          rows: [{ region: '华东', sales: 100 }],
+          total: 1,
+          diagnostics: [{ code: 'SORT_FIELD_UNAVAILABLE', field: 'gross_profit', message: '排序字段不可用' }],
+        },
+      }),
+      queryPublishedAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    const result = await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '区域销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['region'],
+            yFields: [{ field: 'sales', aggregation: 'SUM' }],
+            sortField: 'gross_profit',
+            sortDirection: 'asc',
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: { kind: 'analysis', analysisTableId: 'analysis1' },
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              encodings: { x: ['region'], y: ['sales'] },
+              visual: {},
+              interaction: {},
+            },
+            queryPlanSnapshot: {
+              chartId: 'chart1',
+              inputNodeId: 'source_out',
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', field: 'sales', aggregation: 'SUM' }],
+              filters: [],
+              orderBy: expectedOrderBy,
+              sort: expectedOrderBy[0],
+              requiredFields: ['region', 'sales'],
+              cacheFields: ['region', 'sales'],
+              fingerprint: 'runtime-order-contract',
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'manualRefresh' },
+    );
+
+    expect(analysisService.queryPublishedAnalysisDataBatch).not.toHaveBeenCalled();
+    expect(analysisService.queryAnalysisDataBatch).toHaveBeenCalledWith(
+      'analysis1',
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: expectedOrderBy,
+            queryPlan: expect.objectContaining({
+              orderBy: expectedOrderBy,
+              sort: expectedOrderBy[0],
+            }),
+          }),
+        }),
+      ]),
+    );
+    expect(result.components[0].diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'SORT_FIELD_UNAVAILABLE',
+        field: 'gross_profit',
+      }),
+    ]);
+  });
+
+  it('normalizes legacy dashboard sortField without direction to ascending order with dimension tie-breaker', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: { rows: [{ region: '华东', sales: 100 }], total: 1 },
+      }),
+      queryPublishedAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '区域销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['region'],
+            yFields: [{ field: 'sales', aggregation: 'SUM' }],
+            sortField: 'sales',
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'manualRefresh' },
+    );
+
+    expect(analysisService.queryAnalysisDataBatch).toHaveBeenCalledWith(
+      'analysis1',
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: [
+              { field: 'sales', direction: 'asc' },
+              { field: 'region', direction: 'asc' },
+            ],
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('projects metric alias order fields to source cache fields for live dashboard preview analysis queries', async () => {
+    const expectedOrderBy = [
+      { field: 'metric_sales', direction: 'desc' },
+      { field: 'category', direction: 'asc' },
+    ];
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: {
+          rows: [{ category: 'A', metric_sales: 300 }],
+          total: 1,
+        },
+      }),
+      queryPublishedAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '分类销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['category'],
+            yFields: [{ id: 'metric_sales', field: 'sales', aggregation: 'SUM', alias: 'metric_sales' }],
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: { kind: 'analysis', analysisTableId: 'analysis1' },
+              dimensions: [{ id: 'category', field: 'category' }],
+              measures: [{ id: 'metric_sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              encodings: { x: ['category'], y: ['metric_sales'] },
+              visual: {},
+              interaction: {},
+            },
+            queryPlanSnapshot: {
+              chartId: 'chart1',
+              inputNodeId: 'source_out',
+              dimensions: [{ id: 'category', field: 'category' }],
+              measures: [{ id: 'metric_sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              filters: [],
+              orderBy: expectedOrderBy,
+              sort: expectedOrderBy[0],
+              requiredFields: ['category', 'sales', 'metric_sales'],
+              cacheFields: ['category', 'sales', 'metric_sales'],
+              fingerprint: 'legacy-alias-cache-plan',
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'manualRefresh' },
+    );
+
+    expect(analysisService.queryAnalysisDataBatch).toHaveBeenCalledWith(
+      'analysis1',
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: expectedOrderBy,
+            cacheFields: ['category', 'sales'],
+            queryPlan: expect.objectContaining({
+              orderBy: expectedOrderBy,
+              requiredFields: ['category', 'sales'],
+              cacheFields: ['category', 'sales'],
+            }),
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('projects canonical ratio order fields to numerator and denominator cache fields for legacy dashboard snapshots', async () => {
+    const expectedOrderBy = [
+      { field: 'completion_rate', direction: 'desc' },
+      { field: 'owner', direction: 'asc' },
+    ];
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: {
+          rows: [{ owner: '张三', completion_rate: 92.5 }],
+          total: 1,
+        },
+      }),
+      queryPublishedAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '负责人完成率',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['owner'],
+            yFields: [{
+              field: 'completion_rate',
+              aggregation: 'RATIO',
+              metricKind: 'ratio',
+              numeratorField: 'actual_sales',
+              denominatorField: 'budget_target',
+              alias: 'completion_rate',
+            }],
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: { kind: 'analysis', analysisTableId: 'analysis1' },
+              dimensions: [{ id: 'owner', field: 'owner' }],
+              measures: [{
+                id: 'completion_rate',
+                kind: 'ratio',
+                numerator: { field: 'actual_sales', aggregation: 'SUM' },
+                denominator: { field: 'budget_target', aggregation: 'SUM' },
+                multiplier: 100,
+              }],
+              encodings: { x: ['owner'], y: ['completion_rate'] },
+              visual: {},
+              interaction: {},
+            },
+            queryPlanSnapshot: {
+              chartId: 'chart1',
+              inputNodeId: 'source_out',
+              dimensions: [{ id: 'owner', field: 'owner' }],
+              measures: [{
+                id: 'completion_rate',
+                kind: 'ratio',
+                numerator: { field: 'actual_sales', aggregation: 'SUM' },
+                denominator: { field: 'budget_target', aggregation: 'SUM' },
+                multiplier: 100,
+              }],
+              filters: [],
+              orderBy: expectedOrderBy,
+              sort: expectedOrderBy[0],
+              requiredFields: ['owner', 'completion_rate', 'actual_sales', 'budget_target'],
+              cacheFields: ['owner', 'completion_rate', 'actual_sales', 'budget_target'],
+              fingerprint: 'legacy-ratio-cache-plan',
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'manualRefresh' },
+    );
+
+    expect(analysisService.queryAnalysisDataBatch).toHaveBeenCalledWith(
+      'analysis1',
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: expectedOrderBy,
+            cacheFields: ['owner', 'actual_sales', 'budget_target'],
+            queryPlan: expect.objectContaining({
+              orderBy: expectedOrderBy,
+              requiredFields: ['owner', 'actual_sales', 'budget_target'],
+              cacheFields: ['owner', 'actual_sales', 'budget_target'],
+            }),
+          }),
+        }),
+      ]),
+    );
+  });
+
   it('uses frozen publish query plan sort when portal bundle components carry stale live sort fields', async () => {
     const analysisService = {
       queryAnalysisData: jest.fn(),
@@ -331,6 +796,10 @@ describe('DashboardService config normalization', () => {
           flowSnapshot: { flowVersion: 2, nodes: [{ nodeId: 'published_chart' }] },
           requiredFields: ['region', 'sales'],
           analysisFilters: [],
+          orderBy: [
+            { field: 'sales', direction: 'desc' },
+            { field: 'region', direction: 'asc' },
+          ],
           sort: { field: 'sales', direction: 'desc' },
         },
       },
@@ -354,7 +823,332 @@ describe('DashboardService config normalization', () => {
         expect.objectContaining({
           key: 'chart1',
           payload: expect.objectContaining({
-            orderBy: [{ field: 'sales', direction: 'desc' }],
+            orderBy: [
+              { field: 'sales', direction: 'desc' },
+              { field: 'region', direction: 'asc' },
+            ],
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('uses the frozen analysis chart dataset when the legacy top-level datasetId is absent', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: { rows: [{ region: '华东', sales: 100 }], total: 1 },
+      }),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '区域销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['region'],
+            yFields: [{ field: 'sales', aggregation: 'SUM' }],
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: {
+                kind: 'analysis',
+                analysisTableId: 'analysis1',
+                datasetId: 'dataset1',
+                inputNodeId: 'source_out',
+              },
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              encodings: { x: ['region'], y: ['sales'] },
+              visual: {},
+              interaction: {},
+            },
+            queryPlanSnapshot: {
+              chartId: 'chart1',
+              inputNodeId: 'source_out',
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', field: 'sales', aggregation: 'SUM' }],
+              filters: [],
+              requiredFields: ['region', 'sales'],
+              cacheFields: ['region', 'sales'],
+              fingerprint: 'published-dataset-contract',
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'initialLoad' },
+      {
+        chart1: {
+          componentId: 'chart1',
+          analysisTableId: 'analysis1',
+          inputNodeId: 'source_out',
+          flowSnapshot: { flowVersion: 2, nodes: [{ nodeId: 'published_chart' }] },
+          requiredFields: ['region', 'sales'],
+          analysisFilters: [],
+        },
+      },
+    );
+
+    expect(analysisService.queryPublishedAnalysisDataBatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        analysisTableId: 'analysis1',
+        datasetId: 'dataset1',
+      }),
+      expect.any(Array),
+    );
+  });
+
+  it('does not let legacy frozen sort without orderBy override runtime queryPlan ordering', async () => {
+    const runtimeOrderBy = [{ field: 'region', direction: 'asc' }];
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: { rows: [{ region: '华东', sales: 100 }], total: 1 },
+      }),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '区域销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['region'],
+            yFields: [{ field: 'sales', aggregation: 'SUM' }],
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: { kind: 'analysis', analysisTableId: 'analysis1' },
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              encodings: { x: ['region'], y: ['sales'] },
+              visual: {},
+              interaction: {},
+            },
+            queryPlanSnapshot: {
+              chartId: 'chart1',
+              inputNodeId: 'source_out',
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', field: 'sales', aggregation: 'SUM' }],
+              filters: [],
+              orderBy: runtimeOrderBy,
+              sort: runtimeOrderBy[0],
+              requiredFields: ['region', 'sales'],
+              cacheFields: ['region', 'sales'],
+              fingerprint: 'runtime-order-contract',
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'clickLinkage' },
+      {
+        chart1: {
+          componentId: 'chart1',
+          analysisTableId: 'analysis1',
+          inputNodeId: 'source_out',
+          flowSnapshot: { flowVersion: 2, nodes: [{ nodeId: 'published_chart' }] },
+          requiredFields: ['region', 'sales'],
+          analysisFilters: [],
+          sort: { field: 'sales', direction: 'desc' },
+        },
+      },
+    );
+
+    expect(analysisService.queryPublishedAnalysisDataBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ analysisTableId: 'analysis1' }),
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: runtimeOrderBy,
+            queryPlan: expect.objectContaining({
+              orderBy: runtimeOrderBy,
+              sort: runtimeOrderBy[0],
+            }),
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('normalizes legacy runtime queryPlan.sort without direction through the shared ascending fallback', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: { rows: [{ region: '华东', sales: 100 }], total: 1 },
+      }),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '区域销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['region'],
+            yFields: [{ field: 'sales', aggregation: 'SUM' }],
+            sortField: 'sales',
+            sortDirection: '',
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: { kind: 'analysis', analysisTableId: 'analysis1' },
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              encodings: { x: ['region'], y: ['sales'] },
+              visual: {},
+              interaction: {},
+            },
+            queryPlanSnapshot: {
+              chartId: 'chart1',
+              inputNodeId: 'source_out',
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', field: 'sales', aggregation: 'SUM' }],
+              filters: [],
+              sort: { field: 'sales' },
+              requiredFields: ['region', 'sales'],
+              cacheFields: ['region', 'sales'],
+              fingerprint: 'legacy-sort-without-direction',
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'clickLinkage' },
+      {
+        chart1: {
+          componentId: 'chart1',
+          analysisTableId: 'analysis1',
+          inputNodeId: 'source_out',
+          flowSnapshot: { flowVersion: 2, nodes: [{ nodeId: 'published_chart' }] },
+          requiredFields: ['region', 'sales'],
+          analysisFilters: [],
+        },
+      },
+    );
+
+    expect(analysisService.queryPublishedAnalysisDataBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ analysisTableId: 'analysis1' }),
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: [
+              { field: 'sales', direction: 'asc' },
+              { field: 'region', direction: 'asc' },
+            ],
+            queryPlan: expect.objectContaining({
+              orderBy: [
+                { field: 'sales', direction: 'asc' },
+                { field: 'region', direction: 'asc' },
+              ],
+              sort: { field: 'sales', direction: 'asc' },
+            }),
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('uses shared normalization for legacy sortOrder in published preview payloads', async () => {
+    const analysisService = {
+      queryAnalysisData: jest.fn(),
+      queryAnalysisDataBatch: jest.fn(),
+      queryPublishedAnalysisDataBatch: jest.fn().mockResolvedValue({
+        chart1: { rows: [{ region: '华东', sales: 100 }], total: 1 },
+      }),
+      queryPublishedAnalysisData: jest.fn(),
+    };
+    const service = createService(analysisService) as any;
+
+    await service.previewDashboardFromConfig(
+      { id: 'dash1' },
+      {
+        components: [{
+          id: 'chart1',
+          componentCode: 'chart_1',
+          componentType: 'chart',
+          title: '区域销售',
+          viewConfig: {
+            analysisTableId: 'analysis1',
+            inputNodeId: 'source_out',
+            chartType: 'bar',
+            xField: ['region'],
+            yFields: [{ field: 'sales', aggregation: 'SUM' }],
+            sortField: 'sales',
+            sortDirection: '',
+            sortOrder: 'desc',
+            chartSpecSnapshot: {
+              version: 2,
+              id: 'chart1',
+              chartType: 'bar',
+              dataSource: { kind: 'analysis', analysisTableId: 'analysis1' },
+              dimensions: [{ id: 'region', field: 'region' }],
+              measures: [{ id: 'sales', kind: 'value', field: 'sales', aggregation: 'SUM' }],
+              encodings: { x: ['region'], y: ['sales'] },
+              visual: {},
+              interaction: {},
+            },
+          },
+        }],
+        filters: [],
+      },
+      { componentIds: ['chart1'], refreshReason: 'clickLinkage' },
+      {
+        chart1: {
+          componentId: 'chart1',
+          analysisTableId: 'analysis1',
+          inputNodeId: 'source_out',
+          flowSnapshot: { flowVersion: 2, nodes: [{ nodeId: 'published_chart' }] },
+          requiredFields: ['region', 'sales'],
+          analysisFilters: [],
+        },
+      },
+    );
+
+    expect(analysisService.queryPublishedAnalysisDataBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ analysisTableId: 'analysis1' }),
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'chart1',
+          payload: expect.objectContaining({
+            orderBy: [
+              { field: 'sales', direction: 'desc' },
+              { field: 'region', direction: 'asc' },
+            ],
           }),
         }),
       ]),

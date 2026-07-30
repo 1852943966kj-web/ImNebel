@@ -128,6 +128,14 @@ export interface DataSourceForm {
   config: Record<string, unknown>;
 }
 
+export interface DataSourceUpdateForm {
+  sourceName?: string;
+  sourceType?: string;
+  connectionMode?: string;
+  syncMode?: string;
+  config?: Record<string, unknown>;
+}
+
 export interface DatasetForm {
   datasetCode: string;
   datasetName: string;

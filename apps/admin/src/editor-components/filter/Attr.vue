@@ -3,7 +3,7 @@
     <a-form layout="vertical" size="small">
       <div class="config-flow-hint">
         <div class="flow-title">筛选器配置流程</div>
-        <div class="flow-steps">选择类型 -> 绑定字段 -> 预览验证筛选效果</div>
+        <div class="flow-steps">选择控件 -> 设置选项来源 -> 映射目标字段 -> 预览验证</div>
       </div>
 
       <a-form-item label="标题">
@@ -13,12 +13,42 @@
       <a-form-item label="类型">
         <a-select v-model:value="element.filterConfig!.filterType" @change="onChange">
           <a-select-option value="select">下拉选择</a-select-option>
+          <a-select-option value="checkbox">复选框</a-select-option>
           <a-select-option value="input">输入框</a-select-option>
           <a-select-option value="dateRange">日期范围</a-select-option>
         </a-select>
       </a-form-item>
 
-      <a-form-item label="绑定字段">
+      <template v-if="usesOptionSource">
+        <a-form-item label="选项模式">
+          <a-select :value="optionSourceMode" @change="onOptionSourceModeChange">
+            <a-select-option value="field">字段值</a-select-option>
+            <a-select-option value="static">固定选项</a-select-option>
+          </a-select>
+        </a-form-item>
+
+        <a-form-item v-if="optionSourceMode === 'field'" label="选项来源字段">
+          <div class="binding-entry">
+            <div class="binding-summary">
+              <div class="binding-summary-title">{{ sourceSummaryText }}</div>
+              <div class="binding-summary-desc">先选择图表，再从该图表实际数据字段生成筛选选项。</div>
+            </div>
+            <a-button size="small" type="primary" @click="showOptionSourceModal">设置</a-button>
+          </div>
+          <div class="intent-note">选项来源只决定控件里展示哪些值；筛选作用到哪些图表，请在“绑定字段”里设置。</div>
+        </a-form-item>
+
+        <a-form-item v-if="usesOptionSource && optionSourceMode === 'static'" label="固定选项（每行一个）">
+          <a-textarea
+            :value="optionsText"
+            @change="onOptionsChange"
+            :rows="4"
+            placeholder="选项1&#10;选项2&#10;选项3"
+          />
+        </a-form-item>
+      </template>
+
+      <a-form-item label="关联图表 / 绑定字段">
         <div class="binding-entry">
           <div class="binding-summary">
             <div class="binding-summary-title">{{ bindingSummaryText }}</div>
@@ -38,19 +68,125 @@
         </div>
       </a-form-item>
 
-      <a-form-item v-if="element.filterConfig!.filterType === 'select'" label="选项（每行一个）">
-        <a-textarea
-          :value="optionsText"
-          @change="onOptionsChange"
-          :rows="4"
-          placeholder="选项1&#10;选项2&#10;选项3"
-        />
+      <a-form-item label="预览状态">
+        <div class="filter-preview-status">
+          <strong>{{ sourceSummaryText }}</strong>
+          <span>{{ bindingSummaryText }}</span>
+        </div>
       </a-form-item>
     </a-form>
 
     <a-modal
+      v-model:open="optionSourceModalVisible"
+      title="设置选项来源"
+      width="860px"
+      :footer="null"
+      destroy-on-close
+    >
+      <div class="binding-modal">
+        <div class="binding-toolbar">
+          <div>
+            <div class="binding-modal-title">{{ sourceSummaryText }}</div>
+            <div class="binding-modal-subtitle">选择一个图表，再选择这个图表实际数据口径里的字段作为下拉/复选选项来源。</div>
+          </div>
+          <a-button size="small" :loading="fieldsLoading" @click="loadFilterFields">刷新字段</a-button>
+        </div>
+
+        <div class="binding-field-layout">
+          <div class="binding-chart-panel">
+            <div class="binding-panel-title">图表</div>
+            <a-input
+              v-model:value="optionSourceChartSearch"
+              class="binding-chart-search"
+              size="small"
+              allow-clear
+              placeholder="搜索组件"
+            />
+            <button
+              v-for="chart in filteredOptionSourceCharts"
+              :key="componentKey(chart)"
+              type="button"
+              :class="['binding-chart-item', { active: selectedOptionSourceChartId === componentKey(chart) }]"
+              @click="selectOptionSourceChart(chart)"
+            >
+              <span class="binding-chart-main">{{ chartDisplayName(chart) }}</span>
+              <span class="binding-chart-meta">
+                <a-tag :color="chartSourceColor(chart)">{{ chartSourceLabel(chart) }}</a-tag>
+                <span :class="['binding-chart-status', optionSourceMatchesChart(chart) ? 'ok' : 'pending']">
+                  {{ optionSourceMatchesChart(chart) ? '当前来源' : '可选择' }}
+                </span>
+              </span>
+            </button>
+          </div>
+
+          <div class="binding-source-panel">
+            <template v-if="selectedOptionSourceChart">
+              <div class="binding-panel-title">来源字段</div>
+              <div class="binding-source-info">
+                <span>{{ chartDisplayName(selectedOptionSourceChart) }}</span>
+                <strong>{{ chartSourceDetail(selectedOptionSourceChart) }}</strong>
+              </div>
+              <a-select
+                :value="selectedOptionSourceField"
+                class="binding-field-select"
+                show-search
+                option-filter-prop="label"
+                :get-popup-container="getPopupContainer"
+                :dropdown-match-select-width="false"
+                allow-clear
+                placeholder="选择用于生成筛选选项的字段"
+                :options="selectedOptionSourceSelectOptions"
+                :loading="selectedOptionSourceChartLoading"
+                @change="onOptionSourceFieldSelect"
+              />
+              <div class="binding-recommendation">推荐：{{ recommendedFieldLabel(selectedOptionSourceChart) || '暂无可推荐字段' }}</div>
+              <div class="binding-field-list">
+                <div v-for="group in selectedOptionSourceFieldGroups" :key="group.label" class="binding-field-group">
+                  <div class="binding-field-group-title">{{ group.label }}</div>
+                  <button
+                    v-for="field in group.fields"
+                    :key="field.value"
+                    type="button"
+                    :class="['binding-field-option', { active: selectedOptionSourceField === field.value }]"
+                    @click="onOptionSourceFieldSelect(field.value)"
+                  >
+                    <span>{{ field.label }}</span>
+                    <small>{{ field.value }}</small>
+                  </button>
+                </div>
+              </div>
+              <a-empty
+                v-if="!selectedOptionSourceChartLoading && selectedOptionSourceFieldOptions.length === 0"
+                description="该图表暂无可选字段"
+                class="binding-field-empty"
+              />
+            </template>
+            <a-empty v-else description="请选择图表" class="binding-field-empty" />
+          </div>
+
+          <div class="binding-result-panel">
+            <div class="binding-panel-title">当前来源</div>
+            <template v-if="selectedOptionSourceChart && selectedOptionSourceField">
+              <div class="binding-result-card">
+                <div class="binding-result-label">图表</div>
+                <div class="binding-result-value">{{ chartDisplayName(selectedOptionSourceChart) }}</div>
+                <div class="binding-result-label">来源表</div>
+                <div class="binding-result-value">{{ chartSourceDetail(selectedOptionSourceChart) }}</div>
+                <div class="binding-result-label">字段</div>
+                <div class="binding-result-value strong">{{ selectedOptionSourceFieldLabel }}</div>
+                <a-button size="small" type="primary" block @click="openTargetBindingAfterSource">下一步：选择关联图表</a-button>
+                <a-button size="small" danger block @click="clearOptionSource">清空来源</a-button>
+              </div>
+            </template>
+            <div v-else class="binding-result-placeholder">请选择左侧图表，并从来源表字段中选择一个字段。</div>
+          </div>
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal
       v-model:open="fieldBindingModalVisible"
-      title="绑定字段"
+      title="关联图表 / 绑定字段"
       width="860px"
       :footer="null"
       destroy-on-close
@@ -59,7 +195,7 @@
         <div class="binding-toolbar">
           <div>
             <div class="binding-modal-title">{{ bindingSummaryText }}</div>
-            <div class="binding-modal-subtitle">选择图表后，从来源表的全部字段中选择一个字段；同来源表图表会自动同步绑定。</div>
+            <div class="binding-modal-subtitle">选择要响应筛选器的图表，再为每个图表选择接收筛选值的实际数据字段。</div>
           </div>
           <a-space size="small">
             <a-button v-if="missingMappings.length > 0" size="small" danger @click="clearMissingMappings">清理失效</a-button>
@@ -104,7 +240,7 @@
 
           <div class="binding-source-panel">
             <template v-if="selectedBindingChart">
-              <div class="binding-panel-title">来源表字段</div>
+              <div class="binding-panel-title">来源字段</div>
               <div class="binding-source-info">
                 <span>{{ chartDisplayName(selectedBindingChart) }}</span>
                 <strong>{{ chartSourceDetail(selectedBindingChart) }}</strong>
@@ -123,6 +259,14 @@
                 @change="onBindingFieldSelect"
               />
               <div class="binding-recommendation">推荐：{{ recommendedFieldLabel(selectedBindingChart) || '暂无可推荐字段' }}</div>
+              <a-button
+                v-if="selectedBindingField && sameSourceSuggestionCount > 0"
+                size="small"
+                block
+                @click="applySameSourceSuggestion"
+              >
+                应用到 {{ sameSourceSuggestionCount }} 个同来源图表
+              </a-button>
               <div class="binding-field-list">
                 <div v-for="group in selectedBindingFieldGroups" :key="group.label" class="binding-field-group">
                   <div class="binding-field-group-title">{{ group.label }}</div>
@@ -140,7 +284,7 @@
               </div>
               <a-empty
                 v-if="!selectedBindingChartLoading && selectedBindingFieldOptions.length === 0"
-                description="该来源表暂无可绑定字段"
+                description="该图表暂无可绑定字段"
                 class="binding-field-empty"
               />
             </template>
@@ -179,9 +323,12 @@ import {
   chartSourceKey as resolveDashboardChartSourceKey,
   filterFieldsForChartSource,
   normalizeFilterConfig,
+  normalizeFilterOptionSource,
   resolveChartSourceScope,
+  resolveFilterTargets,
   type DashboardChartSourceContext,
   type DashboardChartSourceScope,
+  type DashboardFilterFieldOptionSource,
   type DashboardFilterTargetMapping,
 } from '@shared/dashboardFilterLinkage';
 
@@ -193,6 +340,7 @@ interface FieldOption {
   value: string;
   sourceId?: string;
   sourceTableName?: string | null;
+  sourceScopeLabel?: string;
   type?: string;
 }
 
@@ -210,8 +358,16 @@ const fieldBindingModalVisible = ref(false);
 const bindingSelectionStarted = ref(false);
 const selectedBindingChartId = ref('');
 const bindingChartSearch = ref('');
+const optionSourceModalVisible = ref(false);
+const selectedOptionSourceChartId = ref('');
+const optionSourceChartSearch = ref('');
 
 const filterPageId = computed(() => props.element.pageId || store.currentPageId || 'page_1');
+const usesOptionSource = computed(() => {
+  const type = props.element.filterConfig?.filterType;
+  return type === 'select' || type === 'checkbox';
+});
+const optionSourceMode = computed(() => normalizeFilterOptionSource(props.element.filterConfig as any).mode);
 
 const chartComponents = computed(() =>
   store.componentData.filter((component) => {
@@ -228,10 +384,20 @@ const filteredBindingCharts = computed(() => {
   );
 });
 
+const filteredOptionSourceCharts = computed(() => {
+  const keyword = normalizedText(optionSourceChartSearch.value);
+  if (!keyword) return chartComponents.value;
+  return chartComponents.value.filter((chart) =>
+    normalizedText(`${chartDisplayName(chart)} ${chartSourceDetail(chart)}`).includes(keyword)
+  );
+});
+
 const linkedCharts = computed(() => {
-  const targets = props.element.filterConfig?.linkageTargets || [];
-  if (targets.length === 0) return chartComponents.value;
-  return chartComponents.value.filter((chart) => componentKeys(chart).some((key) => targets.includes(key)));
+  return resolveFilterTargets(
+    props.element as any,
+    chartComponents.value as any,
+    filterPageId.value,
+  ).map((target) => target.component as EditorComponent);
 });
 
 const singleLinkedChart = computed(() => linkedCharts.value.length === 1 ? linkedCharts.value[0] : null);
@@ -257,16 +423,37 @@ const selectedBindingChart = computed(() => {
   return chartComponents.value.find((chart) => componentKeys(chart).includes(selectedId)) || null;
 });
 
+const selectedOptionSourceChart = computed(() => {
+  const selectedId = selectedOptionSourceChartId.value;
+  if (!selectedId) return null;
+  return chartComponents.value.find((chart) => componentKeys(chart).includes(selectedId)) || null;
+});
+
 const selectedBindingFieldOptions = computed(() =>
   selectedBindingChart.value ? sourceFieldOptionsForChart(selectedBindingChart.value) : []
 );
 
 const selectedBindingFieldGroups = computed(() => groupFieldOptionsBySourceTable(selectedBindingFieldOptions.value));
 const selectedBindingSelectOptions = computed(() => selectOptionsForFields(selectedBindingFieldOptions.value));
+const selectedOptionSourceFieldOptions = computed(() =>
+  selectedOptionSourceChart.value ? sourceFieldOptionsForChart(selectedOptionSourceChart.value) : []
+);
+const selectedOptionSourceFieldGroups = computed(() => groupFieldOptionsBySourceTable(selectedOptionSourceFieldOptions.value));
+const selectedOptionSourceSelectOptions = computed(() => selectOptionsForFields(selectedOptionSourceFieldOptions.value));
 
 const selectedBindingField = computed(() =>
   selectedBindingChart.value ? mappingFieldValue(selectedBindingChart.value) : ''
 );
+
+const selectedOptionSourceField = computed(() => {
+  const chart = selectedOptionSourceChart.value;
+  if (!chart) return '';
+  const current = normalizeFilterOptionSource(props.element.filterConfig as any);
+  if (current.mode !== 'field') return '';
+  return selectedOptionSourceFieldOptions.value.some((field) =>
+    sourceOptionKey(optionSourceForChartField(chart, field)) === sourceOptionKey(current)
+  ) ? current.field : '';
+});
 
 const selectedBindingFieldLabel = computed(() => {
   const field = selectedBindingField.value;
@@ -274,19 +461,63 @@ const selectedBindingFieldLabel = computed(() => {
   return selectedBindingFieldOptions.value.find((option) => option.value === field)?.label || field;
 });
 
+const selectedOptionSourceFieldLabel = computed(() => {
+  const field = selectedOptionSourceField.value;
+  if (!field) return '';
+  return selectedOptionSourceFieldOptions.value.find((option) => option.value === field)?.label || field;
+});
+
 const selectedBindingChartLoading = computed(() =>
   selectedBindingChart.value ? Boolean(chartFieldLoading.value[componentKey(selectedBindingChart.value)]) : false
 );
 
+const selectedOptionSourceChartLoading = computed(() =>
+  selectedOptionSourceChart.value ? Boolean(chartFieldLoading.value[componentKey(selectedOptionSourceChart.value)]) : false
+);
+
+const sameSourceSuggestionCount = computed(() => {
+  const chart = selectedBindingChart.value;
+  const field = selectedBindingField.value;
+  if (!chart || !field) return 0;
+  return sameSourceLinkedCharts(chart)
+    .filter((candidate) => sourceFieldOptionsForChart(candidate).some((option) => option.value === field))
+    .length;
+});
+
+function sourceOptionKey(source: DashboardFilterFieldOptionSource): string {
+  return JSON.stringify([
+    source.sourceType,
+    source.sourceId,
+    source.sourceTableName || '',
+    source.analysisStepId || '',
+    source.inputNodeId || '',
+    source.field,
+  ]);
+}
+
+const sourceSummaryText = computed(() => {
+  if (!usesOptionSource.value) return '当前控件直接接收输入值';
+  const source = normalizeFilterOptionSource(props.element.filterConfig as any);
+  if (source.mode === 'static') return `固定选项 ${source.options.length} 项`;
+  if (!source.sourceId || !source.field) return '尚未选择选项来源字段';
+  return `字段值：${source.sourceTableName ? `${source.sourceTableName}.` : ''}${source.field}`;
+});
+
 const optionsText = computed({
-  get: () => (props.element.filterConfig?.options || []).map((item) => item.label).join('\n'),
+  get: () => {
+    const source = normalizeFilterOptionSource(props.element.filterConfig as any);
+    const options = source.mode === 'static' ? source.options : [];
+    return options.map((item) => item.label).join('\n');
+  },
   set: (val) => {
     if (!props.element.filterConfig) return;
-    props.element.filterConfig.options = val
+    const options = val
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => ({ label: line, value: line }));
+    props.element.filterConfig.optionSource = { mode: 'static', options };
+    props.element.filterConfig.options = options;
   },
 });
 
@@ -337,6 +568,7 @@ function sourceScopeForChart(chart: EditorComponent, fields?: FieldOption[]): Da
 }
 
 function sourceScopeLabel(scope: DashboardChartSourceScope): string {
+  if (scope.kind === 'analysisInput') return ` / 分析输出：${scope.inputNodeId || '当前节点'}`;
   if (scope.kind === 'single' && scope.sourceTableName) return ` / 表：${scope.sourceTableName}`;
   if (scope.kind === 'multiple') return ` / 多表：${scope.sourceTableNames.join('、')}`;
   return ' / 来源待解析';
@@ -351,6 +583,31 @@ function chartSource(chart: EditorComponent): Pick<DashboardFilterTargetMapping,
   const datasetId = String(chart.viewConfig?.datasetId || '').trim();
   if (datasetId) return { sourceType: 'dataset', sourceId: datasetId, ...sourceTable };
   return {};
+}
+
+function optionSourceForChartField(chart: EditorComponent, field: FieldOption): DashboardFilterFieldOptionSource {
+  const source = chartSource(chart);
+  const viewConfig = chart.viewConfig as any;
+  const sourceTableName = source.sourceType === 'analysis'
+    ? source.sourceTableName || ''
+    : field.sourceTableName || source.sourceTableName || '';
+  return {
+    mode: 'field',
+    sourceType: source.sourceType || 'dataset',
+    sourceId: source.sourceId || '',
+    ...(sourceTableName ? { sourceTableName } : {}),
+    ...(viewConfig?.analysisStepId ? { analysisStepId: String(viewConfig.analysisStepId) } : {}),
+    ...(viewConfig?.inputNodeId ? { inputNodeId: String(viewConfig.inputNodeId) } : {}),
+    field: field.value,
+  };
+}
+
+function optionSourceMatchesChart(chart: EditorComponent): boolean {
+  const current = normalizeFilterOptionSource(props.element.filterConfig as any);
+  if (current.mode !== 'field' || !current.sourceId || !current.field) return false;
+  return sourceFieldOptionsForChart(chart).some((field) =>
+    sourceOptionKey(optionSourceForChartField(chart, field)) === sourceOptionKey(current)
+  );
 }
 
 function chartSourceKey(chart: EditorComponent): string {
@@ -378,7 +635,7 @@ function normalizeDatasetField(field: DatasetField): FieldOption {
 
 async function loadFieldsForChart(chart?: EditorComponent): Promise<FieldOption[]> {
   const vc = chart?.viewConfig;
-  if (!vc?.datasetId) return [];
+  if (!vc?.datasetId && !vc?.analysisTableId) return [];
   const key = chart ? componentKey(chart) : '';
   if (vc.analysisTableId) {
     const result = await getAnalysisFields(vc.analysisTableId);
@@ -430,7 +687,7 @@ async function loadFilterFields() {
   fieldsLoading.value = true;
   try {
     const entries = await Promise.all(
-      linkedCharts.value.map(async (chart) => {
+      chartComponents.value.map(async (chart) => {
         const key = componentKey(chart);
         if (!key) return [key, [] as FieldOption[]] as const;
         const fields = await loadChartFields(chart);
@@ -444,10 +701,6 @@ async function loadFilterFields() {
     chartFieldOptions.value = nextMap;
     const singleChart = singleLinkedChart.value;
     filterFields.value = singleChart ? sourceFieldOptionsForChart(singleChart, nextMap[componentKey(singleChart)] || []) : [];
-    if (props.element.filterConfig) {
-      const firstChart = linkedCharts.value[0];
-      props.element.filterConfig.datasetId = firstChart?.viewConfig?.datasetId || props.element.filterConfig.datasetId || '';
-    }
   } catch {
     filterFields.value = [];
   } finally {
@@ -474,27 +727,31 @@ function sourceFieldOptionsForChart(chart: EditorComponent, sourceFields?: Field
   const key = componentKey(chart);
   const seen = new Set<string>();
   const sourceOptions: FieldOption[] = sourceFields || chartFieldOptions.value[key] || [];
+  const scope = sourceScopeForChart(chart, sourceOptions);
   const scopedFields = filterFieldsForChartSource(chart as any, sourceOptions as unknown as any[], chartSourceContext(chart)) as unknown as FieldOption[];
   const fields = scopedFields.filter((field) => {
     if (!field.value || seen.has(field.value)) return false;
     seen.add(field.value);
     return true;
   });
-  return scopedFieldOptionsForChart(chart, fields);
+  return scopedFieldOptionsForChart(chart, fields, scope);
 }
 
-function scopedFieldOptionsForChart(chart: EditorComponent, fields: FieldOption[]) {
+function scopedFieldOptionsForChart(chart: EditorComponent, fields: FieldOption[], scope?: DashboardChartSourceScope) {
   const usedFields = collectChartFields(chart);
+  const isAnalysisInputScope = scope?.kind === 'analysisInput';
   return fields.map((field) => ({
     label: usedFields.has(field.value) ? `${field.label}（图表字段）` : field.label,
     value: field.value,
     sourceId: field.sourceId,
-    sourceTableName: field.sourceTableName || null,
+    sourceTableName: isAnalysisInputScope ? null : field.sourceTableName || null,
+    sourceScopeLabel: isAnalysisInputScope ? '分析输出字段' : undefined,
     type: field.type,
   }));
 }
 
 function sourceTableGroupLabel(field: FieldOption): string {
+  if (field.sourceScopeLabel) return field.sourceScopeLabel;
   return field.sourceTableName ? `来源表：${field.sourceTableName}` : '来源未标注';
 }
 
@@ -534,12 +791,11 @@ function setTargetMapping(chart: EditorComponent, field: string) {
   if (!key) return;
 
   const mappings = [...(props.element.filterConfig.targetMappings || [])];
-  const targetSet = new Set((props.element.filterConfig.linkageTargets || []).map((item) => String(item || '').trim()).filter(Boolean));
-  if (targetSet.size === 0) {
-    mappings.forEach((mapping) => {
-      if (mapping.status !== 'missing' && mapping.field) targetSet.add(mapping.componentId);
-    });
-  }
+  const targetSet = new Set(
+    mappings
+      .filter((mapping) => mapping.status !== 'missing' && mapping.field)
+      .map((mapping) => mapping.componentId),
+  );
 
   const legacyMapping = { ...(props.element.filterConfig.fieldMapping || {}) };
   if (!field) {
@@ -588,7 +844,9 @@ async function bindFieldAcrossSameSource(chart: EditorComponent, field: string) 
   setTargetMapping(chart, field);
   if (!field) return;
   await ensureLinkedChartFieldsLoaded();
-  sameSourceLinkedCharts(chart).forEach((sameSourceChart) => setTargetMapping(sameSourceChart, field));
+  sameSourceLinkedCharts(chart)
+    .filter((sameSourceChart) => sourceFieldOptionsForChart(sameSourceChart).some((option) => option.value === field))
+    .forEach((sameSourceChart) => setTargetMapping(sameSourceChart, field));
 }
 
 async function updateTargetMappingWithSameSource(chart: EditorComponent, field: string) {
@@ -598,7 +856,12 @@ async function updateTargetMappingWithSameSource(chart: EditorComponent, field: 
 
 async function onBindingFieldSelect(value: string | undefined) {
   if (!selectedBindingChart.value) return;
-  await updateTargetMappingWithSameSource(selectedBindingChart.value, value || '');
+  updateTargetMapping(selectedBindingChart.value, value || '');
+}
+
+async function applySameSourceSuggestion() {
+  if (!selectedBindingChart.value || !selectedBindingField.value) return;
+  await updateTargetMappingWithSameSource(selectedBindingChart.value, selectedBindingField.value);
 }
 
 function removeTargetBinding(chart: EditorComponent) {
@@ -631,7 +894,8 @@ function sameIntent(a: string, b: string): boolean {
 function recommendedField(chart: EditorComponent): FieldOption | undefined {
   const key = componentKey(chart);
   const fields = sourceFieldOptionsForChart(chart, chartFieldOptions.value[key] || []);
-  const intent = props.element.filterConfig?.field || '';
+  const source = normalizeFilterOptionSource(props.element.filterConfig as any);
+  const intent = source.mode === 'field' ? source.field : (props.element.filterConfig?.field || '');
   const usedFields = collectChartFields(chart);
   if (intent) {
     const exact = fields.find((field) => sameIntent(field.value, intent) || sameIntent(field.label, intent));
@@ -666,6 +930,15 @@ async function showFieldBindingModal() {
   if (firstBoundChart) await selectBindingChart(firstBoundChart);
 }
 
+async function showOptionSourceModal() {
+  optionSourceModalVisible.value = true;
+  optionSourceChartSearch.value = '';
+  const currentChart = chartComponents.value.find((chart) => optionSourceMatchesChart(chart));
+  const preferredChart = currentChart || linkedCharts.value[0] || chartComponents.value[0];
+  selectedOptionSourceChartId.value = preferredChart ? componentKey(preferredChart) : '';
+  if (preferredChart) await selectOptionSourceChart(preferredChart);
+}
+
 async function addBindingField() {
   bindingSelectionStarted.value = true;
   const preferredChart = chartComponents.value.find((chart) => !mappingFieldValue(chart)) || chartComponents.value[0];
@@ -675,6 +948,52 @@ async function addBindingField() {
 async function selectBindingChart(chart: EditorComponent) {
   selectedBindingChartId.value = componentKey(chart);
   await loadChartFields(chart);
+}
+
+async function selectOptionSourceChart(chart: EditorComponent) {
+  selectedOptionSourceChartId.value = componentKey(chart);
+  await loadChartFields(chart);
+}
+
+function applyOptionSource(source: DashboardFilterFieldOptionSource) {
+  if (!props.element.filterConfig) return;
+  props.element.filterConfig.optionSource = { ...source };
+  props.element.filterConfig.field = source.field;
+  props.element.filterConfig.datasetId = source.sourceType === 'dataset' ? source.sourceId : '';
+  (props.element.filterConfig as any).analysisTableId = source.sourceType === 'analysis' ? source.sourceId : '';
+  onChange();
+}
+
+function onOptionSourceFieldSelect(value: string | undefined) {
+  const chart = selectedOptionSourceChart.value;
+  if (!chart) return;
+  if (!value) {
+    clearOptionSource();
+    return;
+  }
+  const field = selectedOptionSourceFieldOptions.value.find((item) => item.value === value);
+  if (!field) return;
+  applyOptionSource(optionSourceForChartField(chart, field));
+}
+
+async function openTargetBindingAfterSource() {
+  optionSourceModalVisible.value = false;
+  normalizeTargetMappings();
+  fieldBindingModalVisible.value = true;
+  bindingChartSearch.value = '';
+  bindingSelectionStarted.value = true;
+  const preferredChart = selectedOptionSourceChart.value || linkedCharts.value[0] || chartComponents.value[0];
+  selectedBindingChartId.value = preferredChart ? componentKey(preferredChart) : '';
+  if (preferredChart) await selectBindingChart(preferredChart);
+}
+
+function clearOptionSource() {
+  applyOptionSource({
+    mode: 'field',
+    sourceType: 'dataset',
+    sourceId: '',
+    field: '',
+  });
 }
 
 function removeMissingMapping(componentId: string) {
@@ -712,6 +1031,24 @@ function onOptionsChange(e: Event) {
   onChange();
 }
 
+function onOptionSourceModeChange(mode: 'field' | 'static') {
+  if (!props.element.filterConfig) return;
+  const current = normalizeFilterOptionSource(props.element.filterConfig as any);
+  if (mode === 'static') {
+    const options = current.mode === 'static' ? current.options : (props.element.filterConfig.options || []);
+    props.element.filterConfig.optionSource = { mode: 'static', options };
+    props.element.filterConfig.options = options;
+  } else if (current.mode !== 'field') {
+    props.element.filterConfig.optionSource = {
+      mode: 'field',
+      sourceType: 'dataset',
+      sourceId: '',
+      field: '',
+    };
+  }
+  onChange();
+}
+
 function getPopupContainer() {
   return document.body;
 }
@@ -721,6 +1058,9 @@ watch(() => chartComponents.value.map((chart) => componentKey(chart)).join('|'),
 
 onMounted(() => {
   if (!props.element.filterConfig) return;
+  if (Object.prototype.hasOwnProperty.call(props.element.filterConfig, 'optionSource')) {
+    props.element.filterConfig.optionSource = normalizeFilterOptionSource(props.element.filterConfig as any);
+  }
   loadFilterFields();
 });
 
@@ -789,6 +1129,27 @@ function onChange() {
   color: #9a3412;
   font-size: 12px;
 }
+.filter-preview-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #e4ebf3;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+}
+.filter-preview-status strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #1f2937;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filter-preview-status span { flex: 0 0 auto; }
 .binding-modal { min-height: 360px; }
 .binding-toolbar {
   display: flex;

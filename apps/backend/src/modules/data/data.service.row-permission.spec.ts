@@ -169,6 +169,28 @@ describe('DataService row permission', () => {
     expect(end).toHaveBeenCalled();
   });
 
+  it('bounds grouped dimension queries used for filter option discovery', async () => {
+    const query = jest.fn().mockResolvedValue({ rows: [{ region: '华东' }] });
+    (Client as unknown as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      query,
+      end: jest.fn().mockResolvedValue(undefined),
+    }));
+    const { service } = createService(allowAllRowPermissionResolver());
+
+    await service.queryDataset('ds1', {
+      tableName: 'Sales',
+      dimensions: ['region'],
+      measures: [],
+      orderBy: [{ field: 'region', direction: 'asc' }],
+      limit: 501,
+      userId: 'u1',
+    } as any);
+
+    expect(query.mock.calls[0][0]).toContain('GROUP BY "t0"."region"');
+    expect(query.mock.calls[0][0]).toContain('LIMIT 501');
+  });
+
   it('queryDataset fails closed for AI HTML when the current user is missing', async () => {
     const query = jest.fn().mockResolvedValue({ rows: [] });
     const end = jest.fn().mockResolvedValue(undefined);

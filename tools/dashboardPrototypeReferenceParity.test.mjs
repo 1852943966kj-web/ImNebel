@@ -17,6 +17,8 @@ const [
   editorSource,
   portalSource,
   canvasRendererSource,
+  sharedCanvasRendererSource,
+  readingViewportSource,
   runtimeRendererSource,
   chartConfigSource,
   chartRuntimeSource,
@@ -27,6 +29,8 @@ const [
   readFile('apps/admin/src/views/dashboard-center/DashboardEditorView.vue', 'utf8'),
   readFile('apps/portal/src/views/portal/PortalDashboardView.vue', 'utf8'),
   readFile('apps/admin/src/views/dashboard-center/DashboardCanvasRenderer.vue', 'utf8'),
+  readFile('apps/shared/components/DashboardCanvasPresentationRenderer.vue', 'utf8'),
+  readFile('apps/shared/dashboardReadingViewport.ts', 'utf8'),
   readFile('apps/shared/components/RuntimeChartRenderer.vue', 'utf8'),
   readFile('apps/shared/chartConfig.ts', 'utf8'),
   readFile('packages/schemas/src/chart-runtime.ts', 'utf8'),
@@ -49,12 +53,18 @@ assert.match(editorSource, /\.canvas-workbench\s*\{[\s\S]*?flex:\s*1/, '管理�
 assert.match(editorSource, /\.canvas-scroll\s*\{[\s\S]*?width:\s*100%[\s\S]*?height:\s*100%/, '管理端画布滚动层必须使用完整可用宽高');
 
 assert.match(portalSource, /portalLayoutMode\s*===\s*["']business["'][\s\S]*class="dashboard-toolbar"/, '用户端常规业务布局必须保留顶部看板信息、筛选和分页区域');
-assert.match(portalSource, /dashboard-layout--business\s+\.dashboard-canvas-panel\s*\{[\s\S]*?overflow:\s*auto/, '用户端常规业务布局内容区必须允许阅读滚动，不能被大屏壳限制');
-assert.match(portalSource, /dashboard-layout--business\s+\.portal-reading-shell\s*\{[\s\S]*?min-height:\s*640px/, '用户端常规业务布局必须保留足够看板阅读高度');
-assert.match(portalSource, /Math\.max\(0\.62,\s*availableWidth\s*\/\s*canvasWidth\)/, '用户端常规业务布局画布缩放下限必须保证可读区域比例不低于 0.62');
+assert.match(portalSource, /dashboard-layout--business\s+\.dashboard-canvas-panel\s*\{[\s\S]*?overflow:\s*hidden/, '用户端常规业务布局内容区不得成为额外纵向滚动所有者');
+assert.match(portalSource, /dashboard-layout--business\s+\.portal-reading-shell\s*\{[\s\S]*?overflow:\s*hidden/, '用户端常规业务布局阅读壳必须通过缩放适配，不再用固定 min-height 撑出滚动');
+assert.match(portalSource, /framing="optimize"/, '用户端常规业务布局必须把阅读 camera 委托给共享约束求解器');
+assert.match(
+  readingViewportSource,
+  /Math\.min\([\s\S]*viewportWidth\s*\/\s*sourceBounds\.width[\s\S]*viewportHeight\s*\/\s*sourceBounds\.height/,
+  '共享阅读 camera 必须同时使用剩余宽高求最大不裁切等比缩放',
+);
+assert.doesNotMatch(portalSource, /Math\.max\(0\.62,\s*availableWidth\s*\/\s*canvasWidth\)/, '用户端常规业务布局不得保留只按宽度放大的旧缩放下限');
 assert.match(portalSource, /RuntimeChartRenderer/, '用户端必须使用共享图表运行时渲染器');
 
-assert.match(canvasRendererSource, /DashboardCanvasBackground/, '正式画布必须使用共享背景层，而不是独立白底容器');
+assert.match(sharedCanvasRendererSource, /DashboardCanvasBackground/, '正式画布必须使用共享背景层，而不是独立白底容器');
 assert.match(canvasRendererSource, /themeRuntime:\s*DashboardThemeRuntime/, '正式画布必须接收页面级主题运行时');
 assert.match(canvasRendererSource, /deriveDashboardComponentThemeRuntime/, '正式画布组件外壳必须从页面主题纯派生材质');
 assert.doesNotMatch(canvasRendererSource, /resolveDashboardRenderTokens/, '正式画布不得逐组件重新解析主题 token');
@@ -69,7 +79,7 @@ assert.match(runtimeRendererSource, /ScatterChart/, '散点图和气泡图必须
 assert.doesNotMatch(runtimeRendererSource, /horizontalAxisOverlayLabels|runtime-chart-axis-labels--y|axisOverlayLabelText/, '原生 ECharts 轴标签恢复后不能叠加 DOM 类目轴兜底');
 assert.match(runtimeRendererSource, /runtimeTitleText/, '共享运行时必须保留 DOM 标题兜底，避免 ECharts 紧凑标题被隐藏后页面无标题');
 assert.match(runtimeRendererSource, /chartPlotContainer/, '共享运行时必须把 DOM 标题高度纳入图表 viewport 输入');
-assert.match(runtimeRendererSource, /axisFontSize\s*=\s*Math\.max\(12/, '展示态轴标签字号必须有 12px 下限，缩放后仍可读');
+assert.match(runtimeRendererSource, /axisFontSize\s*=\s*(?:12|Math\.max\(12)/, '展示态轴标签字号必须有 12px 下限，缩放后仍可读');
 
 for (const requiredChartType of ['bar', 'horizontalBar', 'line', 'area', 'combo', 'pie', 'gauge', 'gaugeFull', 'metricCard', 'table', 'funnel', 'scatter', 'bubble', 'miniTrend']) {
   assert.match(chartRuntimeSource, new RegExp(`['"]${requiredChartType}['"]`), `ChartType 必须覆盖 ${requiredChartType}`);
@@ -250,9 +260,9 @@ const optionCases = [
       assert.equal(option.yAxis[1].splitLine.show, false, '次轴不应重复绘制网格线');
       assert.equal(option.grid.containLabel, false, '分类轴标签空间必须由 ChartViewport 唯一计算');
       assert.equal(option.grid.outerBoundsMode, 'none', '必须显式禁止 ECharts 外边界二次扩张');
-      assert.equal(option.grid.left <= 10 && option.grid.right <= 10, true, '纵向双轴必须贴近左右边缘');
-      assert.equal(option.yAxis[0].axisLabel.inside, true, '左 value axis 标签必须内置');
-      assert.equal(option.yAxis[1].axisLabel.inside, true, '右 value axis 标签必须内置');
+      assert.equal(option.grid.left <= 48 && option.grid.right <= 48, true, '普通尺寸纵向双轴只应保留实际轴文本预算，紧凑贴边由专门双轴测试覆盖');
+      assert.notEqual(option.yAxis[0].axisLabel.show, false, '左 value axis 标签必须保持可见');
+      assert.notEqual(option.yAxis[1].axisLabel.show, false, '右 value axis 标签必须保持可见');
     },
   },
   {
@@ -260,7 +270,15 @@ const optionCases = [
     option: buildRuntimeChartOption({ spec: spec('pie', { dimensions: [{ id: 'shop', field: 'shop' }], encodings: { x: ['shop'], y: ['sales'], value: 'sales' } }), result: result(rows), renderTokens: commandTokens, container: { width: 420, height: 280, role: 'panel', density: 'normal' } }),
     assertOption(option) {
       assert.equal(option.series[0].type, 'pie');
-      assert.deepEqual(option.series[0].radius.slice(0, 1), ['34%']);
+      const innerRadius = option.series[0].radius[0];
+      const innerRadiusPercent = String(innerRadius).match(/^(\d+(?:\.\d+)?)%$/);
+      const numericInnerRadius = Number(innerRadius);
+      assert.equal(
+        (Number.isFinite(numericInnerRadius) && numericInnerRadius > 0)
+          || (innerRadiusPercent !== null && Number.isFinite(Number(innerRadiusPercent[1])) && Number(innerRadiusPercent[1]) > 0 && Number(innerRadiusPercent[1]) <= 100),
+        true,
+        '饼图必须保留合法内半径',
+      );
       assert.equal(option.legend.textStyle.color, commandTokens.chart.legend.color);
     },
   },

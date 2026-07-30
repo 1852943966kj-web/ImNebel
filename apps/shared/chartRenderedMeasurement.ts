@@ -44,6 +44,26 @@ export type CollectChartRenderedMeasurementInput = {
   labelRequests: ChartRenderedLabelRequest[];
 };
 
+export type ChartRenderedAxisTextBounds = {
+  canvasRect: Rect;
+  items: Array<{
+    axis: 'xAxis' | 'yAxis';
+    axisIndex: number;
+    text: string;
+    rect: Rect;
+  }>;
+};
+
+export type ChartRenderedTextBounds = {
+  canvasRect: Rect;
+  items: Array<{
+    role: 'axis' | 'legend' | 'title' | 'series';
+    ownerIndex: number;
+    text: string;
+    rect: Rect;
+  }>;
+};
+
 const emptyRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
 function finite(value: unknown, fallback = 0): number {
@@ -58,7 +78,7 @@ function normalizedRect(source: any): Rect | null {
   const width = finite(source.width, Number.NaN);
   const height = finite(source.height, Number.NaN);
   if (![x, y, width, height].every(Number.isFinite)) return null;
-  if (!(width > 0) || !(height > 0)) return null;
+  if (width < 0 || height < 0 || (width === 0 && height === 0)) return null;
   return { x, y, width, height };
 }
 
@@ -91,6 +111,30 @@ function finalElementRect(element: any): Rect | null {
     return normalizedRect(clone);
   }
   return normalizedRect(matrixRect(normalizedRect(clone) ?? emptyRect, transform));
+}
+
+function intersectRects(left: Rect, right: Rect): Rect | null {
+  const x = Math.max(left.x, right.x);
+  const y = Math.max(left.y, right.y);
+  const rightEdge = Math.min(left.x + left.width, right.x + right.width);
+  const bottomEdge = Math.min(left.y + left.height, right.y + right.height);
+  if (rightEdge <= x || bottomEdge <= y) return null;
+  return { x, y, width: rightEdge - x, height: bottomEdge - y };
+}
+
+function visibleTextElementRect(element: any, inheritedClipPaths: unknown[] = []): Rect | null {
+  let visibleRect = finalElementRect(element);
+  if (!visibleRect) return null;
+  const clipPaths = Array.isArray(element?.__clipPaths)
+    ? element.__clipPaths
+    : inheritedClipPaths;
+  for (const clipPath of clipPaths) {
+    const clipRect = finalElementRect(clipPath);
+    if (!clipRect) continue;
+    visibleRect = intersectRects(visibleRect, clipRect);
+    if (!visibleRect) return null;
+  }
+  return visibleRect;
 }
 
 function getCanvasContext(chart: any): CanvasRenderingContext2D | null {
@@ -153,6 +197,92 @@ function textWidth(context: CanvasRenderingContext2D | null, text: string, fontS
     }
   }
   return String(text || '').length * fontSize * 0.56;
+}
+
+export function collectChartRenderedAxisTextBounds(chart: any): ChartRenderedAxisTextBounds {
+  const items: ChartRenderedAxisTextBounds['items'] = [];
+  const model = chart?.getModel?.();
+  for (const axis of ['xAxis', 'yAxis'] as const) {
+    const components = model?.findComponents?.({ mainType: axis }) || [];
+    for (const [fallbackIndex, component] of components.entries()) {
+      const axisIndex = Math.max(0, Math.trunc(finite(component?.componentIndex, fallbackIndex)));
+      const view = chart?.getViewOfComponentModel?.(component);
+      const visited = new Set<unknown>();
+      view?.group?.traverse?.((element: any) => {
+        if (!element || visited.has(element) || element.ignore || element.invisible) return;
+        visited.add(element);
+        const text = String(element?.style?.text ?? '').trim();
+        if (element.type !== 'text' || !text) return;
+        const rect = visibleTextElementRect(element);
+        if (!rect) return;
+        items.push({ axis, axisIndex, text, rect });
+      });
+    }
+  }
+  return {
+    canvasRect: {
+      x: 0,
+      y: 0,
+      width: Math.max(0, finite(chart?.getWidth?.())),
+      height: Math.max(0, finite(chart?.getHeight?.())),
+    },
+    items,
+  };
+}
+
+export function collectChartRenderedTextBounds(chart: any): ChartRenderedTextBounds {
+  const items: ChartRenderedTextBounds['items'] = [];
+  const visited = new Set<unknown>();
+  const captureGroup = (
+    group: any,
+    role: ChartRenderedTextBounds['items'][number]['role'],
+    ownerIndex: number,
+  ) => {
+    group?.traverse?.((element: any) => {
+      if (!element || element.ignore || element.invisible) return;
+      const captureText = (textElement: any, inheritedClipPaths: unknown[] = []) => {
+        if (!textElement || visited.has(textElement) || textElement.ignore || textElement.invisible) return;
+        visited.add(textElement);
+        const text = String(textElement?.style?.text ?? '').trim();
+        if (textElement.type !== 'text' || !text) return;
+        const rect = visibleTextElementRect(textElement, inheritedClipPaths);
+        if (!rect) return;
+        items.push({ role, ownerIndex, text, rect });
+      };
+      captureText(element);
+      const attachedText = element?.getTextContent?.() ?? element?.textContent;
+      captureText(attachedText, Array.isArray(element?.__clipPaths) ? element.__clipPaths : []);
+    });
+  };
+
+  const model = chart?.getModel?.();
+  for (const [mainType, role] of [
+    ['xAxis', 'axis'],
+    ['yAxis', 'axis'],
+    ['legend', 'legend'],
+    ['title', 'title'],
+  ] as const) {
+    const components = model?.findComponents?.({ mainType }) || [];
+    components.forEach((component: any, fallbackIndex: number) => {
+      const ownerIndex = Math.max(0, Math.trunc(finite(component?.componentIndex, fallbackIndex)));
+      captureGroup(chart?.getViewOfComponentModel?.(component)?.group, role, ownerIndex);
+    });
+  }
+  const series = model?.getSeries?.() || [];
+  series.forEach((seriesModel: any, fallbackIndex: number) => {
+    const ownerIndex = Math.max(0, Math.trunc(finite(seriesModel?.seriesIndex, fallbackIndex)));
+    captureGroup(chart?.getViewOfSeriesModel?.(seriesModel)?.group, 'series', ownerIndex);
+  });
+
+  return {
+    canvasRect: {
+      x: 0,
+      y: 0,
+      width: Math.max(0, finite(chart?.getWidth?.())),
+      height: Math.max(0, finite(chart?.getHeight?.())),
+    },
+    items,
+  };
 }
 
 export function collectChartRenderedMeasurement(

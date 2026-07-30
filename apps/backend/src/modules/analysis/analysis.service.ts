@@ -13,8 +13,11 @@ import { TextDecoder } from "util";
 import { In, Like, Repository } from "typeorm";
 import {
   buildChartQueryPlan,
+  buildQueryOrderBy,
+  buildQuerySourceFieldProjection,
   migrateLegacyChartConfigToSpec,
   normalizeAnalysisChartDefinition,
+  projectQuerySourceFields,
   stableFingerprint,
   validateChartSpec,
 } from "@sanqingqi/schemas";
@@ -102,6 +105,7 @@ type AnalysisBatchQueryResult = {
   sql?: string;
   rowPermission?: any;
   fieldPermission?: any;
+  diagnostics?: Array<{ code: string; message: string; field?: string }>;
 };
 
 type PublishedAnalysisQuerySnapshot = {
@@ -1266,10 +1270,16 @@ export class AnalysisService {
     const filters = Array.isArray(source.filters) && source.filters.length > 0
       ? source.filters
       : planFilters;
+    const queryPlanOrderBy = buildQueryOrderBy(dimensions, {
+      orderBy: queryPlan.orderBy,
+      sort: queryPlan.sort,
+    }, {
+      allowExplicitWithoutDimensions: source.chartType === 'table',
+    });
     const orderBy = Array.isArray(source.orderBy) && source.orderBy.length > 0
       ? source.orderBy
-      : queryPlan.sort?.field
-        ? [queryPlan.sort]
+      : queryPlanOrderBy.length > 0
+        ? queryPlanOrderBy
         : undefined;
     const cacheFields = [...new Set([
       ...(Array.isArray(queryPlan.cacheFields) ? queryPlan.cacheFields : []),
@@ -1354,6 +1364,7 @@ export class AnalysisService {
           fieldPermissionGuard,
         );
         this.assertAnalysisRuntimeFieldPermissions(flowContext, queryPayload);
+        queryPayload = this.withBatchCacheSourceFieldsProjected(queryPayload);
         const whereParts = [...flowContext.whereParts];
         const params = [...flowContext.params];
         const fromParts = [...flowContext.fromParts];
@@ -1583,13 +1594,134 @@ export class AnalysisService {
     return requestedFields;
   }
 
+  private batchProjectionParts(payload: any): { detailFields: string[]; dimensions: any[]; measures: any[] } {
+    const detailFields = Array.isArray(payload?.fields)
+      ? payload.fields.filter(Boolean).map(String)
+      : [];
+    return {
+      detailFields,
+      dimensions: detailFields.length > 0
+        ? []
+        : (Array.isArray(payload?.dimensions) ? payload.dimensions : [])
+            .map((dimension: any) => typeof dimension === 'string' ? { field: dimension } : dimension)
+            .filter((dimension: any) => dimension?.field),
+      measures: detailFields.length > 0
+        ? []
+        : (Array.isArray(payload?.measures) ? payload.measures.filter((measure: any) => measure?.field) : []),
+    };
+  }
+
+  private buildQueryOrderProjection(
+    detailFields: string[],
+    dimensions: any[],
+    measures: any[],
+  ): { orderFields: Map<string, string>; fallbackOrderField: string } {
+    const orderFields = new Map<string, string>();
+    for (const field of detailFields) {
+      const normalized = String(field || '').trim();
+      if (normalized) orderFields.set(normalized, normalized);
+    }
+    let fallbackOrderField = '';
+    for (const dimension of dimensions) {
+      const field = String(dimension?.field || '').trim();
+      const alias = String(dimension?.alias || dimension?.field || '').trim();
+      const id = String(dimension?.id || '').trim();
+      if (!fallbackOrderField && (alias || field)) fallbackOrderField = alias || field;
+      if (field) orderFields.set(field, alias || field);
+      if (id) orderFields.set(id, alias || field);
+      if (alias) orderFields.set(alias, alias);
+    }
+    for (const measure of measures) {
+      const field = String(measure?.field || '').trim();
+      const alias = this.measureAlias(measure);
+      const id = String(measure?.id || '').trim();
+      if (id && id !== field) orderFields.set(id, alias);
+      if (alias) orderFields.set(alias, alias);
+      if (field && !orderFields.has(field)) orderFields.set(field, alias);
+    }
+    return { orderFields, fallbackOrderField };
+  }
+
+  private withBatchCacheSourceFieldsProjected(payload: any): any {
+    if (!Array.isArray(payload?.cacheFields)) return payload;
+    const { detailFields, dimensions, measures } = this.batchProjectionParts(payload);
+    const { orderFields } = this.buildQueryOrderProjection(detailFields, dimensions, measures);
+    const sourceFieldsByKey = buildQuerySourceFieldProjection({ detailFields, dimensions, measures });
+    const unavailableOrderFields = new Set(
+      (Array.isArray(payload.orderBy) ? payload.orderBy : [])
+        .map((order: any) => String(order?.field || '').trim())
+        .filter((field: string) => field && !orderFields.has(field)),
+    );
+    const cacheFields = payload.cacheFields
+      .flatMap((field: unknown) => {
+        const normalized = String(field || '').trim();
+        if (!normalized) return [];
+        return projectQuerySourceFields([normalized], sourceFieldsByKey);
+      })
+      .filter((field: string) => field && !unavailableOrderFields.has(field));
+    const projectedCacheFields = [...new Set(cacheFields)];
+    if (
+      unavailableOrderFields.size === 0
+      && projectedCacheFields.length === payload.cacheFields.length
+      && projectedCacheFields.every((field, index) => field === String(payload.cacheFields[index] || '').trim())
+    ) {
+      return payload;
+    }
+    return { ...payload, cacheFields: projectedCacheFields };
+  }
+
+  private resolveOrderByParts(
+    orderBy: any,
+    orderFields: Map<string, string>,
+    fallbackOrderField?: string,
+  ): {
+    orderByParts: string[];
+    orderByItems: Array<{ field: string; direction: 'ASC' | 'DESC' }>;
+    diagnostics: Array<{ code: string; message: string; field: string }>;
+  } {
+    const orderByParts: string[] = [];
+    const orderByItems: Array<{ field: string; direction: 'ASC' | 'DESC' }> = [];
+    const diagnostics: Array<{ code: string; message: string; field: string }> = [];
+    const resolvedFields = new Set<string>();
+    if (Array.isArray(orderBy)) {
+      for (const ob of orderBy) {
+        const orderField = String(ob?.field || '').trim();
+        if (!orderField) continue;
+        const expr = orderFields.get(orderField);
+        if (expr) {
+          const direction = String(ob?.direction || '').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+          orderByParts.push(this.quoteIdent(expr) + ' ' + direction);
+          orderByItems.push({ field: expr, direction });
+          resolvedFields.add(orderField);
+          resolvedFields.add(expr);
+          continue;
+        }
+        diagnostics.push({
+          code: 'SORT_FIELD_UNAVAILABLE',
+          field: orderField,
+          message: '排序字段“' + orderField + '”不在当前图表查询投影中，已回退到稳定维度排序',
+        });
+      }
+    }
+    if (diagnostics.length > 0) {
+      const fallbackKey = String(fallbackOrderField || '').trim();
+      const fallbackExpr = fallbackKey ? orderFields.get(fallbackKey) : undefined;
+      if (fallbackExpr && !resolvedFields.has(fallbackKey) && !resolvedFields.has(fallbackExpr)) {
+        orderByParts.push(this.quoteIdent(fallbackExpr) + ' ASC');
+        orderByItems.push({ field: fallbackExpr, direction: 'ASC' });
+      }
+    }
+    return { orderByParts, orderByItems, diagnostics };
+  }
+
   private buildCachedBatchSql(
     group: Array<any>,
     cacheEntry: AnalysisBatchCacheEntry,
-  ): { sql: string; params: unknown[] } {
+  ): { sql: string; params: unknown[]; diagnosticsByKey: Record<string, Array<{ code: string; message: string; field: string }>> } {
     const ctes: string[] = [];
     const jsonEntries: string[] = [];
     const params: unknown[] = [];
+    const diagnosticsByKey: Record<string, Array<{ code: string; message: string; field: string }>> = {};
     group.forEach((request, index) => {
       const payload = request.payload || {};
       const filteredName = '__dashboard_batch_filtered_' + index;
@@ -1642,12 +1774,16 @@ export class AnalysisService {
       const scalarOnlyQuery = dimensions.length === 0 && detailFields.length === 0 && measures.length > 0 && scalarSubqueryCount === measures.length;
       let querySql = 'SELECT ' + selectParts.join(', ') + (scalarOnlyQuery ? '' : ' FROM ' + this.quoteIdent(filteredName));
       if (groupByParts.length > 0) querySql += ' GROUP BY ' + groupByParts.join(', ');
-      querySql += this.buildBatchOrderBySql(payload, detailFields, dimensions, measures);
+      const orderByClause = this.buildBatchOrderByClause(payload, detailFields, dimensions, measures);
+      querySql += orderByClause.sql;
+      if (orderByClause.diagnostics.length > 0) diagnosticsByKey[request.key] = orderByClause.diagnostics;
       querySql += ' LIMIT ' + Math.min(Number(payload.limit) || 500, 5000);
       ctes.push(this.quoteIdent(queryName) + ' AS (' + querySql + ')');
       jsonEntries.push(
         this.sqlStringLiteral(request.key) +
-          ', COALESCE((SELECT jsonb_agg(to_jsonb(batch_row)) FROM ' +
+          ', COALESCE((SELECT jsonb_agg(to_jsonb(batch_row)' +
+          orderByClause.aggregateOrderBySql +
+          ') FROM ' +
           this.quoteIdent(queryName) +
           " AS batch_row), '[]'::jsonb)",
       );
@@ -1655,6 +1791,7 @@ export class AnalysisService {
     return {
       sql: 'WITH ' + ctes.join(', ') + ' SELECT jsonb_build_object(' + jsonEntries.join(', ') + ') AS "__dashboard_batch_rows"',
       params,
+      diagnosticsByKey,
     };
   }
 
@@ -1679,6 +1816,9 @@ export class AnalysisService {
         sql: batchSql.sql,
         rowPermission: request.rowPermission,
         fieldPermission: fieldPermission.summary,
+        ...(batchSql.diagnosticsByKey[request.key]?.length > 0
+          ? { diagnostics: batchSql.diagnosticsByKey[request.key] }
+          : {}),
       };
     }
     return output;
@@ -1835,12 +1975,15 @@ export class AnalysisService {
       const scalarOnlyQuery = dimensions.length === 0 && detailFields.length === 0 && measures.length > 0 && scalarSubqueryCount === measures.length;
       let querySql = 'SELECT ' + selectParts.join(', ') + (scalarOnlyQuery ? '' : ' FROM "__dashboard_batch_base"');
       if (groupByParts.length > 0) querySql += ' GROUP BY ' + groupByParts.join(', ');
-      querySql += this.buildBatchOrderBySql(payload, detailFields, dimensions, measures);
+      const orderByClause = this.buildBatchOrderByClause(payload, detailFields, dimensions, measures);
+      querySql += orderByClause.sql;
       querySql += ' LIMIT ' + Math.min(Number(payload.limit) || 500, 5000);
       ctes.push(this.quoteIdent(cteName) + ' AS (' + querySql + ')');
       jsonEntries.push(
         this.sqlStringLiteral(request.key) +
-        ", COALESCE((SELECT jsonb_agg(to_jsonb(batch_row)) FROM " +
+        ", COALESCE((SELECT jsonb_agg(to_jsonb(batch_row)" +
+        orderByClause.aggregateOrderBySql +
+        ") FROM " +
         this.quoteIdent(cteName) +
         " AS batch_row), '[]'::jsonb)",
       );
@@ -1858,34 +2001,33 @@ export class AnalysisService {
     dimensions: any[],
     measures: any[],
   ): string {
-    if (!Array.isArray(payload.orderBy) || payload.orderBy.length === 0) return '';
-    const orderFields = new Map<string, string>();
-    for (const field of detailFields) {
-      const normalized = String(field || '').trim();
-      if (normalized) orderFields.set(normalized, this.quoteIdent(normalized));
+    return this.buildBatchOrderByClause(payload, detailFields, dimensions, measures).sql;
+  }
+
+  private buildBatchOrderByClause(
+    payload: any,
+    detailFields: string[],
+    dimensions: any[],
+    measures: any[],
+  ): {
+    sql: string;
+    aggregateOrderBySql: string;
+    diagnostics: Array<{ code: string; message: string; field: string }>;
+  } {
+    if (!Array.isArray(payload.orderBy) || payload.orderBy.length === 0) {
+      return { sql: '', aggregateOrderBySql: '', diagnostics: [] };
     }
-    for (const dimension of dimensions) {
-      const field = String(dimension?.field || '').trim();
-      const alias = String(dimension?.alias || dimension?.field || '').trim();
-      if (field) orderFields.set(field, this.quoteIdent(alias || field));
-      if (alias) orderFields.set(alias, this.quoteIdent(alias));
-    }
-    for (const measure of measures) {
-      const field = String(measure?.field || '').trim();
-      const alias = this.measureAlias(measure);
-      if (field) orderFields.set(field, this.quoteIdent(alias));
-      if (alias) orderFields.set(alias, this.quoteIdent(alias));
-    }
-    const orderParts = payload.orderBy
-      .map((order: any) => {
-        const field = String(order?.field || '').trim();
-        const expr = field ? orderFields.get(field) : undefined;
-        if (!expr) return '';
-        const direction = String(order?.direction || '').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
-        return expr + ' ' + direction;
-      })
-      .filter(Boolean);
-    return orderParts.length > 0 ? ' ORDER BY ' + orderParts.join(', ') : '';
+    const { orderFields, fallbackOrderField } = this.buildQueryOrderProjection(detailFields, dimensions, measures);
+    const resolved = this.resolveOrderByParts(payload.orderBy, orderFields, fallbackOrderField);
+    return {
+      sql: resolved.orderByParts.length > 0 ? ' ORDER BY ' + resolved.orderByParts.join(', ') : '',
+      aggregateOrderBySql: resolved.orderByItems.length > 0
+        ? ' ORDER BY ' + resolved.orderByItems.map((item) =>
+            this.quoteIdent('batch_row') + '.' + this.quoteIdent(item.field) + ' ' + item.direction,
+          ).join(', ')
+        : '',
+      diagnostics: resolved.diagnostics,
+    };
   }
 
   private batchCacheVersionIdentity(
@@ -1996,11 +2138,13 @@ export class AnalysisService {
       params,
       fromParts,
       orderByParts,
+      orderByDiagnostics,
       computedFields,
       permissionTargets,
       fieldExpr,
       fieldMeta,
     } = flowContext;
+    const queryDiagnostics = Array.isArray(orderByDiagnostics) ? orderByDiagnostics : [];
     const client = new Client({ connectionString: process.env["DATABASE_URL"] });
     try {
       await client.connect();
@@ -2126,7 +2270,14 @@ export class AnalysisService {
         const fieldPermission = await this.applyFieldPermissionsToRows(sourceDatasetId, payload || {}, result.rows);
         const outputRows = this.formatAnalysisRowsForOutput(fieldPermission.rows);
         const total = outputRows.length;
-        return { rows: outputRows, total, sql, rowPermission, fieldPermission: fieldPermission.summary };
+        return {
+          rows: outputRows,
+          total,
+          sql,
+          rowPermission,
+          fieldPermission: fieldPermission.summary,
+          ...(queryDiagnostics.length > 0 ? { diagnostics: queryDiagnostics } : {}),
+        };
       }
       if (whereSql) sql += whereSql;
       if (groupByParts.length > 0)
@@ -2139,7 +2290,14 @@ export class AnalysisService {
       const fieldPermission = await this.applyFieldPermissionsToRows(sourceDatasetId, payload || {}, result.rows);
       const outputRows = this.formatAnalysisRowsForOutput(fieldPermission.rows);
       const total = outputRows.length;
-      return { rows: outputRows, total, sql, rowPermission, fieldPermission: fieldPermission.summary };
+      return {
+        rows: outputRows,
+        total,
+        sql,
+        rowPermission,
+        fieldPermission: fieldPermission.summary,
+        ...(queryDiagnostics.length > 0 ? { diagnostics: queryDiagnostics } : {}),
+      };
     } catch (err: any) {
       this.logger.error("queryAnalysisData failed", err.message);
       if (err instanceof ForbiddenException) throw err;
@@ -2602,7 +2760,17 @@ export class AnalysisService {
       });
 
       if (resolved.whereSql) {
-        if (target.joinIndex !== undefined && fromParts?.[target.joinIndex + 1]) {
+        const injectedIntoNestedSource = fromParts
+          ? this.wrapNestedSourceWithPermission(
+              fromParts,
+              target.tableAlias,
+              resolved.whereSql,
+            )
+          : false;
+        if (injectedIntoNestedSource) {
+          // The source alias was captured inside a derived flow node, so the
+          // permission predicate must stay inside that source's SQL scope.
+        } else if (target.joinIndex !== undefined && fromParts?.[target.joinIndex + 1]) {
           if (target.pgTableName) {
             fromParts[target.joinIndex + 1] = this.wrapJoinWithPermissionSubquery(
               fromParts[target.joinIndex + 1],
@@ -2626,6 +2794,33 @@ export class AnalysisService {
       denied,
       matchedRules,
     };
+  }
+
+  private wrapNestedSourceWithPermission(
+    fromParts: string[],
+    tableAlias: string,
+    permissionSql: string,
+  ): boolean {
+    const quotedAlias = this.quoteIdent(tableAlias);
+    const escapedAlias = quotedAlias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const sourcePattern = new RegExp('"([^"]+)"\\s+AS\\s+' + escapedAlias);
+    for (let index = 0; index < fromParts.length; index += 1) {
+      const part = fromParts[index];
+      const match = sourcePattern.exec(part);
+      if (!match) continue;
+      const directSource = match[0];
+      if (part.trim() === directSource) return false;
+      const wrapped = this.wrapJoinWithPermissionSubquery(
+        part,
+        match[1],
+        tableAlias,
+        permissionSql,
+      );
+      if (wrapped === part) continue;
+      fromParts[index] = wrapped;
+      return true;
+    }
+    return false;
   }
 
   private async applyFieldPermissionsToRows(
@@ -2756,7 +2951,7 @@ export class AnalysisService {
   }
 
   private measureAlias(measure: any) {
-    return String(measure?.alias || measure?.name || measure?.outputName || measure?.field || "value");
+    return String(measure?.alias || measure?.id || measure?.name || measure?.outputName || measure?.field || "value");
   }
 
   private isRatioMeasure(measure: any) {
@@ -3679,38 +3874,8 @@ export class AnalysisService {
       selectParts.push(...stateSelectParts(finalState));
     }
 
-    const orderByParts: string[] = [];
-    const dimensionOrderFields = new Map<string, string>();
-    for (const dimension of allDims) {
-      const field = String(dimension.field || '').trim();
-      const alias = String(dimension.alias || dimension.field || '').trim();
-      if (field) dimensionOrderFields.set(field, alias || field);
-      if (alias) dimensionOrderFields.set(alias, alias);
-    }
-    const measureOrderFields = new Map<string, string>();
-    for (const measure of allMeasures) {
-      const field = String(measure?.field || '').trim();
-      const alias = this.measureAlias(measure);
-      if (field) measureOrderFields.set(field, alias);
-      if (alias) measureOrderFields.set(alias, alias);
-    }
-    const detailFieldSet = new Set(detailFields);
-    if (payload.orderBy && Array.isArray(payload.orderBy)) {
-      for (const ob of payload.orderBy) {
-        const orderField = String(ob.field || '').trim();
-        if (!orderField) continue;
-        const dir = ob.direction === 'desc' ? 'DESC' : 'ASC';
-        if (measureOrderFields.has(orderField)) {
-          orderByParts.push(quoteIdent(measureOrderFields.get(orderField) || orderField) + ' ' + dir);
-        } else if (dimensionOrderFields.has(orderField)) {
-          orderByParts.push(quoteIdent(dimensionOrderFields.get(orderField) || orderField) + ' ' + dir);
-        } else if (detailFieldSet.has(orderField)) {
-          orderByParts.push(quoteIdent(orderField) + ' ' + dir);
-        } else {
-          continue;
-        }
-      }
-    }
+    const { orderFields, fallbackOrderField } = this.buildQueryOrderProjection(detailFields, allDims, allMeasures);
+    const orderByResolution = this.resolveOrderByParts(payload.orderBy, orderFields, fallbackOrderField);
 
     return {
       selectParts,
@@ -3719,7 +3884,8 @@ export class AnalysisService {
       params,
       fromParts: [...finalState.fromParts],
       paramIdx: params.length + 1,
-      orderByParts,
+      orderByParts: orderByResolution.orderByParts,
+      orderByDiagnostics: orderByResolution.diagnostics,
       computedFields: finalState.computedFields,
       permissionTargets: finalState.permissionTargets,
       fieldExpr: (field: string, options: { rawMerged?: boolean; usage?: FieldPermissionUsage } = {}) =>
@@ -4062,39 +4228,8 @@ export class AnalysisService {
     }
 
     // Build ORDER BY from payload
-    const orderByParts: string[] = [];
-    const dimensionOrderFields = new Map<string, string>();
-    for (const d of allDims) {
-      const groupField = this.normalizeGroupFieldConfig(d);
-      if (!groupField.field) continue;
-      const alias = groupField.alias || groupField.field;
-      dimensionOrderFields.set(groupField.field, alias);
-      dimensionOrderFields.set(alias, alias);
-    }
-    const measureOrderFields = new Map<string, string>();
-    for (const measure of allMeasures) {
-      const field = String(measure?.field || '').trim();
-      const alias = this.measureAlias(measure);
-      if (field) measureOrderFields.set(field, alias);
-      if (alias) measureOrderFields.set(alias, alias);
-    }
-    const detailFieldSet = new Set(detailFields);
-    if (payload.orderBy && Array.isArray(payload.orderBy)) {
-      for (const ob of payload.orderBy) {
-        const orderField = String(ob.field || '').trim();
-        if (!orderField) continue;
-        const dir = ob.direction === 'desc' ? 'DESC' : 'ASC';
-        if (measureOrderFields.has(orderField)) {
-          orderByParts.push(quoteIdent(measureOrderFields.get(orderField) || orderField) + ' ' + dir);
-        } else if (dimensionOrderFields.has(orderField)) {
-          orderByParts.push(quoteIdent(dimensionOrderFields.get(orderField) || orderField) + ' ' + dir);
-        } else if (computedFields[orderField] || detailFieldSet.has(orderField)) {
-          orderByParts.push(quoteIdent(orderField) + ' ' + dir);
-        } else {
-          continue;
-        }
-      }
-    }
+    const { orderFields, fallbackOrderField } = this.buildQueryOrderProjection(detailFields, allDims, allMeasures);
+    const orderByResolution = this.resolveOrderByParts(payload.orderBy, orderFields, fallbackOrderField);
 
     return {
       selectParts,
@@ -4103,7 +4238,8 @@ export class AnalysisService {
       params,
       fromParts,
       paramIdx,
-      orderByParts,
+      orderByParts: orderByResolution.orderByParts,
+      orderByDiagnostics: orderByResolution.diagnostics,
       computedFields,
       permissionTargets,
       fieldExpr,
@@ -4395,16 +4531,29 @@ export class AnalysisService {
     for (let i = 0; i < filters.length; i++) {
       const f = filters[i];
       if (!f.field) continue;
-      if (f.value === undefined || f.value === null || f.value === '') continue;
+      if (f.value === undefined || f.value === '') continue;
       const col = colExpr(f.field);
       const idx = paramOffset + values.length + 1;
       const op = f.operator || 'eq';
-      if (op === 'in') {
+      if (f.value === null) {
+        if (op === 'ne') {
+          parts.push(col + ' IS NOT NULL');
+        } else if (op === 'eq') {
+          parts.push(col + ' IS NULL');
+        }
+      } else if (op === 'in') {
         const arr = toArrayValue(f.value);
         if (arr.length === 0) continue;
-        const placeholders = arr.map((_: any, j: number) => '$' + (idx + j));
-        parts.push(col + ' IN (' + placeholders.join(', ') + ')');
-        values.push(...arr);
+        const includesNull = arr.some((value: any) => value === null);
+        const concreteValues = arr.filter((value: any) => value !== null);
+        if (concreteValues.length === 0 && includesNull) {
+          parts.push(col + ' IS NULL');
+          continue;
+        }
+        const placeholders = concreteValues.map((_: any, j: number) => '$' + (idx + j));
+        const inPredicate = col + ' IN (' + placeholders.join(', ') + ')';
+        parts.push(includesNull ? '(' + inPredicate + ' OR ' + col + ' IS NULL)' : inPredicate);
+        values.push(...concreteValues);
       } else if (op === 'between') {
         const arr = toArrayValue(f.value);
         if (arr.length < 2) continue;
